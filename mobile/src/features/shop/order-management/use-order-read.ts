@@ -13,6 +13,7 @@ export function useOrderRead<T>(
   pollMs?: number,
   paused = false,
   retainOnError?: (data: T) => boolean,
+  settled?: (data: T) => boolean,
 ) {
   const { state, expire } = useShopFixture();
   const session = state.phase === "ACTIVE" ? state.session : null;
@@ -26,15 +27,19 @@ export function useOrderRead<T>(
     if (!session || paused) return;
     let current = true, active = !pollMs || AppState.currentState !== "background" && AppState.currentState !== "inactive";
     let epoch = 0;
+    let terminal = false;
     const read = (immediate = false) => {
-      if (!current || !active) return;
+      if (!current || !active || (terminal && !immediate)) return;
       const token = epoch;
       if (inFlight.current) {
         if (immediate) void inFlight.current.then(() => { if (token === epoch) read(); });
         return;
       }
       inFlight.current = load(session).then(data => {
-        if (current && active && token === epoch) setResult({ session, key, revision, outcome: { data } });
+        if (current && active && token === epoch) {
+          terminal = !!settled?.(data);
+          setResult({ session, key, revision, outcome: { data } });
+        }
       }, (error: unknown) => {
         if (!current || !active || token !== epoch) return;
         if (error instanceof ShopFixtureError && error.code === "SESSION_EXPIRED") { expire(session); return; }
@@ -56,7 +61,7 @@ export function useOrderRead<T>(
       if (active) read(true);
     });
     return () => { current = false; clearInterval(timer); listener.remove(); };
-  }, [session, key, revision, load, expire, pollMs, paused, retainOnError]));
+  }, [session, key, revision, load, expire, pollMs, paused, retainOnError, settled]));
 
   const saved = result?.session === session && result.key === key ? result : undefined;
   const loading = !saved || saved.revision !== revision;

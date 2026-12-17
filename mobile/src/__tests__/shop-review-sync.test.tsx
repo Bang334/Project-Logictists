@@ -1,6 +1,7 @@
+import * as pinControl from "../features/shop/create-order/address-location";
 import { groupPackages } from "../features/shop/order-management/order-projections";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
-import { AppState } from "react-native";
+import { AppState, Text } from "react-native";
 import { HubHttpError, type HubTransport, type Wire } from "../features/hub-live/transport";
 import { createShopProductRepository } from "../features/shop/product-repository";
 import { Wizard } from "../features/shop/create-order/wizard-screen";
@@ -71,8 +72,8 @@ it("submits the quoted freight amount that the customer sees", async () => {
   current.reviewStatus = "APPROVED";
   current.hubEstimatedAmountVnd = 12345;
   render(<ShopOrderDetailScreen />);
-  expect(await screen.findByText(/Cước dự kiến · 12\.345/)).toBeTruthy();
-  await act(async () => { fireEvent.press(screen.getByText("Đồng ý phí và xác nhận dịch vụ")); });
+  expect(await screen.findByText(/Tổng cước dự kiến · 12\.345/)).toBeTruthy();
+  await act(async () => { fireEvent.press(screen.getByText("Đồng ý cặp kho và tổng cước dự kiến")); });
   const request = command.mock.calls.at(-1)?.[1];
   expect(request?.path).toBe("/hub/orders/ORDER-A/confirm-service");
   expect(JSON.parse(request?.body ?? "{}")).toEqual({ version: 4, acceptedProtectionFeeVnd: 50, acceptedEstimatedAmountVnd: 12345 });
@@ -90,11 +91,11 @@ it("advances without warehouse inputs and posts the OrderStop defaults only on c
     expect(screen.queryByText(/Thời lượng phục vụ|Thời gian xử lý/)).toBeNull();
     expect(screen.queryByLabelText(/Thời gian xử lý/)).toBeNull();
     if (step === 2) {
-      expect(screen.getAllByText("Đã chọn")).toHaveLength(1);
+      expect(screen.getAllByText("Phương án được đề xuất")).toHaveLength(1);
       expect(screen.getAllByText("Kho 2")).toHaveLength(1);
       expect(screen.getAllByText("Kho 3")).toHaveLength(1);
     }
-    if (step < 4) await act(async () => { fireEvent.press(screen.getByText("Tiếp tục")); });
+    if (step < 4) await act(async () => { fireEvent.press(screen.getByText(step === 2 ? "Xác nhận cặp kho và tiếp tục" : "Tiếp tục")); });
   }
   await act(async () => { fireEvent.press(screen.getByText("Gửi yêu cầu vận chuyển")); });
   const calls = command.mock.calls.map(c => c[1]);
@@ -269,7 +270,7 @@ it("preserves the draft and asks to reload after PATCH conflict", async () => {
   expect(screen.queryByLabelText(/Thời gian xử lý/)).toBeNull();
   fireEvent.changeText(screen.getByLabelText("Liên hệ người gửi"), "Tên đã sửa");
   for (let i = 0; i < 3; i++) {
-    await act(async () => { fireEvent.press(screen.getByText("Tiếp tục")); });
+    await act(async () => { fireEvent.press(screen.getByText(i === 1 ? "Xác nhận cặp kho và tiếp tục" : "Tiếp tục")); });
   }
   await act(async () => { fireEvent.press(screen.getByText("Gửi lại yêu cầu")); });
   expect(screen.getByText(/Tải lại đơn để kiểm tra/)).toBeTruthy();
@@ -324,7 +325,7 @@ it("double tap sends one exact intake quote, then reads back accepted state", as
   const wire = command.mock.calls[0][1];
   expect(wire.path).toBe("/hub/orders/ORDER-A/intake/decision");
   expect(JSON.parse(wire.body)).toEqual({ version: 4, decision: "ACCEPT", acceptedAmountVnd: 180000 });
-  expect(screen.getByText("Đã xác nhận cước đối soát")).toBeTruthy();
+  expect(screen.getByText("Đã hoàn tất đối soát kiện")).toBeTruthy();
   expect(screen.queryByText("Hủy đơn")).toBeNull();
 });
 
@@ -367,7 +368,7 @@ it("replays uncertain decisions with the same wire and forces fresh consent on 4
   expect(JSON.parse(command.mock.calls[2][1].body)).toEqual({ decision: "ACCEPT", version: 5, acceptedAmountVnd: 220000 });
 });
 
-it("supports supplemental receipt without releasing all READY packages before final consent", async () => {
+it("preserves the quantity discrepancy contract after supplement without an official freight CTA", async () => {
   const { order, command, review } = await intakeSetup();
   (command as jest.Mock).mockImplementationOnce(async () => {
     order.version++; review.state = "AWAITING_SUPPLEMENT"; review.amountVnd = null;
@@ -381,12 +382,14 @@ it("supports supplemental receipt without releasing all READY packages before fi
   Object.assign(order.items[0].packages[1], { status: "READY", currentLocationId: id(2) });
   order.version++; review.state = "AWAITING_FINAL_QUOTE"; review.receivedCount++; review.missingPackageIds = [];
   await act(async () => jest.advanceTimersByTime(15000));
-  expect(screen.getByText("Đã nhận đủ kiện, chờ cước cuối")).toBeTruthy();
+  expect(screen.getByText("Đã nhận đủ kiện, chờ đối soát")).toBeTruthy();
   expect(screen.queryByText(/sẵn sàng lập chuyến/)).toBeNull();
   expect(screen.queryByText("Xác nhận cước cuối")).toBeNull();
   order.version++; review.state = "AWAITING_FINAL_CUSTOMER"; review.amountVnd = 250000;
   await act(async () => jest.advanceTimersByTime(15000));
-  expect(screen.getByText("Xác nhận cước cuối")).toBeTruthy();
+  expect(screen.queryByText("Xác nhận cước cuối")).toBeNull();
+  expect(screen.getByText("Đồng ý vận chuyển sau bổ sung")).toBeTruthy();
+  expect(command).toHaveBeenCalledTimes(1);
   expect(screen.queryByText("Bổ sung kiện còn thiếu")).toBeNull();
 });
 
@@ -447,7 +450,7 @@ it.each([401, 403, 400])("never acknowledges an HTTP %i rejection", async status
   await showIntake();
   await pressIntake(acceptIntake);
   await pressIntake(sendIntake);
-  expect(screen.queryByText("Đã xác nhận cước đối soát")).toBeNull();
+  expect(screen.queryByText("Đã hoàn tất đối soát kiện")).toBeNull();
   if (status === 401) expect((mockScope as { expire: jest.Mock }).expire).toHaveBeenCalledTimes(1);
   if (status === 403) expect(screen.queryByText(acceptIntake)).toBeNull();
   if (status === 400) expect(screen.getByText(/Không thể gửi quyết định/)).toBeTruthy();
@@ -461,4 +464,338 @@ it("clears the quote when a customer loses access", async () => {
   await act(async () => jest.advanceTimersByTime(15000));
   expect(screen.queryByText(sendIntake)).toBeNull();
   expect(screen.queryByText("Đối soát tại kho nguồn")).toBeNull();
+});
+
+describe("Shop freight · transport replay", () => {
+  const agree = "Đồng ý cặp kho và tổng cước dự kiến";
+  async function show(estimate?: number | null, extra = {}) {
+    jest.useFakeTimers();
+    const ctx = await setup();
+    Object.assign(ctx.current, { reviewStatus: "APPROVED", hubEstimatedAmountVnd: estimate, ...extra });
+    if (ctx.current.status === "CONFIRMED") {
+      Object.assign(ctx.current, { serviceConfirmedAt: createdAt });
+      (ctx.get as jest.Mock).mockImplementation(async (_: unknown, path: string) => path.endsWith("/tracking")
+        ? { id: ctx.current.id, status: "CONFIRMED", reviewStatus: "APPROVED", packages: [], itinerary: [],
+          events: [], itineraryLimit: 10, eventLimitPerStream: 10 } : { ...ctx.current });
+    }
+    render(<ShopOrderDetailScreen />);
+    await act(async () => {});
+    return ctx;
+  }
+  async function press(label = agree) {
+    await act(async () => { fireEvent.press(screen.getByText(label)); });
+  }
+  it.each([undefined, null])("FRT01 legacy estimate %s omits acceptance amount", async estimate => {
+    const ctx = await show(estimate);
+    await press("Đồng ý phí và xác nhận dịch vụ");
+    expect(JSON.parse(ctx.command.mock.calls[0][1].body)).toEqual({ version: 4, acceptedProtectionFeeVnd: 50 });
+  });
+  it("FRT02 displays server total separately from protection", async () => {
+    await show(123000, { hubAutomaticFreight: true });
+    expect(screen.getByText("Tổng cước dự kiến · 123.000 ₫")).toBeTruthy();
+    expect(screen.getByText("Tính theo biểu cước tuyến")).toBeTruthy();
+    expect(screen.getByText("Phí bảo vệ hàng · 50 ₫")).toBeTruthy();
+  });
+  it.each([["FRT03", 177000], ["FRT04", 0]] as const)("%s sends displayed snapshot %i", async (_, estimate) => {
+    const ctx = await show(estimate);
+    ctx.command.mockImplementationOnce(async () => {
+      Object.assign(ctx.current, { status: "CONFIRMED", version: 5, serviceConfirmedAt: createdAt, hubPaidAt: null });
+      (ctx.get as jest.Mock).mockImplementation(async (_: unknown, path: string) => path.endsWith("/tracking")
+        ? { id: ctx.current.id, status: "CONFIRMED", reviewStatus: "APPROVED", packages: [], itinerary: [],
+          events: [], itineraryLimit: 10, eventLimitPerStream: 10 } : { ...ctx.current });
+      return { ...ctx.current };
+    });
+    expect(screen.getByText("Tổng cước dự kiến · " + estimate.toLocaleString("vi-VN") + " ₫")).toBeTruthy();
+    await press();
+    expect(screen.queryByText(agree)).toBeNull();
+    expect(screen.getByText("Chưa thanh toán")).toBeTruthy();
+    const wire = ctx.command.mock.calls[0][1];
+    expect(wire.path).toBe("/hub/orders/ORDER-A/confirm-service");
+    expect(JSON.parse(wire.body)).toEqual({ version: 4, acceptedProtectionFeeVnd: 50, acceptedEstimatedAmountVnd: estimate });
+  });
+  it("FRT05 polling is not consent", async () => {
+    const ctx = await show(1000);
+    await act(async () => jest.advanceTimersByTime(30000));
+    expect(ctx.command).not.toHaveBeenCalled();
+  });
+  it("FRT06 reads new total and waits for another explicit tap", async () => {
+    const ctx = await show(1000);
+    ctx.command.mockImplementationOnce(async () => {
+      Object.assign(ctx.current, { version: 5, hubEstimatedAmountVnd: 2000 });
+      throw new HubHttpError(409, "VERSION_CONFLICT");
+    });
+    await press();
+    expect(screen.getByText("Tổng cước dự kiến · 2.000 ₫")).toBeTruthy();
+    expect(ctx.command).toHaveBeenCalledTimes(1);
+    await press();
+    expect(JSON.parse(ctx.command.mock.calls[1][1].body)).toMatchObject({ version: 5, acceptedEstimatedAmountVnd: 2000 });
+    expect(ctx.command.mock.calls[1][1].key).not.toBe(ctx.command.mock.calls[0][1].key);
+  });
+  it("FRT07 blocks a rejected version across polling", async () => {
+    const ctx = await show(1000);
+    ctx.command.mockRejectedValueOnce(new HubHttpError(409, "VERSION_CONFLICT"));
+    await press();
+    await act(async () => jest.advanceTimersByTime(30000));
+    await press();
+    expect(ctx.command).toHaveBeenCalledTimes(1);
+  });
+  it("FRT08 waits for dispatcher then shows replacement from stops", async () => {
+    const ctx = await show(1000);
+    ctx.command.mockRejectedValueOnce(new HubHttpError(409, "HUB_WAREHOUSE_RECEIVING_CHANGED"));
+    await press();
+    expect(screen.getByText(/Chờ điều phối gửi lại/)).toBeTruthy();
+    await press();
+    expect(ctx.command).toHaveBeenCalledTimes(1);
+    ctx.current.version++;
+    Object.assign(ctx.current.stops[1], { locationId: id(8), address: "Kho thay thế" });
+    await act(async () => jest.advanceTimersByTime(15000));
+    expect(screen.getByText("Kho thay thế")).toBeTruthy();
+    expect(ctx.command).toHaveBeenCalledTimes(1);
+  });
+  it("FRT09 separates estimated and final freight", async () => {
+    await show(1000, { status: "CONFIRMED", hubFinalAmountVnd: 2300 });
+    expect(screen.getByText("Tổng cước dự kiến · 1.000 ₫")).toBeTruthy();
+    expect(screen.getByText("Cước chính thức tại kho · 2.300 ₫")).toBeTruthy();
+    expect(screen.queryByText(agree)).toBeNull();
+  });
+  it.each([[2300,"Tăng 1.300 ₫ so với dự kiến"],[500,"Giảm 500 ₫ so với dự kiến"],
+    [1000,"Không đổi so với dự kiến"],[0,"Giảm 1.000 ₫ so với dự kiến"]] as const)(
+    "S06 warehouse price %i does not request fresh consent", async (official,delta)=>{
+      const ctx = await show(1000,{status:"CONFIRMED",hubFinalAmountVnd:official,hubPaidAt:null});
+      expect(screen.getByText("Chênh lệch · "+delta)).toBeTruthy();
+      expect(screen.getByText("Chưa thanh toán")).toBeTruthy();
+      expect(screen.queryByText(agree)).toBeNull();
+      expect(screen.queryByText(/Xác nhận cước/)).toBeNull();
+      Object.assign(ctx.current,{hubPaidAt:createdAt,hubPaidAmountVnd:official});
+      await act(async()=>jest.advanceTimersByTime(15000));
+      expect(screen.getByText("Chênh lệch · "+delta)).toBeTruthy();
+      expect(screen.getByText("Đã thanh toán · "+official.toLocaleString("vi-VN")+" ₫")).toBeTruthy();
+      expect(screen.getByText(/Thời gian thu tiền/)).toBeTruthy();
+      expect(ctx.command).not.toHaveBeenCalled();
+    });
+  it("S06 never infers payment from an amount without a timestamp",async()=>{
+    const ctx=await show(1000,{status:"CONFIRMED",hubPaidAmountVnd:1000});
+    expect(screen.getByText("Chưa có thông tin thanh toán")).toBeTruthy();
+    expect(screen.queryByText(/Chênh lệch|Đã thanh toán|Thời gian thu tiền/)).toBeNull();
+    expect(ctx.command).not.toHaveBeenCalled();
+  });
+  it("FRT10 reflects only server payment, including zero", async () => {
+    const ctx = await show(1000, { status: "CONFIRMED", hubPaidAt: null });
+    expect(screen.getByText("Chưa thanh toán")).toBeTruthy();
+    Object.assign(ctx.current.items[0].packages[0], { status: "READY", currentLocationId: id(2) });
+    await act(async () => jest.advanceTimersByTime(15000));
+    expect(screen.getByText("Chờ kho xác nhận thanh toán")).toBeTruthy();
+    expect(screen.queryByText("Kiện đã sẵn sàng lập chuyến")).toBeNull();
+    expect(screen.queryByText(/Thời gian thu tiền/)).toBeNull();
+    Object.assign(ctx.current, { hubPaidAt: createdAt, hubPaidAmountVnd: 0 });
+    await act(async () => jest.advanceTimersByTime(15000));
+    expect(screen.getByText("Đã thanh toán · 0 ₫")).toBeTruthy();
+    expect(screen.getByText(/Thời gian thu tiền · .*07:00/)).toBeTruthy();
+    expect(ctx.command).not.toHaveBeenCalled();
+  });
+  it.each(["create", "stale", "edit"])("FRT11 requested address scope %s", async kind => {
+    const { repo, session, draft, current, command } = await setup();
+    const { sender, buyer, lines, selection } = draft;
+    const requestedAddresses = {
+      sender: { address: kind === "stale" ? "Previous" : sender.address, latitude: 10, longitude: 106 },
+      recipient: { address: buyer.address, latitude: 11, longitude: 107 },
+    };
+    if (kind !== "edit") Object.assign(current, { version: 0, reviewStatus: null });
+    const input = kind === "edit" ? draft : { ...repo.createDraft(session), sender, buyer, lines, selection };
+    await repo.submitDraft(session, "send", { ...input, requestedAddresses });
+    expect(command.mock.calls[0][1].method).toBe(kind === "edit" ? "PATCH" : "POST");
+    expect(JSON.parse(command.mock.calls[0][1].body).requestedAddresses).toEqual(kind === "create" ? requestedAddresses : undefined);
+  });
+});
+
+it.each([true, false])("FRT11 Wizard shares confirmed pins only after opt-in %s", async consent => {
+  const { repo, session, draft, command, current } = await setup();
+  const { sender, buyer, lines } = draft;
+  jest.spyOn(repo, "createDraft").mockReturnValue({ ...repo.createDraft(session), sender, buyer, lines });
+  jest.spyOn(pinControl, "AddressLocation").mockImplementation(({ side, onChange, children }) =>
+    <>{children}<Text onPress={() => onChange({ latitude: side === "sender" ? 10 : 11, longitude: 106, label: "pin" })}>{side}</Text></>);
+  Object.assign(current, { version: 0, reviewStatus: null });
+  render(<Wizard session={session} />);
+  const tap = async (label: string | RegExp) => {
+    await act(async () => { fireEvent.press(screen.getByText(label)); });
+  };
+  await tap("sender");
+  await tap("buyer");
+  await tap("Tiếp tục");
+  await tap("Xác nhận cặp kho và tiếp tục");
+  await tap("Tiếp tục");
+  if (consent) await tap(/Đồng ý gửi hai địa chỉ/);
+  await tap("Gửi yêu cầu vận chuyển");
+  expect(JSON.parse(command.mock.calls[0][1].body).requestedAddresses).toEqual(consent ? {
+    sender: { address: sender.address, latitude: 10, longitude: 106 },
+    recipient: { address: buyer.address, latitude: 11, longitude: 106 },
+  } : undefined);
+});
+
+it("PATCH updates both requested points only after fresh pins and explicit consent", async () => {
+  const { session, draft, command } = await setup();
+  jest.spyOn(pinControl, "AddressLocation").mockImplementation(({ side, onChange, children }) =>
+    <>{children}<Text onPress={() => onChange({ latitude: side === "sender" ? 10 : 11, longitude: 106, label: "pin" })}>{side}</Text></>);
+  render(<Wizard session={session} initial={draft} close={jest.fn()} />);
+  const tap = async (label: string | RegExp) => {
+    await act(async () => { fireEvent.press(screen.getByText(label)); });
+  };
+  await tap("Cập nhật địa chỉ tìm kho thay thế");
+  expect(screen.getByLabelText("Địa chỉ gửi").props.value).toBe("");
+  expect(screen.getByLabelText("Địa chỉ người mua").props.value).toBe("");
+  const set = (label: string, value: string) => fireEvent.changeText(screen.getByLabelText(label), value);
+  set("Địa chỉ gửi", "QA người gửi");
+  set("Địa chỉ người mua", "QA người nhận");
+  await tap("sender");
+  await tap("buyer");
+  await tap("Tiếp tục");
+  await tap("Xác nhận cặp kho và tiếp tục");
+  await tap("Tiếp tục");
+  await tap("Gửi lại yêu cầu");
+  expect(command).not.toHaveBeenCalled();
+  await tap(/Đồng ý gửi hai địa chỉ/);
+  await tap("Gửi lại yêu cầu");
+  expect(command.mock.calls.map(call => call[1].method)).toEqual(["PATCH", "POST"]);
+  expect(JSON.parse(command.mock.calls[0][1].body)).toMatchObject({ version: 4, requestedAddresses: {
+    sender: { address: "QA người gửi", latitude: 10, longitude: 106 },
+    recipient: { address: "QA người nhận", latitude: 11, longitude: 106 },
+  } });
+  expect(JSON.parse(command.mock.calls[1][1].body).version).toBe(5);
+});
+
+it("rejects stale edit pins without sending PATCH", async () => {
+  const { repo, session, draft, command } = await setup();
+  await expect(repo.submitDraft(session, "send", { ...draft, editing: { ...draft.editing!, replaceAddresses: true },
+    requestedAddresses: {
+      sender: { address: "Previous", latitude: 10, longitude: 106 },
+      recipient: { address: draft.buyer.address, latitude: 11, longitude: 107 },
+    } })).rejects.toThrow();
+  expect(command).not.toHaveBeenCalled();
+});
+
+it("H06 a late catalog does not overwrite a newer receiving status", async () => {
+  const { repo, session, get } = await setup();
+  const network = await get({}, "/warehouses/network");
+  let resolve!: (v: typeof network) => void;
+  get.mockImplementationOnce(() => new Promise<typeof network>(done => { resolve = done; }));
+  const old = repo.refreshCatalog!(session);
+  const current = await repo.refreshCatalog!(session);
+  resolve({ items: [], total: 0, page: 1, pageSize: 50 });
+  await old;
+  expect(repo.hubCatalog(session)).toBe(current);
+  expect(current.catalog.hubs).toHaveLength(2);
+});
+
+it("isolates tracking service downtime without masking revoked access", async () => {
+  const { repo, session, current, get } = await setup();
+  current.status = "CONFIRMED";
+  current.reviewStatus = "APPROVED";
+  get.mockResolvedValueOnce({ ...current }).mockRejectedValueOnce(new HubHttpError(503,"offline"));
+  const order = await repo.orderDetail(session, current.id);
+  expect(order.live?.trackingUnavailable).toBe(true);
+  for (const status of [401,403,404]) {
+    get.mockResolvedValueOnce({ ...current }).mockRejectedValueOnce(new HubHttpError(status,"denied"));
+    await expect(repo.orderDetail(session,current.id)).rejects.toMatchObject({
+      code: status === 401 ? "SESSION_EXPIRED" : status === 403 ? "NO_SHOP_ACCESS" : "ORDER_NOT_FOUND",
+    });
+  }
+});
+
+test("cancel only a fresh unpaid draft without custody and read back the server decision", async()=>{
+  const {repo,session,current,command}=await setup();
+  Object.assign(current,{hubCustomerCanCancel:true,orderedAt:new Date().toISOString(),hubIntakeReview:null,hubPaidAt:null});
+  const read=()=>repo.orderDetail(session,current.id);
+  expect((await read()).live?.cancelBefore).toBeGreaterThan(Date.now());
+  for (const flag of [false, undefined]) {
+    Object.assign(current,{hubCustomerCanCancel:flag});
+    expect((await read()).live?.cancelBefore).toBeUndefined();
+  }
+  Object.assign(current,{hubCustomerCanCancel:true});
+  for (const patch of [{hubPaidAt:createdAt},{hubFinalAmountVnd:120000},{orderedAt:createdAt}]) {
+    Object.assign(current,patch);
+    expect((await read()).live?.cancelBefore).toBeUndefined();
+    Object.assign(current,{orderedAt:new Date().toISOString(),hubPaidAt:null,hubFinalAmountVnd:null});
+  }
+  const pkg=current.items[0].packages[0];
+  Object.assign(pkg,{currentLocationId:id(2)});
+  expect((await read()).live?.cancelBefore).toBeUndefined();
+  await expect(repo.cancelDraft!(session,current.id,4,"Sai đơn","qa")).rejects.toThrow();
+  expect(command).not.toHaveBeenCalled();
+  pkg.currentLocationId=null;
+  await read();
+  command.mockImplementationOnce(async()=>{current.status="CANCELLED";current.version++;pkg.status="CANCELLED";return current;});
+  await repo.cancelDraft!(session,current.id,4,"Sai đơn","qa");
+  expect(command.mock.calls[0][1]).toMatchObject({method:"POST",key:"qa",path:"/hub/orders/ORDER-A/cancel",
+    body:JSON.stringify({version:4,reason:"Sai đơn"})});
+});
+
+it.each([["PENDING",1,1],["RETURNED",0,2]] as const)("shows warehouse return outside reconciliation %s",async(status,pending,returned)=>{
+  const {order,command}=await intakeSetup();
+  Object.assign(order,{status:"CANCELLED",hubIntakeReview:null,hubCustomerCanCancel:false,
+    hubWarehouseReturn:{warehouseId:id(2),status,pendingPackageCount:pending,returnedPackageCount:returned}});
+  order.items[0].packages.forEach((p,i)=>Object.assign(p,i<pending ? {status:"RETURN_HELD",currentLocationId:id(2)} :
+    {status:"CANCELLED",currentLocationId:null}));
+  await showIntake();
+  expect(screen.getByText(new RegExp("Đã trả "+returned+" kiện · Chờ trả "+pending+" kiện"))).toBeTruthy();
+  expect(screen.queryByText("Hủy yêu cầu trước khi giao kho")).toBeNull();
+  expect(screen.queryByText(/Kho đã trả lại khách/)).toBeNull();
+  expect(command).not.toHaveBeenCalled();
+});
+
+it("shows return only for the correct held package after warehouse confirmation", async () => {
+  const { order, review, get, command } = await intakeSetup();
+  order.status = "CANCELLED";
+  review.state = "CANCELLED";
+  const [first, other] = order.items[0].packages;
+  Object.assign(first, {status:"CANCELLED", currentLocationId:null});
+  Object.assign(other, {status:"RETURN_HELD", currentLocationId:id(2)});
+  const source = {id:id(2),name:"Kho nguồn QA"};
+  (get as jest.Mock).mockImplementation(async (_,path:string)=>path.endsWith("/tracking") ? {
+    id:order.id,status:order.status,reviewStatus:"APPROVED",itinerary:[],events:[],itineraryLimit:10,eventLimitPerStream:10,
+    packages:[first,other].map(p=>({id:p.id,packageCode:p.packageCode,status:p.status,
+      currentLocation:p===first?null:source,currentTrip:null,events:[
+        {id:"e-"+p.id,eventType:"RETURNED",occurredAt:createdAt,location:source}]}))
+  }:order);
+  await showIntake();
+  expect(screen.getAllByText("Kho đã trả lại khách · Kho nguồn QA")).toHaveLength(1);
+  expect(screen.getByText("Chờ nhận lại tại Kho nguồn QA")).toBeTruthy();
+  expect(screen.queryByText("Hủy yêu cầu trước khi giao kho")).toBeNull();
+  expect(command).not.toHaveBeenCalled();
+});
+it("does not infer a customer return from cancellation or zero held packages",async()=>{
+  const {order,review}=await intakeSetup();
+  order.status="CANCELLED";review.state="CANCELLED";
+  order.items[0].packages.forEach(p=>Object.assign(p,{status:"CANCELLED",currentLocationId:null}));
+  await showIntake();
+  expect(screen.queryByText(/Kho đã trả lại khách/)).toBeNull();
+  expect(screen.getAllByText(/Chưa xác minh việc trả kiện/)).toHaveLength(2);
+});
+it("keeps missing and damaged guidance on separate packages",async()=>{
+  const {order,review}=await intakeSetup();
+  order.items[0].packages[0].status="DAMAGED";review.damagedCount=1;
+  await showIntake();
+  expect(screen.getByText(/Kiện hư hỏng · Liên hệ/)).toBeTruthy();
+  expect(screen.getByText(/Thiếu kiện tại kho gửi · Liên hệ/)).toBeTruthy();
+});
+
+it("limits confirmed cancellation to an unreceived manifest with matching clean tracking", async()=>{
+  const {repo,session,current,get,command}=await setup();
+  Object.assign(current,{hubCustomerCanCancel:true,orderedAt:new Date().toISOString(),hubIntakeReview:null,hubPaidAt:null,
+    status:"CONFIRMED",reviewStatus:"APPROVED",serviceConfirmedAt:createdAt});
+  const pkg=current.items[0].packages[0];
+  const row={...pkg,currentLocation:null,currentTrip:null,events:[] as object[]};
+  const track={id:current.id,status:"CONFIRMED",reviewStatus:"APPROVED",packages:[row],
+    itinerary:[],events:[],itineraryLimit:10,eventLimitPerStream:10};
+  (get as jest.Mock).mockImplementation(async (_,path:string)=>path.endsWith("/tracking")?track:current);
+  const read=async()=>(await repo.orderDetail(session,current.id)).live?.cancelBefore;
+  expect(await read()).toBeGreaterThan(Date.now());
+  row.events.push({id:"handover",eventType:"HANDED_OVER",occurredAt:createdAt});
+  expect(await read()).toBeUndefined();
+  row.events=[];
+  row.status="LOADED";
+  expect(await read()).toBeUndefined();
+  track.packages=[];
+  expect(await read()).toBeUndefined();
+  await expect(repo.cancelDraft!(session,current.id,4,"QA","qa")).rejects.toThrow();
+  expect(command).not.toHaveBeenCalled();
 });

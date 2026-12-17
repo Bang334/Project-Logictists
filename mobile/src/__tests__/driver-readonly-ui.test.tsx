@@ -1,4 +1,4 @@
-import { Text } from "react-native";
+
 import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { renderRouter } from "expo-router/testing-library";
 import RootLayout from "../app/_layout";
@@ -88,8 +88,8 @@ test("Home separates assignment labels from trip status and preserves loading an
   const onPage = jest.fn();
   const noop = jest.fn();
   const props = { onPage, onOpen: noop, onSchedule: noop, onAccount: noop, onLogout: noop };
-  const rendered = render(<HomeScreen {...props} presence={<Text>Có mặt tại kho</Text>} state={{ ...state, list: null, loadingList: true }} />);
-  expect(screen.getAllByText("Có mặt tại kho")).toHaveLength(1);
+  const rendered = render(<HomeScreen {...props} state={{ ...state, list: null, loadingList: true }} />);
+  expect(screen.queryByText("Có mặt tại kho")).toBeNull();
   expect(screen.getByLabelText("Đang tải phân công")).toBeTruthy();
   expect(screen.queryByText("Chưa có phân công.")).toBeNull();
   rendered.rerender(<HomeScreen {...props} state={{ ...state, error: "Mất kết nối" }} />);
@@ -109,4 +109,22 @@ test("Home separates assignment labels from trip status and preserves loading an
   expect(screen.getByText("Đã từ chối")).toBeTruthy();
   expect(screen.getByText("Đang thực hiện")).toBeTruthy();
   expect(screen.getByLabelText("Chuyến: Đang thực hiện")).toBeTruthy();
+});
+
+test("product Home distinguishes an empty schedule, an unavailable schedule and a new offer without a check-in",async () => {
+  const h = harness("token-a");
+  await h.store.restore();
+  const state = h.store.snapshot();
+  const props = { product:true,onPage:jest.fn(),onOpen:jest.fn(),onSchedule:jest.fn(),onAccount:jest.fn(),onLogout:jest.fn() };
+  const empty = listSchema.parse({...list,data:[],total:0,hasNext:false});
+  const ui = render(<HomeScreen {...props} state={{...state,list:empty}}/>);
+  expect(screen.getByText("Chưa có chuyến cần thực hiện.")).toBeTruthy();
+  expect(screen.queryByText(/Có mặt tại kho|Đang rảnh/)).toBeNull();
+  ui.rerender(<HomeScreen {...props} state={{...state,error:"Mất kết nối",list:empty}}/>);
+  expect(screen.queryByText("Chưa có chuyến cần thực hiện.")).toBeNull();
+  expect(screen.getByText("Thử tải lại")).toBeTruthy();
+  const offer = listSchema.parse({...list,data:[{...assignment,status:"ASSIGNED",trip:{...assignment.trip,status:"DISPATCHED"}}]});
+  ui.rerender(<HomeScreen {...props} state={{...state,list:offer}}/>);
+  fireEvent.press(screen.getByText("Xem phân công mới"));
+  expect(props.onOpen).toHaveBeenCalledWith(assignment.id);
 });

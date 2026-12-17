@@ -62,24 +62,21 @@ export class BackgroundCapture {
         expiresAt: Math.min(initial.expiresAt, startsAt + backgroundQaLeaseMs) };
       const grant = { lease, eligibility, active: true };
       this.grant = grant;
-      let armed = false;
+      let armed = false, started = false;
       try {
         if (!this.current(grant)) return false;
         await this.store.armBackground(lease);
         armed = true;
         if (!this.current(grant)) return false;
         await this.source.begin();
-        if (!this.current(grant)) return false;
-        return true;
+        started = Boolean(this.current(grant));
+        return started;
       } finally {
-        if (!armed || !this.current(grant)) {
+        if (!started) {
           grant.active = false;
           await this.end(grant, armed);
         }
       }
-    }).catch(async error => {
-      await this.stop();
-      throw error;
     });
   }
 
@@ -90,6 +87,15 @@ export class BackgroundCapture {
       if (this.grant === grant) this.grant = undefined;
       await this.source.stop();
     }
+  }
+
+  // Pin native callback failure handling to the grant that received the callback.
+  callbackGuard() {
+    const grant = this.grant;
+    return {
+      current: () => this.grant === grant && !!grant,
+      stop: async () => { if (grant && this.grant === grant) await this.stop(grant.lease.scope); },
+    };
   }
 
   stop(scope?: BackgroundLease["scope"]) {
@@ -104,6 +110,22 @@ export class BackgroundCapture {
 
   isTracking(scope: BackgroundLease["scope"]) {
     return Boolean(this.grant && sameScope(this.grant.lease.scope, scope) && this.current(this.grant));
+  }
+
+  // Extend only the same, still live grant, after a successful server renewal.
+  extend(scope: BackgroundLease["scope"]) {
+    const grant = this.grant;
+    return this.serialize(async () => {
+      if (!grant || !sameScope(grant.lease.scope, scope) || !await this.source.authorized()) return false;
+      const eligibility = this.current(grant);
+      if (!eligibility) return false;
+      const now = this.now();
+      const expiresAt = Math.min(eligibility.expiresAt, now + backgroundQaLeaseMs);
+      if (expiresAt <= grant.lease.expiresAt) return expiresAt === grant.lease.expiresAt;
+      if (!await this.store.extendBackground(grant.lease, expiresAt, now) || !this.current(grant)) return false;
+      grant.lease = { ...grant.lease, expiresAt };
+      return true;
+    });
   }
 
   async reconcile() {

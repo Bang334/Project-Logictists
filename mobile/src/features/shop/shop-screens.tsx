@@ -1,9 +1,9 @@
+import { LoadingSurface, ReadWarning } from "../../shared/components/ReadState";
 import { useCallback, useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Text, TextInput, View } from "react-native";
+import { KeyboardAvoidingView, Platform, Text, TextInput, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { FullScreenLoader } from "../../shared/components/FullScreenLoader";
 import { ScreenMessage } from "../../shared/components/ScreenMessage";
-import { driverTheme } from "../../shared/theme/driver-theme";
 import { compactReference } from "../../shared/format-reference";
 import { StitchIcon } from "../../shared/components/StitchIcon";
 import { ShopFixtureError, fixtureErrorText } from "./fixture-repository";
@@ -64,7 +64,7 @@ export function ShopLoginScreen() {
 }
 
 type Loaded = { session: ShopFixtureSession; attempt: number } & (
-  { data: ShopHomeReadModel } | { message: string }
+  { data: ShopHomeReadModel; stale?: boolean } | { message: string }
 );
 
 export function ShopHomeScreen() {
@@ -81,21 +81,34 @@ export function ShopHomeScreen() {
     }, (error: unknown) => {
       if (!current) return;
       if (error instanceof ShopFixtureError && error.code === "SESSION_EXPIRED") expire(session);
-      else setResult({ session, attempt, message: fixtureErrorText.HOME_UNAVAILABLE });
+      else setResult(prev => error instanceof ShopFixtureError && error.code === "ORDERS_UNAVAILABLE" &&
+        prev?.session === session && "data" in prev ? {...prev,attempt,stale:true} :
+        { session, attempt, message: fixtureErrorText.HOME_UNAVAILABLE });
     });
     return () => { current = false; };
   }, [attempt, expire, repository, session]));
 
   if (!session) return null;
-  const loaded = result?.session === session && result.attempt === attempt ? result : undefined;
+  const loaded = result?.session === session && (result.attempt === attempt || "data" in result) ? result : undefined;
   return <ShopPage title="Trang chủ" onAccount={() => router.navigate("/shop/account")}
     onRefresh={() => setAttempt(value => value + 1)}>
-    <ShopCard>
-      <ShopHeading icon="hub" title={session.member.shop.name} />
-      <Text style={styles.badge} accessibilityLabel={session.member.shop.code ?? session.member.shop.id}>
-        Mã Shop · {compactReference(session.member.shop.code ?? session.member.shop.id)}
-      </Text>
-    </ShopCard>
+    <View style={styles.headingRow}>
+      <View style={styles.iconTile}><StitchIcon name="orders"/></View>
+      <View style={{flex:1}}><Text numberOfLines={2} style={styles.heading}>{session.member.shop.name}</Text>
+        <Text style={styles.meta}>Khách hàng liên kho</Text></View>
+      {loaded && loaded.attempt !== attempt && <Text style={styles.meta}>Đang cập nhật…</Text>}
+    </View>
+    {loaded && "data" in loaded && !!loaded.data?.actions?.length && <ShopCard>
+      <Text style={styles.heading}>Cần bạn xử lý · {loaded.data.actions.length}</Text>
+      {loaded.data.actions.slice(0,2).map((item,index) => <ShopButton key={item.id} primary={!index && !loaded.stale}
+        displayLabel={(item.live?.canConfirmService ? "Xem kho và cước" : item.live?.needsInformation ? "Bổ sung thông tin" :
+          item.live?.canResume ? "Tiếp tục gửi duyệt" : "Đối soát kiện") + " · " + (item.number ?? item.id).slice(-8)}
+        label={(item.number ?? item.id) + " · " + item.live?.label}
+        onPress={() => router.navigate({pathname:"/shop/orders/[orderId]",params:{orderId:item.id}})} />)}
+    </ShopCard>}
+    {loaded && "data" in loaded && loaded.stale && <ReadWarning message="Không cập nhật được. Đang hiển thị lần tải gần nhất. Kéo xuống để thử lại."/>}
+    {repository.live && loaded && "data" in loaded && loaded.data?.actions?.length ?
+      <ShopButton label="Bắt đầu tạo yêu cầu" primary={!loaded.data.actions?.length} onPress={() => router.navigate("/shop/create")} /> :
     <View style={styles.hero}>
       <View style={styles.headingRow}>
         <StitchIcon name="truck" size={25} color="#93CCFF" />
@@ -104,9 +117,8 @@ export function ShopHomeScreen() {
       <Text accessibilityRole="header" style={styles.heroTitle}>Gửi hàng liên kho</Text>
       <Text style={styles.heroText}>Ký gửi tại kho nguồn và nhận tại kho đích.</Text>
       <ShopButton label="Bắt đầu tạo yêu cầu" onPress={() => router.navigate("/shop/create")} />
-    </View>
-    {!loaded ? <ShopCard><ActivityIndicator color={driverTheme.colors.primary}
-      accessibilityLabel="Đang tải dữ liệu Shop" /><Text style={styles.meta}>Đang tải dữ liệu Shop…</Text></ShopCard>
+    </View>}
+    {!loaded ? <LoadingSurface label="Đang tải dữ liệu Shop…" />
       : "message" in loaded ? <ShopCard><ScreenMessage message={loaded.message} />
         <ShopButton label="Thử tải lại" onPress={() => setAttempt(value => value + 1)} /></ShopCard>
       : <HomeOrders data={loaded.data} onOpenOrders={() => router.navigate("/shop/orders")}
@@ -118,24 +130,34 @@ export function ShopHomeScreen() {
 function HomeOrders({ data, onOpenOrders, onOpenDetail, live }: {
   data: ShopHomeReadModel; onOpenOrders: () => void; onOpenDetail: (orderId: string) => void; live?: boolean;
 }) {
+  const [stats, setStats] = useState(false);
   if (!data.total) return <ShopCard><Text style={styles.meta}>Shop chưa có đơn liên kho.</Text></ShopCard>;
-  const displayedMetrics = live ? (["REVIEW", "RECEIPT", "IN_TRANSIT", "COMPLETED", "EXCEPTION"] as const) : metrics;
+  const recent = data.recent.filter(order => !live || !data.actions?.slice(0,2).some(action => action.id === order.id));
+  const displayedMetrics = live ? (["REVIEW", "RECEIPT", "PLANNING", "IN_TRANSIT", "COMPLETED", "CANCELLED"] as const) : metrics;
   return <>
     <ShopCard>
-      <ShopHeading icon="orders" title="Theo dõi vận hành" />
+      {live ? <Text style={styles.heading}>Tổng quan đơn hàng</Text> : <ShopHeading icon="orders" title="Theo dõi vận hành" />}
       <Text style={styles.meta}>Tổng số đơn · {data.total}</Text>
-      {data.total > 0 && <View style={styles.metricGrid}>
-        {displayedMetrics.map(key => <View key={key} style={[styles.metric, key === "IN_TRANSIT" && styles.metricHighlight]}
-          accessible accessibilityLabel={orderLabels[key] + ": " + data.metrics[key] + " đơn"}>
-          <Text style={styles.meta}>{orderLabels[key]}</Text>
-          <Text style={styles.metricValue}>{data.metrics[key]}</Text>
+      {live && !stats && <View style={[styles.headingRow,{alignItems:"stretch"}]}>
+        {(["REVIEW","RECEIPT","IN_TRANSIT"] as const).map(key => <View key={key}
+          style={[styles.metric,key==="IN_TRANSIT" && styles.metricHighlight,{flex:1,flexBasis:0,flexDirection:"column",alignItems:"flex-start",justifyContent:"space-between"}]}>
+          <Text style={styles.meta}>{key==="REVIEW" ? "Chờ duyệt" : key==="RECEIPT" ? "Chờ nhận đủ" : "Đang đi"}</Text>
+          <Text style={styles.metricValue}>{data.metrics[key] ?? 0}</Text>
         </View>)}
       </View>}
+      {(!live || stats) && <View style={styles.metricGrid}>
+        {displayedMetrics.map(key => <View key={key} style={[styles.metric, key === "IN_TRANSIT" && styles.metricHighlight]}
+          accessible accessibilityLabel={orderLabels[key] + ": " + (data.metrics[key] ?? 0) + " đơn"}>
+          <Text style={styles.meta}>{orderLabels[key]}</Text>
+          <Text style={styles.metricValue}>{data.metrics[key] ?? 0}</Text>
+        </View>)}
+      </View>}
+      {live && <ShopButton label={stats ? "Ẩn thống kê" : "Xem thống kê đơn"} onPress={() => setStats(!stats)} />}
       {data.awaitingCompletion > 0 && <Text style={styles.meta}>Chờ xác nhận hoàn thành · {data.awaitingCompletion}</Text>}
     </ShopCard>
     <View style={styles.list}>
-      <Text accessibilityRole="header" style={styles.heading}>Đơn liên kho gần đây</Text>
-      {data.recent.map(order => {
+      {!!recent.length && <Text accessibilityRole="header" style={styles.heading}>{live ? "Đơn đang đi và gần đây" : "Đơn liên kho gần đây"}</Text>}
+      {recent.map(order => {
         const totals = summarizePackages(order.packages);
         const timing = orderTimingLabel(order.timing);
         return <ShopCard key={order.id} testID={"shop-order-" + order.id}

@@ -18,3 +18,8 @@ export function evidenceChoices(targets: ReturnType<typeof evidenceTargets>, cur
     t.fullLabel.toUpperCase().includes(term))
     .sort((a,b) => Number(b.stopId === currentId) - Number(a.stopId === currentId));
 }
+
+export function operationalCargo(detail:LiveDetail, ids: readonly string[]) {
+  return ids.map(id => detail.stops.find(stop => stop.id === id)).find(stop =>
+    stop && !stop.departedAt && stop.tasks.some(t => t.actualQuantity !== t.plannedQuantity));
+}

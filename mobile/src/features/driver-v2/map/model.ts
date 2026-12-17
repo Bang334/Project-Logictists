@@ -57,13 +57,13 @@ type LiveStop = Omit<Stop, "address" | "longitude" | "latitude"> & {
   stopType: string; status: string; arrivedAt: string | null; departedAt: string | null;
 };
 
-export function projectLiveStops(stops: readonly LiveStop[], tripStatus: string) {
+export function projectLiveStops(stops: readonly LiveStop[], tripStatus: string, currentStopId?: string) {
   const actual = Object.fromEntries(stops.map(stop => [stop.id, {
     arrivedAt: stop.arrivedAt ? Date.parse(stop.arrivedAt) : undefined,
     completed: settled(stop),
   }]));
   const current = ["COMPLETED", "CANCELLED"].includes(tripStatus) ? undefined
-    : operationalRoute(stops).find(stop => !actual[stop.id]?.completed);
+    : stops.find(stop => stop.id === currentStopId) ?? operationalRoute(stops).find(stop => !actual[stop.id]?.completed);
   return projectStops(stops.map(stop => ({ ...stop, address: stop.address ?? "Điểm dừng",
     latitude: stop.latitude ?? null, longitude: stop.longitude ?? null })), actual, current?.id);
 }

@@ -178,3 +178,49 @@ test("background fixture flag remains disabled in production, Legacy and Shop", 
   expect(selectBackgroundQa(true, "1", "0", "0")).toBe(false);
   expect(selectBackgroundQa(true, "0", "0", "1")).toBe(false);
 });
+
+test("server renewal extends the same SQLite grant beyond five minutes without restarting native tracking", async () => {
+  const { capture, source, clock } = setup();
+  let expiresAt = epoch + backgroundQaLeaseMs;
+  expect(await capture.start(() => ({ ...primary, expiresAt }))).toBe(true);
+  clock(epoch + 240000);
+  expiresAt += 240000;
+  expect(await capture.extend(scope)).toBe(true);
+  clock(epoch + 310000);
+  expect(await capture.receive([{ ...fix, measuredAt: epoch + 309000 }])).toBe(1);
+  expect(source.begin).toHaveBeenCalledTimes(1);
+  expect(source.stop).not.toHaveBeenCalled();
+  clock(expiresAt + 1);
+  expiresAt += 300000;
+  expect(await capture.extend(scope)).toBe(false);
+  expect(capture.isTracking(scope)).toBe(false);
+});
+test("a revoked SQLite grant is never rearmed by renewal",async()=>{
+  const {capture,clock}=setup();
+  await capture.start(()=>primary);
+  clock(epoch + 60000);
+  db.exec("UPDATE driver_gps_lease SET active=0");
+  expect(await capture.extend(scope)).toBe(false);
+  expect(await capture.receive([{...fix,measuredAt:epoch+59999}])).toBe(0);
+});
+test("pending batches are scoped, capped and late historical ACK does not replace the newest measurement",async()=>{
+  for(let n=0;n<24;n++) await store.append({...fix,...primary.versions,scope,id:"sample-"+n,
+    measuredAt:epoch+n,capturedAt:epoch+30});
+  const rows=await store.pendingBatch(scope,epoch+30);
+  expect(rows).toHaveLength(20);
+  expect(await store.pendingBatch({...scope,executionId:"new"},epoch+30)).toEqual([]);
+  await store.acknowledge(scope,[{id:"sample-19",receivedAt:epoch+35}]);
+  await store.acknowledge(scope,[{id:"sample-1",receivedAt:epoch+40},{id:"sample-19",receivedAt:epoch+50}]);
+  expect(await store.summary(scope)).toMatchObject({measured:epoch+23,confirmed:epoch+19,received:epoch+40,pending:22});
+});
+
+test("a late native error from a previous grant cannot stop the replacement",async()=>{
+  const {capture}=setup();
+  await capture.start(()=>primary);
+  const old=capture.callbackGuard();
+  await capture.stop(scope);
+  await capture.start(()=>primary);
+  await old.stop();
+  expect(old.current()).toBe(false);
+  expect(capture.isTracking(scope)).toBe(true);
+});

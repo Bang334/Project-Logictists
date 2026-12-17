@@ -12,3 +12,7 @@ export function backgroundQaEnabled() {
 export function productBackgroundEnabled() {
   return fixtureMode() === "DRIVER_LIVE" && (__DEV__ || androidQaReleaseMode() === "DRIVER_LIVE");
 }
+
+export async function loadBackgroundLocation() {
+  return (await import("./native-background")).backgroundLocation;
+}

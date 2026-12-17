@@ -9,6 +9,7 @@ type Snapshot = {
   stops: readonly Stop[];
   trip: { status: string; actualStartTime: string | null; plannedStartTime: string };
   assignment: { status: string };
+  readiness?: import("../hub-live/visit-readiness").Readiness;
   tracking: unknown;
 };
 export function settled(stop: Pick<Stop, "status" | "stopType" | "arrivedAt" | "departedAt">) {
@@ -26,7 +27,7 @@ function describe(stop: Stop) {
 }
 
 // Mirror hub-execution.service arrival/departure guards. Never authorize a command here.
-export function operationalTask({ stops, trip, assignment, tracking }: Snapshot, serverNow?: string) {
+export function operationalTask({ stops, trip, assignment, tracking, readiness }: Snapshot, serverNow?: string) {
   const route = operationalRoute(stops);
   const end = route.at(-1);
   const completed = route.map((stop, i) => {
@@ -56,13 +57,31 @@ export function operationalTask({ stops, trip, assignment, tracking }: Snapshot,
   const gpsDeparture = current?.gpsDeparture === true;
   const readyAt = gpsDeparture && current ? route.find(stop => stop.locationId === current.locationId
     && stop.arrivedAt && !stop.departedAt && stop.departureReadyAt)?.departureReadyAt : undefined;
-  const base = { current, next, partialVisit, earliestDeparture, finishCandidate, gpsDeparture, departureReadyAt: readyAt, started: Boolean(trip.actualStartTime), sessionOpen: Boolean(tracking),
+  const base = { readiness, current, next, partialVisit, earliestDeparture, finishCandidate, gpsDeparture, departureReadyAt: readyAt, started: Boolean(trip.actualStartTime), sessionOpen: Boolean(tracking),
     completed: completed.filter(Boolean).length, total: route.length };
   function state<P extends string>(phase: P, actor: "DRIVER" | "WAREHOUSE" | "SERVER", missing: string) {
     return { ...base, phase, actor, missing };
   }
   if (closed) return state("CLOSED", "SERVER", "Chuyến đã kết thúc");
   if (assignment.status !== "ACCEPTED") return state("ASSIGNMENT", "DRIVER", "Chưa nhận phân công");
+  if (readiness) {
+    if (readiness.canFinish) return state("FINISH_CHECK", "DRIVER", "Có thể hoàn thành chuyến");
+    if (readiness.action === "arrive") return state("ARRIVE", "DRIVER", readiness.visit?.isFinal ? "Xác nhận đã đến điểm kết thúc" : "Xác nhận đến kho");
+    if (readiness.action === "depart") return state("DEPART", "DRIVER", "Rời kho");
+    switch (readiness.reasonCode) {
+      case "HUB_HANDOFF_PENDING":
+      case "HUB_CANCEL_UNLOAD_PENDING":
+        return state("HANDOVER", "WAREHOUSE", readiness.reason);
+      case "HUB_TRIP_DEPARTURE_TOO_EARLY":
+        return state("TOO_EARLY", "SERVER", readiness.reason);
+      case "HUB_GPS_DEPARTURE_REQUIRED":
+        return state("DEPART", "SERVER", readyAt
+          ? "Kho đã bàn giao · GPS tự ghi nhận khi xe rời kho"
+          : "Rời kho tự động bằng GPS · Kiểm tra bàn giao và trạng thái GPS");
+      default:
+        return state("INCOMPLETE", "SERVER", readiness.reason);
+    }
+  }
   if (finishCandidate) return state("FINISH_CHECK", "DRIVER", "Có thể yêu cầu hoàn thành. Máy chủ kiểm tra hàng còn trên xe.");
   if (!tracking) return state("NO_SESSION", "DRIVER", "Chưa mở phiên thực hiện");
   if (!current || current.status === "SKIPPED" || (current.status === "COMPLETED" && !current.arrivedAt))
@@ -90,7 +109,7 @@ export function operationalTask({ stops, trip, assignment, tracking }: Snapshot,
 
 export type OperationalTask = ReturnType<typeof operationalTask> & { route?: string };
 export function taskHint(task: OperationalTask) {
-  return [task.missing, cargoHint(task.current)].filter(Boolean).join(" · ");
+  return [task.missing, task.current?.status === "COMPLETED" ? "" : cargoHint(task.current)].filter(Boolean).join(" · ");
 }
 export function cargoHint(stop: OperationalTask["current"]) {
   if (!stop?.tasks.length) return "";

@@ -6,7 +6,11 @@ const labels = { OFF: "Đang tắt thu GPS", FOREGROUND: "Đang thu GPS khi mở
 
 export function gpsDisplay(collector: CollectorStatus, snapshot: GpsSummary | undefined,
   position: { measuredAt: string; receivedAt?: string; freshness: string } | null | undefined, now: number) {
-  const valid = (ms: number) => Number.isFinite(new Date(ms).getTime()) && ms > 0 && ms <= now;
+  // The server clock can lead the handset slightly. Only the receipt label
+  // tolerates skew. Measurements, freshness and lease checks remain strict.
+  const receiptSkewMs = 1_000;
+  const valid = (ms: number, allowance = 0) =>
+    Number.isFinite(new Date(ms).getTime()) && ms > 0 && ms <= now + allowance;
   const describe = (ms:number, stale = false) => !valid(ms) ? "Giờ đo không hợp lệ" :
     new Date(ms).toLocaleString("vi-VN") + (stale || evaluateFreshness(ms, now) !== "FRESH" ? " · Dữ liệu cũ" : " · Mới");
   const fromServer = !!position?.receivedAt && (snapshot?.received == null || Date.parse(position.receivedAt) >= snapshot.received);
@@ -15,7 +19,7 @@ export function gpsDisplay(collector: CollectorStatus, snapshot: GpsSummary | un
   const ack = snapshot?.confirmed;
   return {
     collector: labels[collector],
-    received: received == null ? "Chưa xác minh" : !valid(received) ? "Giờ nhận không hợp lệ" :
+    received: received == null ? "Chưa xác minh" : !valid(received, receiptSkewMs) ? "Giờ nhận không hợp lệ" :
       new Date(received).toLocaleString("vi-VN") + (fromServer ? "" : " · Theo biên nhận trên máy"),
     ack: snapshot?.received == null ? "Chưa xác minh" : "Có biên nhận · Chưa xác minh giờ lưu",
     local: !snapshot ? "Chưa đọc được" : snapshot.measured == null ? "Chưa có mẫu" : describe(snapshot.measured),

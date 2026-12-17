@@ -16,14 +16,15 @@ function setup() {
   const end = { ...endStop };
   const tx = { $queryRaw: jest.fn(), $executeRaw: jest.fn(), trip: { findFirst: jest.fn().mockResolvedValue(trip), update: jest.fn().mockResolvedValue({ ...trip, version: 6 }) },
     tripStop: { findMany: jest.fn().mockResolvedValue([end]) },
-    package: { count: jest.fn().mockResolvedValue(0) }, vehicle: { update: jest.fn() }, driver: { update: jest.fn() },
+    package: { count: jest.fn().mockResolvedValue(0) }, vehicle: { update: jest.fn() }, driver: { update: jest.fn().mockResolvedValue({homeBranchId:'b'}) },
     driverAssignment: { findFirst: jest.fn().mockResolvedValue({ id: 'assignment', driverId: 'driver' }), update: jest.fn() },
     driverExecutionSession: { updateMany: jest.fn() },
     resourceReservation: { updateMany: jest.fn() }, allocation: { updateMany: jest.fn() },
     executionEvent: { create: jest.fn().mockResolvedValue({ id: 'completion-event' }) }, order: { updateMany: jest.fn() } };
   const commands = { run: async (...args: Parameters<HubCommandService['run']>) => { await args[4](tx as unknown as Prisma.TransactionClient, args[0]); return args[5](tx as unknown as Prisma.TransactionClient, 'cmd', args[0]); } };
-  const service = new HubExecutionService(tx as unknown as PrismaService, commands as HubCommandService, { enqueue: jest.fn() } as unknown as OutboxService);
-  return { service, tx, end };
+  const outbox = { enqueue: jest.fn() };
+  const service = new HubExecutionService(tx as unknown as PrismaService, commands as HubCommandService, outbox as unknown as OutboxService);
+  return { service, tx, end, outbox };
 }
 describe('hub trip completion guards', () => {
   it('requires arrival at the planned endpoint even after every delivery is done', async () => {
@@ -44,8 +45,11 @@ describe('hub trip completion guards', () => {
     expect(tx.resourceReservation.updateMany).not.toHaveBeenCalled();
   });
   it('releases the empty completed trip without mass completing its orders', async () => {
-    const { service, tx } = setup();
+    const { outbox, service, tx } = setup();
     await service.finish(actor, 'trip', 5, undefined, 'dispatcher');
+    expect(outbox.enqueue).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: 'DRIVER_PAYROLL_UPDATED', aggregateId:'trip', payload:{branchId:'b'},
+    }), tx);
     const completedAt = tx.trip.update.mock.calls[0][0].data.actualEndTime;
     expect(tx.executionEvent.create).toHaveBeenCalledWith({ data: expect.objectContaining({
       eventType: 'TRIP_COMPLETED', actorUserId: actor.id, occurredAt: completedAt, payload: { assignmentId: 'assignment', version: 6 },

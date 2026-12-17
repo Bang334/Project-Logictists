@@ -85,9 +85,10 @@ if (!TaskManager.isTaskDefined(task)) {
     // A headless runtime without the live owner has no write authority.
     const owner = capture;
     if (!owner) return;
+    const guard = owner.callbackGuard();
     let fromLocation = false;
     try {
-      if (error) { await owner.stop(); return; }
+      if (error) { await guard.stop(); return; }
       if (!Array.isArray(data?.locations)) return;
       const callbackAt = Date.now();
       const count = await owner.receive(data.locations.map(toCoordinates));
@@ -95,9 +96,9 @@ if (!TaskManager.isTaskDefined(task)) {
       if (count > 0) console.info("DV5B_QA persisted", callbackAt, Date.now(), count);
     } catch {
       console.warn("DV5B_QA callback could not persist samples");
-      await owner.stop().catch(() => undefined);
+      await guard.stop().catch(() => undefined);
     } finally {
-      await notify(fromLocation);
+      await notify(fromLocation && guard.current());
     }
   });
 }
@@ -119,6 +120,8 @@ export const backgroundLocation = {
   async stop(scope?: Scope) {
     try { await capture?.stop(scope); } finally { void notify(); }
   },
+  async extend(scope: Scope) { return await capture?.extend(scope) ?? false; },
+  async registered() { return Location.hasStartedLocationUpdatesAsync(task); },
   async reconcile() { return await capture?.reconcile() ?? false; },
   isTracking(scope: Scope) { return capture?.isTracking(scope) ?? false; },
   async canUpload(scope: Scope) {

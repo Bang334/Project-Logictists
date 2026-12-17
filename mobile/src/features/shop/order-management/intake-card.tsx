@@ -27,7 +27,7 @@ export function IntakeCard({ session, orderId, version, review, busy, setBusy, o
   const { state, amount, declared, received, missing, extra, damaged, actions } = review;
   const final = state === "AWAITING_FINAL_CUSTOMER";
   const labels = {
-    ACCEPT: final ? "Xác nhận cước cuối" : "Đồng ý vận chuyển số kiện thực nhận",
+    ACCEPT: final ? "Đồng ý vận chuyển sau bổ sung" : "Đồng ý vận chuyển số kiện thực nhận",
     SUPPLEMENT: "Bổ sung kiện còn thiếu", CANCEL: "Hủy đơn",
   };
   function choose(decision: IntakeDecision) {
@@ -76,8 +76,8 @@ export function IntakeCard({ session, orderId, version, review, busy, setBusy, o
     {state === "AWAITING_SUPPLEMENT" && <Text style={styles.body}>Tiến độ nhận bổ sung: {received}/{declared} kiện. Vui lòng bàn giao số còn thiếu cho kho.</Text>}
     {state === "CANCELLED" && review.held > 0 && <Text style={styles.body}>Còn {review.held} kiện chờ bạn nhận lại tại kho.</Text>}
     <Text style={styles.meta}>Cước trước đối soát: {money(review.prior)} · Phiên bản đơn {version}</Text>
-    {amount !== null && <Text style={styles.heading}>{state === "ACCEPTED" ? "Cước đã đồng ý" :
-      state === "CANCELLED" ? "Cước đã đề xuất" : final ? "Tổng cước cuối" : "Tổng cước mới"}: {money(amount)}</Text>}
+    {amount !== null && <Text style={styles.heading}>{state === "ACCEPTED" ? "Cước khi đối soát" :
+      state === "CANCELLED" ? "Cước đã đề xuất" : final ? "Cước đề xuất sau bổ sung" : "Tổng cước mới"}: {money(amount)}</Text>}
     {changed && <Text accessibilityRole="alert" style={styles.body}>Thông tin đã thay đổi. Vui lòng xem lại và chọn lại.</Text>}
     {notice?.session === session && <Text accessibilityRole="alert" style={styles.body}>{notice.message}</Text>}
     {stale && !busy && <>
@@ -90,7 +90,7 @@ export function IntakeCard({ session, orderId, version, review, busy, setBusy, o
     {choice && <>
       <Text style={styles.body}>{choice.input.decision === "ACCEPT"
         ? `Vận chuyển ${received} kiện với tổng cước ${money(choice.input.acceptedAmountVnd)}?`
-        : choice.input.decision === "SUPPLEMENT" ? `Bổ sung ${missing.length} kiện và chờ báo giá cuối?`
+        : choice.input.decision === "SUPPLEMENT" ? `Bổ sung ${missing.length} kiện và chờ kho đối soát?`
         : `Hủy đơn đã nhận ${received} kiện tại kho?${amount === null ? "" : " Cước đề xuất: " + money(amount) + "."}`}</Text>
       <ShopButton primary label={busy ? "Đang gửi…" : choice.input.decision === "CANCEL" ? "Xác nhận hủy đơn" : "Xác nhận quyết định"}
         disabled={busy || outdated} onPress={() => void send()} />

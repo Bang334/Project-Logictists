@@ -12,8 +12,10 @@ import { isShipmentView, projectShipment } from "./shipment/shipment-model";
 import type { ShipmentScope } from "./shipment/shipment-model";
 
 export type FixtureErrorCode = "NETWORK" | "RATE_LIMIT" | "SERVER" | "INVALID_PROFILE" | "INVALID_CREDENTIALS" | "SESSION_EXPIRED" | "NO_SHOP_ACCESS" | "HOME_UNAVAILABLE"
-  | "INTAKE_CONFLICT" | "VALIDATION_ERROR" | "HUB_PAIR_STALE" | "REJECTED" | "SENT_UNCERTAIN" | "ORDERS_UNAVAILABLE" | "ORDER_NOT_FOUND";
+  | "RECEIVING_CHANGED" | "QUOTE_CONFLICT" | "INTAKE_CONFLICT" | "VALIDATION_ERROR" | "HUB_PAIR_STALE" | "REJECTED" | "SENT_UNCERTAIN" | "ORDERS_UNAVAILABLE" | "ORDER_NOT_FOUND";
 export const fixtureErrorText: Record<FixtureErrorCode, string> = {
+  RECEIVING_CHANGED: "Kho đã thay đổi khả năng tiếp nhận. Chờ điều phối gửi lại phương án.",
+  QUOTE_CONFLICT: "Đơn đã thay đổi. Kiểm tra lại kho và cước trước khi xác nhận lại.",
   NETWORK: "Không kết nối được máy chủ. Kiểm tra kết nối và thử lại.",
   RATE_LIMIT: "Đã thử đăng nhập nhiều lần. Vui lòng chờ rồi thử lại.",
   SERVER: "Máy chủ đang gặp lỗi. Vui lòng thử lại sau.",

@@ -34,6 +34,8 @@ const finalStop: Detail["stops"][number] = {
   plannedArrivalTime: time, plannedDepartureTime: null, tasks: [], warehouseReceipts: [],
 };
 
+const allowed = { visit:{stopId:"final",stopIds:["final"],locationId:"final-warehouse",isFinal:true},
+  action:null, canFinish:true, reason:"" };
 function workspace(status: "DISPATCHED" | "IN_PROGRESS", permissions = ["driver.trips.execute"],
   stops: Detail["stops"] = [finalStop]) {
   const session = authResponse({ accessToken: "test-token", expiresAt: "2099-12-08T07:12:18.638Z", user: {
@@ -43,15 +45,17 @@ function workspace(status: "DISPATCHED" | "IN_PROGRESS", permissions = ["driver.
     plannedStartTime: time, plannedEndTime: time, actualStartTime: status === "IN_PROGRESS" ? time : null, actualEndTime: null },
     assignment: { id: "assignment", driverId: "driver", status: "ACCEPTED", version: 2, offeredAt: time, respondedAt: time,
       actualEndTime: null, completionEventId: null, startTime: undefined, endTime: undefined, rejectionReason: null },
+    readiness: stops.at(-1)?.arrivedAt && status === "IN_PROGRESS" ? allowed : undefined,
     stops, tracking: null, publishedPlan: null };
   const read = jest.fn().mockResolvedValue({ detail, session });
   const explicitStart = jest.fn();
   const finish = jest.fn();
-  const adapter = { explicitStart, finish } as unknown as Adapter;
+  const visit = jest.fn();
+  const adapter = { explicitStart, finish, visit } as unknown as Adapter;
   const openJournal = makeJournal();
   renderRouter({ index: () => <ProductTripExecution tripId="trip" read={read} adapter={adapter} authority="http://127.0.0.1:4000"
     isCurrent={candidate => candidate === session} onError={() => {}} onBack={() => {}} openJournal={openJournal} /> });
-  return { read, detail, session, explicitStart, finish };
+  return { read, detail, session, explicitStart, finish, visit };
 }
 
 test("session conflict preserves the dispatched status and never starts another lease automatically", async () => {
@@ -79,7 +83,7 @@ test("finish becomes available after the final warehouse arrival is confirmed an
   expect(screen.queryByRole("button", { name: "Hoàn thành chuyến" })).toBeNull();
   expect(app.finish).not.toHaveBeenCalled();
 
-  app.read.mockResolvedValue({ session: app.session, detail: { ...app.detail, stops: [pickup, finalStop] } });
+  app.read.mockResolvedValue({ session: app.session, detail: { ...app.detail, readiness:allowed, stops: [pickup, finalStop] } });
   fireEvent.press(screen.getByRole("button", { name: "Tải lại trạng thái chuyến" }));
   await screen.findByRole("button", { name: "Hoàn thành chuyến" });
   expect(app.finish).not.toHaveBeenCalled();
@@ -93,7 +97,7 @@ test("an open trip picks up warehouse confirmation automatically while the app i
     const app = workspace("IN_PROGRESS", undefined, [{ ...finalStop, status: "PENDING", arrivedAt: null }]);
     await screen.findByRole("button", { name: "Mở phiên thực hiện mới" });
     expect(screen.queryByRole("button", { name: "Hoàn thành chuyến" })).toBeNull();
-    app.read.mockResolvedValue({ session: app.session, detail: { ...app.detail, stops: [finalStop] } });
+    app.read.mockResolvedValue({ session: app.session, detail: { ...app.detail, readiness:allowed, stops: [finalStop] } });
 
     AppState.currentState = "background";
     await act(async () => { await jest.advanceTimersByTimeAsync(15_000); });
@@ -125,4 +129,26 @@ test("finish shows completion only after the assignment event and timestamps agr
   await screen.findByText("Máy chủ đã xác nhận hoàn thành chuyến.");
   await waitFor(() => expect(app.finish).toHaveBeenCalledTimes(2));
   expect(app.finish.mock.calls[0]).toEqual(app.finish.mock.calls[1]);
+});
+
+test("live final arrival uses server anchor, reconciles 409, no final depart or inferred finish",async()=>{
+  const saved = AppState.currentState;
+  AppState.currentState = "active";
+  try {
+    const app = workspace("IN_PROGRESS",undefined,[{...finalStop,arrivedAt:null,status:"PENDING"}]);
+    await screen.findByRole("button",{name:"Mở phiên thực hiện mới"});
+    expect(screen.queryByRole("button",{name:"Hoàn thành chuyến"})).toBeNull();
+    const gate = {...allowed,action:"arrive" as const,canFinish:false};
+    app.read.mockResolvedValue({session:app.session,detail:{...app.detail,readiness:gate}});
+    fireEvent.press(screen.getByRole("button",{name:"Tải lại trạng thái chuyến"}));
+    const arrive = await screen.findByRole("button",{name:"Xác nhận đã đến điểm kết thúc"});
+    app.visit.mockRejectedValue(new HubHttpError(409,"VERSION_CONFLICT"));
+    act(()=>{fireEvent.press(arrive);fireEvent.press(arrive);});
+    await screen.findByText(/Chuyến đã thay đổi/);
+    expect(app.visit).toHaveBeenCalledTimes(1);
+    expect(app.visit).toHaveBeenCalledWith(app.session,"trip",17,gate,expect.stringMatching(/^[a-f0-9]{64}$/));
+    expect(screen.queryByRole("button",{name:"Rời kho"})).toBeNull();
+    expect(app.explicitStart).not.toHaveBeenCalled();
+    expect(app.finish).not.toHaveBeenCalled();
+  } finally {AppState.currentState=saved;}
 });

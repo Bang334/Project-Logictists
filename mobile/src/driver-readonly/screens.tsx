@@ -111,7 +111,7 @@ function AssignmentPage({ state, onPage, onOpen, items, empty, calendar = false,
 }
 
 export function HomeScreen(props: AssignmentScreenProps & {
-  presence?: ReactNode;
+  shiftStatus?: ReactNode;
   onSchedule: () => void;
   onAccount: () => void;
   onLogout: () => void;
@@ -133,10 +133,11 @@ export function HomeScreen(props: AssignmentScreenProps & {
   const cards = props.allAssignments?.map(assignmentCard) ?? items;
   const { active, upcoming } = driverHighlights(cards, now);
   // A dispatched assignment does not disappear when its planned start passes.
+  const offers = cards.filter(card => card.assignmentStatus === "ASSIGNED" && card.tripStatus === "DISPATCHED");
   const accepted = props.product && !active.length ? cards.filter(item =>
     item.tripStatus === "DISPATCHED" && item.assignmentStatus === "ACCEPTED")
     .sort((a, b) => Date.parse(a.plannedStartTime) - Date.parse(b.plannedStartTime))[0] : undefined;
-  const featured = active.length === 1 ? active[0] : active.length === 0 ? accepted ?? upcoming : undefined;
+  const featured = active.length === 1 ? active[0] : active.length === 0 ? accepted ?? (props.product && upcoming?.assignmentStatus === "ASSIGNED" ? undefined : upcoming) : undefined;
   const activeId = featured?.assignmentStatus === "ACCEPTED" ? featured.tripId : undefined;
   const { readProgress, loadedAt } = props;
   // The controller creates a new profile on each login, even for the same driver.
@@ -177,7 +178,7 @@ export function HomeScreen(props: AssignmentScreenProps & {
     });
     return () => controller.abort();
   }, [activeId, assignmentId, owner, loadedAt, readProgress]);
-  const showUpcoming = props.product && upcoming && upcoming.assignmentId !== featured?.assignmentId;
+  const showUpcoming = props.product && upcoming && upcoming.assignmentStatus === "ACCEPTED" && upcoming.assignmentId !== featured?.assignmentId;
   if (!state.profile) return <FullScreenLoader />;
   return (
     <Screen title="Chuyến của tôi" page={state.list?.page} refreshing={state.loadingList}
@@ -191,6 +192,14 @@ export function HomeScreen(props: AssignmentScreenProps & {
           <Action label="Đăng xuất" onPress={props.onLogout} disabled={state.busy} />
         </View>}
       </Card>}
+      {props.product && <View style={styles.row}>
+        <View style={{flex:1}}><Text style={styles.meta}>Xin chào tài xế</Text>
+          <Text numberOfLines={2} style={styles.heading}>{state.profile.fullName}</Text></View>
+        {props.shiftStatus}
+        {state.loadingList && <ActivityIndicator accessibilityLabel="Đang cập nhật phân công" />}</View>}
+      {props.product && state.error && <><ScreenMessage message={state.error} />
+        {state.list && <Text style={styles.meta}>Đang xem dữ liệu cũ. Kiểm tra kết nối trước khi thao tác.</Text>}
+        <Action label="Thử tải lại" onPress={props.onRefresh ?? (() => props.onPage(1))} /></>}
       {featured && (
         <>
           {(!props.product || (!progress?.operation && !progress?.unavailable)) && <Text accessibilityRole="header" style={styles.heading}>
@@ -206,16 +215,29 @@ export function HomeScreen(props: AssignmentScreenProps & {
               emphasis={props.product ? active.length ? "current" : "upcoming" : undefined} />}
         </>
       )}
-      {props.presence}
+      {props.product && offers.length > 0 && <Card>
+        <Text style={styles.heading}>{offers.length} phân công chờ phản hồi</Text>
+        <Text style={styles.meta}>{offers[0].tripNumber} · {offers[0].vehicle.plateNumber}</Text>
+        <Text style={styles.body}>{displayTime(offers[0].plannedStartTime)}</Text>
+        <Action primary={!featured && active.length === 0} label={"Xem " + offers[0].tripNumber} displayLabel="Xem phân công mới" onPress={() => onOpen(offers[0].assignmentId)} />
+      </Card>}
+      {props.product && !state.error && !featured && !active.length && !offers.length &&
+        (state.loadingList && !state.list ? <Text style={styles.meta}>Đang tải lịch…</Text> :
+          state.list ? <Card><Text style={styles.heading}>Chưa có chuyến cần thực hiện.</Text>
+            <Text style={styles.body}>Phân công mới sẽ xuất hiện tại đây. Bạn có thể xem lịch các ngày khác.</Text>
+          </Card> : <ScreenMessage message="Chưa xác minh được lịch phân công." />)}
       {active.length > 1 && <Text style={styles.meta}>{props.product ? "Có nhiều chuyến đang thực hiện. Chọn chuyến để xem chi tiết." : "Trang này có nhiều chuyến đang thực hiện."}</Text>}
       {showUpcoming && <><Text accessibilityRole="header" style={styles.heading}>Chuyến sắp tới</Text>
         <AssignmentTile item={upcoming} onOpen={onOpen} compact emphasis="upcoming" /></>}
-      <Text accessibilityRole="header" style={styles.heading}>Danh sách phân công</Text>
+      {props.product ? <>
+        {active.length > 1 && active.map(item => <AssignmentTile key={item.assignmentId} item={item} onOpen={onOpen} compact />)}
+        <Action primary={!!state.list && !featured && !active.length && !offers.length && !state.error} label="Xem lịch phân công" onPress={props.onSchedule} />
+      </> : <><Text accessibilityRole="header" style={styles.heading}>Danh sách phân công</Text>
       <AssignmentPage
         {...props} items={items.filter(item => item.assignmentId !== featured?.assignmentId &&
           (!showUpcoming || item.assignmentId !== upcoming.assignmentId))}
         empty={featured ? "Trang này không có phân công khác." : "Chưa có phân công."}
-      />
+      /></>}
     </Screen>
   );
 }
@@ -226,7 +248,11 @@ export function ScheduleScreen(props: AssignmentScreenProps & { onBack: () => vo
   const [page, setPage] = useState(1);
   const dateStrip = useRef<ScrollView>(null);
   const all = (props.allAssignments ?? props.state.list?.data ?? []).map(assignmentCard);
-  const items = all.filter(item => assignmentOnDay(item, selectedDay));
+  const [pendingOnly,setPendingOnly] = useState(false);
+  const today = all.filter(item => assignmentOnDay(item, selectedDay));
+  const ongoing = all.filter(item => item.tripStatus === "IN_PROGRESS" && item.assignmentStatus === "ACCEPTED" && !today.includes(item));
+  const awaiting = today.filter(item => item.assignmentStatus === "ASSIGNED" && item.tripStatus === "DISPATCHED");
+  const items = pendingOnly ? awaiting : today;
   const size = props.state.list?.limit ?? 25;
   const safePage = Math.min(page, Math.max(1, Math.ceil(items.length / size)));
   const { state } = props;
@@ -246,6 +272,8 @@ export function ScheduleScreen(props: AssignmentScreenProps & { onBack: () => vo
   return (
     <Screen title="Lịch phân công" refreshing={props.state.loadingList}
       onRefresh={props.onRefresh ?? (() => props.onPage(props.state.list?.page ?? 1))}>
+      {props.product && ongoing.map(item => <Action key={item.assignmentId}
+        label={"Đang chạy ngoài ngày chọn · " + item.vehicle.plateNumber} onPress={() => props.onOpen(item.assignmentId)} />)}
       {!props.product && <Action label="Về danh sách" onPress={props.onBack} />}
       <Card>
         {props.product && <Text accessibilityRole="header" style={styles.heading}>
@@ -253,8 +281,12 @@ export function ScheduleScreen(props: AssignmentScreenProps & { onBack: () => vo
         </Text>}
         <Text style={styles.meta}>{props.product ? "Giờ Việt Nam (UTC+7)" : "Giờ Việt Nam (UTC+7) · Lọc trên trang phân công đang tải"}</Text>
         <View style={styles.row}>
-          <Action label="7 ngày trước" onPress={() => moveWeek(-7)} />
-          <Action label="7 ngày sau" onPress={() => moveWeek(7)} />
+          <Action label="7 ngày trước" displayLabel={props.product ? "‹ Tuần" : undefined} onPress={() => moveWeek(-7)} />
+          {props.product && <Action label="Hôm nay" onPress={()=>{
+            const day=driverDay(new Date()); setWeekStart(day); selectDay(day);
+            dateStrip.current?.scrollTo({x:0,animated:false});
+          }}/>}
+          <Action label="7 ngày sau" displayLabel={props.product ? "Tuần ›" : undefined} onPress={() => moveWeek(7)} />
         </View>
         <ScrollView ref={dateStrip} horizontal contentContainerStyle={styles.dateStrip} accessibilityLabel="Bộ chọn ngày">
           {Array.from({ length: 7 }, (_, index) => shiftDriverDay(weekStart, index)).map(day => {
@@ -268,9 +300,14 @@ export function ScheduleScreen(props: AssignmentScreenProps & { onBack: () => vo
         </ScrollView>
       </Card>
       {props.product && <Text accessibilityRole="header" style={styles.heading}>Chuyến ngày {displayDay(selectedDay)}</Text>}
+      {props.product && <View style={styles.row}>
+        <Action segment label="Tất cả" selected={!pendingOnly} primary={!pendingOnly} onPress={() => {setPendingOnly(false);setPage(1);}}/>
+        <Action segment label={"Cần phản hồi ("+awaiting.length+")"} selected={pendingOnly} primary={pendingOnly}
+          onPress={() => {setPendingOnly(true);setPage(1);}}/>
+      </View>}
       <AssignmentPage {...props} state={productState} onPage={props.product ? setPage : props.onPage}
         items={props.product ? items.slice((safePage - 1) * size, safePage * size) : items}
-        empty={props.product ? "Không có phân công trong ngày đã chọn." : "Trang này không có phân công trong ngày đã chọn."} calendar />
+        empty={pendingOnly ? "Không còn phân công chờ phản hồi trong ngày." : props.product ? "Không có phân công trong ngày đã chọn." : "Trang này không có phân công trong ngày đã chọn."} calendar />
     </Screen>
   );
 }
@@ -328,7 +365,8 @@ export function OverviewScreen({ detail, loading, error, onBack, onRetry, onExec
   );
 }
 
-export function AccountScreen({ state, onBack, onLogout, product }: {
+export function AccountScreen({ state, onBack, onLogout, product, income }: {
+  income?: ReactNode;
   state: DriverViewState; onBack: () => void; onLogout: () => void; product?: boolean;
 }) {
   if (!state.profile) return <FullScreenLoader />;
@@ -341,11 +379,17 @@ export function AccountScreen({ state, onBack, onLogout, product }: {
         {!product && <Text style={styles.body}>{state.profile.homeBranch.name} · {state.profile.homeBranch.code}</Text>}
         {!product && state.profile.phone && <Text style={styles.body}>Điện thoại · {state.profile.phone}</Text>}
       </Card>
+      {income}
       {product && <Card>
         <Text accessibilityRole="header" style={styles.heading}>Thông tin công tác</Text>
         <Text style={styles.meta}>Chi nhánh</Text>
         <Text style={styles.body}>{state.profile.homeBranch.name} · {state.profile.homeBranch.code}</Text>
         {state.profile.phone && <Text style={styles.body}>Điện thoại · {state.profile.phone}</Text>}
+      </Card>}
+      {product && <Card>
+        <Text style={styles.heading}>Trước khi đổi tài khoản</Text>
+        <Text style={styles.body}>Mở chuyến → GPS và đồng bộ để kiểm tra ảnh, vị trí và lệnh chờ.</Text>
+        <Text style={styles.meta}>Dữ liệu chưa gửi thuộc phiên cũ.</Text>
       </Card>}
       <Action label="Đăng xuất" onPress={onLogout} disabled={state.busy} danger={product} />
     </Screen>

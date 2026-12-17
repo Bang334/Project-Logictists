@@ -1,3 +1,4 @@
+import { AppState } from "react-native";
 import { fireEvent, act } from "@testing-library/react-native";
 import { renderRouter, screen } from "expo-router/testing-library";
 import { DriverProductLayout, DriverProductLogin, DriverProductWorkspace, useDriverProduct } from "../features/driver-v2/product-read";
@@ -103,4 +104,83 @@ it("ignores a late 401 after another controller has restored its session",async(
   await act(async()=>{rejectOld(json({},401));});
   expect(mockMemory.get(key)).toBeTruthy();
   expect(requests).not.toContain("/auth/logout");
+});
+
+it.each([503,408,429,0])("holds the saved identity and retries a transient profile failure (%i)", async status=>{
+  await loginThenDestroy();
+  const saved=mockMemory.get(key);
+  const previous=AppState.currentState;
+  AppState.currentState="active";
+  jest.useFakeTimers();
+  try {
+    const fetchMock=jest.mocked(global.fetch);
+    if(status) fetchMock.mockResolvedValueOnce(json({},status));
+    else fetchMock.mockRejectedValueOnce(new TypeError("network"));
+    mount();
+    await act(async()=>{});
+    expect(screen.queryByLabelText("Tên đăng nhập")).toBeNull();
+    expect(mockMemory.get(key)).toBe(saved);
+    expect(screen.getByText("Thử kết nối lại")).toBeTruthy();
+    await act(async()=>{await jest.advanceTimersByTimeAsync(2050);});
+    expect(screen.getByText("Chuyến của tôi")).toBeTruthy();
+    expect(requests).not.toContain("/auth/logout");
+  } finally { AppState.currentState=previous; jest.useRealTimers(); }
+});
+it("denies a 403 without erasing the session, then rechecks permission on manual retry",async()=>{
+  await loginThenDestroy();
+  const saved=mockMemory.get(key);
+  jest.mocked(global.fetch).mockResolvedValueOnce(json({},403));
+  mount();
+  const retry=await screen.findByText("Thử kết nối lại");
+  expect(screen.queryByText("Chuyến của tôi")).toBeNull();
+  expect(mockMemory.get(key)).toBe(saved);
+  fireEvent.press(retry);
+  await screen.findByText("Chuyến của tôi");
+});
+
+it("keeps a timed out hydration blocked until active and permits only one restore",async()=>{
+  await loginThenDestroy();
+  const originalState=AppState.currentState;
+  const events=jest.spyOn(AppState,"addEventListener");
+  const saved=mockMemory.get(key);
+  jest.useFakeTimers();
+  try {
+    AppState.currentState="active";
+    const request=jest.mocked(global.fetch);
+    request.mockImplementationOnce(()=>new Promise<Response>(()=>{}));
+    mount();
+    await act(async()=>{});
+    expect(screen.queryByLabelText("Tên đăng nhập")).toBeNull();
+    await act(async()=>{await jest.advanceTimersByTimeAsync(12001);});
+    expect(screen.getByText("Thử kết nối lại")).toBeTruthy();
+    expect(mockMemory.get(key)).toBe(saved);
+    AppState.currentState="background";
+    await act(async()=>{await jest.advanceTimersByTimeAsync(31000);});
+    const calls=request.mock.calls.length;
+    AppState.currentState="active";
+    const wake=events.mock.calls.filter(([name])=>name==="change").pop()?.[1] as (value:string)=>void;
+    await act(async()=>{wake("active");wake("active");});
+    expect(screen.getByText("Chuyến của tôi")).toBeTruthy();
+    expect(request.mock.calls.slice(calls).filter(([url])=>String(url).endsWith("/auth/profile"))).toHaveLength(1);
+  } finally { AppState.currentState=originalState; jest.useRealTimers(); }
+});
+
+it("bounds retries at 30 seconds without parallel restores",async()=>{
+  await loginThenDestroy();
+  const old=AppState.currentState;
+  AppState.currentState="active";
+  jest.useFakeTimers();
+  try {
+    const started=Date.now(), times:number[]=[];
+    const saved=mockMemory.get(key);
+    jest.mocked(global.fetch).mockImplementation(async ()=>{times.push(Date.now()-started);return json({},503);});
+    mount();
+    await act(async()=>{});
+    for(const delay of [2,4,8,16,30,30]){
+      await act(async()=>{await jest.advanceTimersByTimeAsync(delay*1000);});
+    }
+    expect(times).toEqual([0,2000,6000,14000,30000,60000,90000]);
+    expect(mockMemory.get(key)).toBe(saved);
+    expect(screen.queryByLabelText("Tên đăng nhập")).toBeNull();
+  } finally { AppState.currentState=old;jest.useRealTimers(); }
 });

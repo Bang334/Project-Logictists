@@ -1,4 +1,5 @@
 import { displayDay, groupByVietnamDay, stopStatusLabel, stopTypeLabel } from "../../../driver-readonly/model";
+import { Sheet, Row } from "../../driver-v2/compact";
 import { lazy, Suspense, useCallback, useState } from "react";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, TextInput, TurboModuleRegistry, View } from "react-native";
@@ -45,6 +46,8 @@ function formatMs(value?: number) {
     ? formatOrderTime(new Date(value).toISOString()) : undefined;
 }
 
+const settledShipment = (shipment: Shipment) => !!shipment.completed && shipment.packages.length > 0 &&
+  shipment.packages.every(pkg => !!pkg.acceptedAt);
 export function ShopShipmentScreen() {
   const { orderId, view, tripId, packageId } = useLocalSearchParams();
   const router = useRouter();
@@ -54,7 +57,7 @@ export function ShopShipmentScreen() {
     tripId, packageId,
   }), [repository, orderId, view, tripId, packageId]);
   const key = JSON.stringify([orderId, view, tripId, packageId]);
-  const { loading, outcome, reload } = useOrderRead(key, load, repository.live && (validView === "tracking" || validView === "eta") ? 15_000 : undefined);
+  const { loading, outcome, reload } = useOrderRead(key, load, repository.live && (validView === "tracking" || validView === "eta") ? 15_000 : undefined, false, undefined, settledShipment);
   const shipment = outcome && "data" in outcome ? outcome.data : undefined;
   const fallback = useCallback(() => {
     if (validOrderId(orderId)) router.replace({ pathname: "/shop/orders/[orderId]", params: { orderId } });
@@ -118,29 +121,65 @@ function Tracking({ shipment, etaOnly }: { shipment: Shipment; etaOnly: boolean 
   const router = useRouter();
   const [tripId, setTripId] = useState(shipment.requestedTripId ?? shipment.trips[0]?.tripId);
   const [packageId, setPackageId] = useState(shipment.requestedPackageId);
+  const [showReceipts,setShowReceipts] = useState(false);
+  const [pickPackage,setPickPackage] = useState(false);
   const trip = shipment.trips.find(item => item.tripId === tripId) ?? shipment.trips[0];
   if (!trip) return <ShopCard><Text style={styles.body}>Đơn chưa có chuyến.</Text></ShopCard>;
   const packages = shipment.packages.filter(item => trip.packageIds.includes(item.packageId));
   const chosen = packages.find(item => item.packageId === packageId);
   const shownPackages = chosen ? [chosen] : packages;
   const received = shipment.packages.filter(item => item.acceptedAt).length;
+  const acceptedHere = shownPackages.filter(item => item.acceptanceTripId === trip.tripId && item.acceptedAt);
 
   return <>
     <ShopCard>
+      {shipment.live && !shipment.requestedTripId && !shipment.requestedPackageId && <View style={styles.timeline}>
+        <Text style={styles.heading}>Kho đích đã nhận {received}/{shipment.packages.length} kiện</Text>
+        {shipment.packages.filter(p => p.damaged || p.intact || (p.missingAtDestination && !p.acceptedAt)).map(p =>
+          <Text key={p.packageId} style={styles.body}>{compactReference(p.code ?? p.packageId)} · {p.intact ? "Nguyên vẹn" : p.damaged ? "Kiện hư hỏng" : "Thiếu kiện tại kho đích"}</Text>)}
+        {received > 0 && received < shipment.packages.length && <>
+          {shipment.packages.some(p => !p.acceptedAt && !p.missingAtDestination) && <Text style={styles.body}>Còn chờ kho nhận · {shipment.packages.filter(p => !p.acceptedAt && !p.missingAtDestination).slice(0,3).map(p => compactReference(p.code ?? p.packageId)).join(", ")}{shipment.packages.filter(p => !p.acceptedAt && !p.missingAtDestination).length > 3 ? "…" : ""}</Text>}
+          <Text style={styles.meta}>Nếu thiếu hoặc hư hỏng, liên hệ kho nhận và cung cấp mã đơn, mã kiện để đối chiếu.</Text>
+        </>}
+      </View>}
       <ShopHeading icon="truck" title="Chuyến của đơn" />
       <View style={local.choices}>{shipment.trips.map(item => <Choice key={item.tripId} label={item.number ?? item.tripId}
         selected={trip.tripId === item.tripId} onPress={() => { setTripId(item.tripId); setPackageId(undefined); }} />)}</View>
-      {shipment.live && packages.length > 1 && <View style={local.choices}>
+      {shipment.live && packages.length > 4 && <>
+        <Row title={chosen ? compactReference(chosen.code ?? chosen.packageId) : "Tất cả kiện của chuyến"}
+          hint={"Lọc trong " + packages.length + " kiện"} press={() => setPickPackage(true)} />
+        {pickPackage && <Sheet title="Chọn kiện theo dõi" close={() => setPickPackage(false)}>
+          <Row title="Tất cả kiện của chuyến" selected={!chosen} press={() => {setPackageId(undefined);setPickPackage(false);}} />
+          {packages.map(item => <Row key={item.packageId} title={item.code ?? item.packageId}
+            hint={item.acceptedAt && item.acceptanceTripId === trip.tripId ? "Đã tiếp nhận · "+formatOrderTime(item.acceptedAt) : undefined}
+            selected={item.packageId === chosen?.packageId} press={() => {setPackageId(item.packageId);setPickPackage(false);}} />)}
+        </Sheet>}
+      </>}
+      {shipment.live && packages.length > 1 && packages.length <= 4 && <View style={local.choices}>
         <Choice label="Tất cả kiện của chuyến" selected={!chosen} onPress={() => setPackageId(undefined)} />
         {packages.map(item => <Choice key={item.packageId} label={item.code ?? item.packageId}
           selected={chosen?.packageId === item.packageId} onPress={() => setPackageId(item.packageId)} />)}
       </View>}
-      {shipment.live && !shipment.requestedTripId && !shipment.requestedPackageId &&
-        <Text style={styles.meta}>Kho đích đã nhận {received}/{shipment.packages.length} kiện</Text>}
-      <Text style={styles.badge}>{trip.status ? tripLabels[trip.status] : "Chưa có trạng thái chuyến"}</Text>
-      {trip.status === "COMPLETED" && !shipment.completed &&
+      <Text style={styles.badge}>{shipment.live && "Chuyến xe · "}{trip.status ? tripLabels[trip.status] : "Chưa có trạng thái chuyến"}</Text>
+      {trip.status === "COMPLETED" && !shipment.completed && (!shipment.live || received === shipment.packages.length) &&
         <Text style={styles.meta}>Chuyến đã kết thúc. Đơn còn chờ xác nhận hoàn thành.</Text>}
-      {!etaOnly && (shipment.live ? groupByVietnamDay(trip.stops ?? [], stop => stop.plannedArrival ?? stop.actualArrival ??
+    </ShopCard>
+    {shipment.live && shownPackages.length > 0 && <Text style={styles.body}>
+      Kho đích đã tiếp nhận trên chuyến này · {acceptedHere.length}/{shownPackages.length} kiện
+      {shownPackages.length === 1 && acceptedHere[0]?.acceptedAt ? " · " + formatOrderTime(acceptedHere[0].acceptedAt) : ""}
+    </Text>}
+    {shipment.live && acceptedHere.length > 0 && shownPackages.length > 1 && <>
+      <Row title="Biên nhận theo kiện" hint="Xem thời gian kho tiếp nhận" press={()=>setShowReceipts(!showReceipts)}/>
+      {showReceipts && acceptedHere.map(p=><Text key={p.packageId} style={styles.body}>
+        {p.code ?? p.packageId} · {formatOrderTime(p.acceptedAt)}
+      </Text>)}
+    </>}
+    {shipment.live ? <LiveArrivalSummary trip={trip} expanded={etaOnly} packageId={chosen?.packageId}
+      received={shownPackages.length > 0 && acceptedHere.length === shownPackages.length} />
+      : <EtaSummary trip={trip} expanded={etaOnly} />}
+    {!etaOnly && <ShopCard>
+      <Text style={styles.heading}>Các mốc của xe</Text>
+      {shipment.live ? groupByVietnamDay(trip.stops ?? [], stop => stop.plannedArrival ?? stop.actualArrival ??
         stop.actualDeparture).map(([day, stops]) => <View key={day ?? "undated"}>
         <Text accessibilityRole="header" style={styles.heading}>{day ? displayDay(day) : "Mốc chưa có ngày"}</Text>
         {stops.map((stop, index) => <TrackingMilestone key={stop.id}
@@ -151,10 +190,8 @@ function Tracking({ shipment, etaOnly }: { shipment: Shipment; etaOnly: boolean 
           {stop.actualArrival && <Text style={styles.meta}>Đã đến · {formatOrderTime(stop.actualArrival)}</Text>}
           {stop.actualDeparture && <Text style={styles.meta}>Đã rời kho · {formatOrderTime(stop.actualDeparture)}</Text>}
         </TrackingMilestone>)}
-      </View>) : <RouteDiagram shipment={shipment} routeState={trip.routeState} />)}
-    </ShopCard>
-    {shipment.live ? <LiveArrivalSummary trip={trip} expanded={etaOnly} packageId={chosen?.packageId} />
-      : <EtaSummary trip={trip} expanded={etaOnly} />}
+      </View>) : <RouteDiagram shipment={shipment} routeState={trip.routeState} />}
+    </ShopCard>}
     {!etaOnly && <>
       {!!shownPackages.length && <ShopCard>
         <ShopReference prefix="Kiện của chuyến " code={trip.number ?? trip.tripId} />
@@ -162,17 +199,17 @@ function Tracking({ shipment, etaOnly }: { shipment: Shipment; etaOnly: boolean 
           <View key={item.packageId} style={styles.timeline}>
             <Text style={styles.body}>{compactReference(item.code ?? item.packageId)} · {item.name}</Text>
             {item.custody && <Text style={styles.meta}>Kho đang giữ kiện · {item.custody}</Text>}
-            <Text style={styles.meta}>{item.acceptedAt ? "Kho đích đã thực nhận" :
+            <Text style={styles.meta}>{acceptedHere.includes(item) ? "Kho đích đã thực nhận" :
               item.currentTripId === trip.tripId ? "Kiện đang trên xe · Chờ kho đích tiếp nhận" :
                 item.reportedAt ? "Tài xế đã báo bàn giao · Chờ kho đích" :
                 item.receiptAt ? "Kho nguồn đã tiếp nhận" : "Chưa xác nhận tiếp nhận"}</Text>
           </View>
         ))}
       </ShopCard>}
-      <ShopButton label="Xem ETA và nguy cơ trễ" onPress={() => router.push({
+      {(!shipment.live || !shownPackages.length || acceptedHere.length < shownPackages.length) && <ShopButton label="Xem ETA và nguy cơ trễ" onPress={() => router.push({
         pathname: "/shop/orders/[orderId]/[view]", params: { orderId: shipment.id, view: "eta", tripId: trip.tripId,
           ...(chosen ? { packageId: chosen.packageId } : {}) },
-      })} />
+      })} />}
       <ShopButton label="Xem timeline chuyến" onPress={() => router.push({
         pathname: "/shop/orders/[orderId]/[view]", params: { orderId: shipment.id, view: "timeline", tripId: trip.tripId,
           ...(chosen ? { packageId: chosen.packageId } : {}) },
@@ -181,12 +218,32 @@ function Tracking({ shipment, etaOnly }: { shipment: Shipment; etaOnly: boolean 
   </>;
 }
 
-function LiveArrivalSummary({ trip, expanded, packageId }: {
-  trip: Shipment["trips"][number]; expanded: boolean; packageId?: string;
+function planDifference(plan?: string, reference?: string) {
+  if (!plan || !reference) return;
+  const minutes = Math.floor((Date.parse(reference) - Date.parse(plan)) / 60000);
+  if (minutes > 0) return minutes < 60 ? minutes + " phút"
+    : Math.floor(minutes / 60) + " giờ" + (minutes % 60 ? " " + minutes % 60 + " phút" : "");
+}
+
+function etaReason(freshness: keyof typeof freshnessLabels, reason?: string) {
+  if (freshness === "STALE") return "Vị trí đã cũ. Chờ GPS mới để dự báo.";
+  if (freshness !== "FRESH") return "Chưa có vị trí hợp lệ để dự báo.";
+  if (reason && ["NO_SUITABLE_EDGE", "ROUTE_NOT_FOUND", "ROUTING_REQUEST_REJECTED", "INVALID_ROUTING_LOCATION", "ROUTING_UNAVAILABLE"].includes(reason))
+    return "Chưa tính được tuyến đường từ vị trí mới nhất.";
+  if (reason === "REST_TIMING_UNCERTAIN") return "Chưa xác định được thời gian nghỉ còn lại.";
+  if (reason === "EXECUTION_PROGRESS_UNCERTAIN" || reason === "REMAINING_SERVICE_UNKNOWN")
+    return "Chờ cập nhật tiến độ phục vụ tại kho.";
+  return "Chưa đủ dữ liệu để dự báo giờ đến.";
+}
+
+function LiveArrivalSummary({ trip, expanded, packageId, received }: {
+  trip: Shipment["trips"][number]; expanded: boolean; packageId?: string; received: boolean;
 }) {
   const candidate = trip.liveTracking;
   const tracking = candidate?.tripId === trip.tripId && (!packageId || candidate.packageIds.includes(packageId))
     ? candidate : undefined;
+  if (received) return <ShopCard><Text style={styles.heading}>Đã kết thúc theo dõi kiện</Text>
+    <Text style={styles.meta}>Kho đích đã tiếp nhận đủ trong phạm vi đang xem.</Text></ShopCard>;
   const position = tracking?.position;
   const arrivals = tracking?.arrivals.filter(row => !packageId || row.packageIds.includes(packageId)) ?? [];
   const age = position && tracking ? Date.parse(tracking.asOf) - Date.parse(position.measuredAt) : Number.NaN;
@@ -201,34 +258,57 @@ function LiveArrivalSummary({ trip, expanded, packageId }: {
     <ShopHeading icon="clock" title="ETA và vị trí GPS" />
     <Text style={styles.body}>{freshnessLabels[freshness]}</Text>
     {position && tracking && (freshness === "FRESH" || freshness === "STALE") && <>
-      <Text style={styles.meta}>GPS đo lúc {formatOrderTime(position.measuredAt)}</Text>
-      <Text style={styles.meta}>Cập nhật lúc {formatOrderTime(tracking.asOf)}</Text>
+      <Text style={styles.meta}>Vị trí GPS gần nhất · Đo lúc {formatOrderTime(position.measuredAt)}</Text>
+      {position.receivedAt && <Text style={styles.meta}>Máy chủ nhận GPS lúc {formatOrderTime(position.receivedAt)}</Text>}
       {TurboModuleRegistry.get("MLRNMapViewModule") && <Suspense fallback={<Text style={styles.meta}>Đang tải bản đồ…</Text>}>
         <VehicleMap key={trip.tripId} position={position} stale={freshness === "STALE"} />
       </Suspense>}
     </>}
+    {tracking && <Text style={styles.meta}>Tổng hợp theo dõi lúc {formatOrderTime(tracking.asOf)}</Text>}
     {arrivals.map(arrival => {
-      const predictedAt = freshness === "FRESH" && !arrival.actualAt && arrival.predictionSource ? arrival.predictedAt : null;
+      const arrived = arrival.actualWarehouseArrivalAt ?? arrival.actualAt;
+      const canForecast = freshness === "FRESH" && !arrived && !arrival.predictionUnavailableReason;
+      const warehouse = canForecast && arrival.predictedWarehouseArrivalAt;
+      const handling = canForecast && !arrival.handlingUnavailableReason && arrival.predictedHandlingAt;
+      const predictedAt = canForecast && arrival.predictionSource ? arrival.predictedAt : null;
       const risk = arrival.deadlineAt && (arrival.actualAt || predictedAt) ? arrival.risk : "UNKNOWN";
+      const planned = arrival.plannedWarehouseArrivalAt;
+      const delta = planDifference(planned, arrived || warehouse || tracking?.asOf);
+      const forecast = warehouse || handling || predictedAt;
       return <View key={arrival.stopId} style={styles.timeline}>
-      <Text style={styles.heading}>Điểm {arrival.sequence} · Đến kho</Text>
-      <ArrivalTime label="Theo kế hoạch" value={formatOrderTime(arrival.plannedAt ?? undefined) ?? "Chưa có"} tone="plan" />
-      {!arrival.actualAt && <ArrivalTime label="Dự báo" value={formatOrderTime(predictedAt ?? undefined) ?? "Chưa có"} tone="forecast" />}
-      <ArrivalTime label="Thực tế" value={formatOrderTime(arrival.actualAt ?? undefined) ?? "Chưa ghi nhận"} tone="actual" />
-      {predictedAt && <Text style={styles.meta}>Dự báo theo tuyến Valhalla, chưa có dữ liệu giao thông trực tiếp.</Text>}
-      {predictedAt && arrival.restBasis && arrival.includedRestSec !== undefined && <Text style={styles.meta}>
+      <Text style={styles.heading}>Điểm {arrival.sequence} · Kho nhận</Text>
+      {arrived ? <ArrivalTime label="Xe đã đến kho" value={formatOrderTime(arrived) ?? "Chưa rõ giờ"} tone="actual" />
+        : <Text style={styles.body}>Chưa ghi nhận xe đến kho</Text>}
+      {warehouse && <ArrivalTime label="Dự kiến xe đến kho" value={formatOrderTime(warehouse)!} tone="forecast" />}
+      {handling && <ArrivalTime label="Dự kiến đến lượt xử lý hàng" value={formatOrderTime(handling)!} tone="forecast" />}
+      {!warehouse && !handling && predictedAt && <ArrivalTime label="Dự báo tại điểm" value={formatOrderTime(predictedAt)!} tone="forecast" />}
+      {!arrived && !forecast && <Text style={styles.meta}>{etaReason(freshness, arrival.predictionUnavailableReason)}</Text>}
+      {(warehouse || arrived) && !handling && !arrival.actualAt &&
+        <Text style={styles.meta}>Chưa xác định được giờ đến lượt xử lý hàng.</Text>}
+      {arrival.actualAt && arrival.actualWarehouseArrivalAt && arrival.actualAt !== arrived &&
+        <Text style={styles.meta}>Ghi nhận tại điểm · {formatOrderTime(arrival.actualAt)}</Text>}
+      {planned && <ArrivalTime label="Kế hoạch đến kho" value={formatOrderTime(planned)!} tone="plan" />}
+      {arrival.plannedAt && arrival.plannedAt !== planned &&
+        <ArrivalTime label="Kế hoạch tại điểm" value={formatOrderTime(arrival.plannedAt)!} tone="plan" />}
+      {delta && <Text style={styles.meta}>{arrived ? "Xe đến muộn" : warehouse ? "Dự kiến đến muộn" : "Đã quá giờ đến kho theo kế hoạch"} · {delta}</Text>}
+      {forecast && <Text style={styles.meta}>Dự báo theo tuyến Valhalla, chưa có dữ liệu giao thông trực tiếp.</Text>}
+      {forecast && arrival.predictionCalculatedAt && <Text style={styles.meta}>Tính dự báo lúc {formatOrderTime(arrival.predictionCalculatedAt)}</Text>}
+      {forecast && arrival.restBasis && arrival.includedRestSec !== undefined && <Text style={styles.meta}>
         {arrival.restBasis === "DRIVER_REPORTED" ? "Ước tính nghỉ còn lại theo ghi nhận tài xế"
           : "Ước tính nghỉ còn lại theo kế hoạch"} · {orderNumber.format(arrival.includedRestSec / 60)} phút
       </Text>}
-      {expanded && <Text style={styles.meta}>Hạn cam kết · {formatOrderTime(arrival.deadlineAt ?? undefined) ?? "Chưa có"}</Text>}
-      <Text style={styles.badge}>{riskLabels[risk]}</Text>
+      {arrival.deadlineAt ? <>
+        <Text style={styles.meta}>Hạn cam kết · {formatOrderTime(arrival.deadlineAt)}</Text>
+        <Text style={styles.badge}>{riskLabels[risk]}</Text>
+      </> : <Text style={styles.meta}>Chưa có thời hạn cam kết để đánh giá nguy cơ trễ.</Text>}
     </View>;
     })}
     {expanded && !packageId && trip.destinationArrivals.filter(arrival => !arrivals.some(row => row.stopId === arrival.stopId))
       .map(arrival => <View key={arrival.stopId} style={styles.timeline}>
         <Text style={styles.heading}>Điểm {arrival.sequence} · Đến kho đích</Text>
         <ArrivalTime label="Theo kế hoạch" value={formatOrderTime(arrival.plannedAt ?? undefined) ?? "Chưa có"} tone="plan" />
-        <ArrivalTime label="Thực tế" value={formatOrderTime(arrival.actualAt) ?? "Chưa ghi nhận"} tone="actual" />
+        {arrival.actualAt ? <ArrivalTime label="Thực tế tại điểm" value={formatOrderTime(arrival.actualAt)!} tone="actual" />
+          : <Text style={styles.meta}>Chưa ghi nhận xe đến điểm này.</Text>}
       </View>)}
     {!arrivals.length && <Text style={styles.meta}>Chưa có dự báo và đánh giá nguy cơ trong phạm vi này.</Text>}
   </ShopCard>;

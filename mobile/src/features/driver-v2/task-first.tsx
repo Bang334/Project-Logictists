@@ -20,28 +20,37 @@ export function TripFocus({ item, operation: op, route, open, detail }: {
 }) {
   const current = op.current;
   return <Card>
-    <Text style={[styles.badge, styles.infoBadge]}>{item.tripStatus === "IN_PROGRESS" ? "Đã khởi hành" :
-      op.sessionOpen ? "Đã mở phiên · Chưa khởi hành" : "Đã nhận chuyến"}</Text>
-    <Text style={styles.heading}>{route || item.tripNumber}</Text>
-    <Text style={styles.meta}>{item.vehicle.plateNumber} · {displayTime(item.plannedStartTime)} → {clock(item.plannedEndTime)}</Text>
-    <View style={taskStyle.focus}>
-      {current && <Text style={styles.heading}>#{current.sequence} · {shortHub(current.address)}</Text>}
-      <Text style={styles.body}>{op.phase === "NO_SESSION" ? "Cần kiểm tra phiên thực hiện" : op.missing}</Text>
-      {op.earliestDeparture && <Text style={styles.meta}>Rời sớm nhất · {clock(op.earliestDeparture)}</Text>}
-      {op.next && <Text style={styles.meta}>Tiếp theo · #{op.next.sequence} · {cargoHint(op.next) || shortHub(op.next.address)}</Text>}
+    <View style={ux.row}>
+      <Text style={[styles.badge, styles.infoBadge]}>{op.actor === "WAREHOUSE" ? "Chờ kho xử lý" :
+        item.tripStatus === "IN_PROGRESS" ? "Đã khởi hành" : op.sessionOpen ? "Đã mở phiên · Chưa khởi hành" : "Đã nhận chuyến"}</Text>
+      <Text style={ux.bold}>{item.vehicle.plateNumber}</Text>
     </View>
+    <Text numberOfLines={2} style={styles.heading}>{route || item.tripNumber}</Text>
     <Text style={styles.meta}>{op.completed}/{op.total} điểm đã hoàn tất</Text>
     <View style={taskStyle.track}><View style={{ backgroundColor: driverTheme.colors.primary, height: 6,
       width: `${100 * op.completed / Math.max(1, op.total)}%` }} /></View>
+    <View style={taskStyle.focus}>
+      {current && <View style={ux.row}><StitchIcon name="hub"/><View style={ux.flex}>
+        <Text style={styles.meta}>Điểm hiện tại</Text><Text style={styles.heading}>#{current.sequence} · {shortHub(current.address)}</Text></View></View>}
+      {current && !!current.tasks.length && <View style={ux.row}><StitchIcon name="parcel"/><View style={ux.flex}>
+        <Text style={styles.meta}>Nhiệm vụ tại điểm</Text><Text style={ux.bold}>
+        {current.status === "COMPLETED" && !current.pendingTasks.length
+          ? "Đã xong " + current.tasks.length + " tác vụ" : cargoHint(current)}
+      </Text></View></View>}
+      <Text style={op.actor === "WAREHOUSE" ? taskStyle.wait : styles.body}>{op.phase === "NO_SESSION" ? "Cần kiểm tra phiên thực hiện" : op.missing}</Text>
+      {op.earliestDeparture && !op.readiness && <Text style={styles.meta}>Rời sớm nhất · {clock(op.earliestDeparture)}</Text>}
+    </View>
     <Action primary label={op.sessionOpen || op.finishCandidate ? "Tiếp tục thực thi chuyến" : "Xem nhiệm vụ"} onPress={open} />
-    <Row title="Chi tiết phân công" label={"Xem " + item.tripNumber} press={detail} />
+    <Row title="Chi tiết phân công" hint={displayTime(item.plannedStartTime)+" → "+clock(item.plannedEndTime)} label={"Xem " + item.tripNumber} press={detail} />
   </Card>;
 }
 
 export function CurrentWork({ op }: { op: OperationalTask }) {
   const { current, phase, actor, earliestDeparture } = op;
   const depart = phase === "DEPART" || phase === "TOO_EARLY";
-  const action = depart && !op.gpsDeparture ? "Chờ kho xác nhận rời điểm " + current?.sequence :
+  const action = op.readiness?.action === "depart" ? "Đã đủ điều kiện xác nhận xe rời kho" :
+    op.readiness?.action === "arrive" ? "Chỉ xác nhận khi xe đã đến đúng điểm và dừng an toàn" :
+    op.readiness ? op.missing : depart && !op.gpsDeparture ? "Chờ kho xác nhận rời điểm " + current?.sequence :
     phase === "ARRIVE" ? "Báo nhân viên kho khi đến" :
     phase === "TRANSIT" ? "Di chuyển đến điểm kế tiếp" :
     phase === "NO_SESSION" ? "Kiểm tra phân công trước khi mở phiên" : op.missing;
@@ -53,24 +62,27 @@ export function CurrentWork({ op }: { op: OperationalTask }) {
     {current && <View style={ux.row}>
       <StitchIcon name="hub" /><View style={ux.flex}>
         <Text style={ux.meta}>Điểm #{current.sequence}{current.arrivedAt ? " · Đã đến lúc " + clock(current.arrivedAt) : ""}</Text>
-        <Text style={ux.bold}>{shortHub(current.address)}{current.tasks.length ? " · " + cargoHint(current) : ""}</Text>
+        <Text style={ux.bold}>{shortHub(current.address)}{current.tasks.length ? " · " + (current.status === "COMPLETED" && !current.pendingTasks.length
+          ? "Đã xong " + current.tasks.length + " tác vụ" : cargoHint(current)) : ""}</Text>
       </View>
     </View>}
     <View style={[ux.line,ux.blue]}><StitchIcon name="clock" /><View style={ux.flex}>
       <Text style={ux.bold}>{action}</Text>
-      {earliestDeparture && <Text style={ux.body}>Mốc rời sớm nhất · {displayTime(earliestDeparture)}</Text>}
-      <Text style={ux.meta}>Phụ trách · {actor === "WAREHOUSE" ? "Nhân viên kho" : actor === "DRIVER" ? "Tài xế" : "Hệ thống"}</Text>
+      {earliestDeparture && !op.readiness && <Text style={ux.body}>Mốc rời sớm nhất · {displayTime(earliestDeparture)}</Text>}
+      {phase === "INCOMPLETE" ? <Text style={ux.meta}>Làm mới chuyến. Nếu vẫn bị chặn, liên hệ điều phối.</Text> :
+        <Text style={ux.meta}>Phụ trách · {actor === "WAREHOUSE" ? "Nhân viên kho" : actor === "DRIVER" ? "Tài xế" : "Hệ thống"}</Text>}
     </View></View>
     {phase === "NO_SESSION" && op.partialVisit && <Text style={ux.body}>Chờ kho tiếp tục lượt ghé cho điểm {op.next?.sequence}.</Text>}
     {phase === "NO_SESSION" && !op.partialVisit && !op.gpsDeparture && current?.arrivedAt && !current.departedAt && current.status === "COMPLETED" && current.stopType !== "DEPOT_END" &&
       <Text style={ux.body}>Kho chưa xác nhận rời điểm {current.sequence}.</Text>}
-    {depart && !op.departureReadyAt && <Text style={ux.meta}>Giữ xe tại vị trí theo hướng dẫn của kho.</Text>}
+    {phase === "TOO_EARLY" && <Text style={ux.meta}>Chờ đến giờ được phép rời kho.</Text>}
     {phase === "TRANSIT" && <Text style={ux.meta}>Chỉ thao tác khi đã dừng xe.</Text>}
   </>;
 }
 
 export const taskStyle = StyleSheet.create({
-  focus: { padding: 12, gap: 5, backgroundColor: "#E0F2FE", borderRadius: 12, borderWidth: 1, borderColor: "#AFD4FC" },
+  wait: { ...driverTheme.type.meta, backgroundColor: "#FEF3C7", color: "#854D0E", padding: 8, borderRadius: 8 },
+  focus: { paddingTop: 12, gap: 12, borderTopWidth: 1, borderColor: "#DBE5F0" },
   note: { ...driverTheme.type.meta, color: "#273A72", backgroundColor: "#F0F3FF", padding: 10, borderRadius: 10 },
   track: { backgroundColor: "#E4E8F5", borderRadius: 4, overflow: "hidden" },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },

@@ -27,3 +27,13 @@ it("accepts only complete GPS acknowledgements for the same execution and persis
   await expect(api.uploadGps(session, execution, rows, "key")).rejects.toThrow("BAD_GPS_RECEIPT");
   await expect(api.uploadGps(session, execution, rows, "key")).rejects.toThrow("WRONG_EXECUTION_SCOPE");
 });
+
+it("matches reordered duplicate and stored receipts per sequence and rejects duplicate input", async () => {
+  const samples = [{sequence:"22",outcome:"DUPLICATE",receivedAt:startedAt},
+    {sequence:"21",outcome:"STORED",receivedAt:startedAt}];
+  const command = jest.fn().mockResolvedValue({executionId:execution.id,samples});
+  const api = createDriverHubAdapter({command} as unknown as HubTransport);
+  await expect(api.uploadGps(session,execution,[{sequence:"21"},{sequence:"22"}],"key"))
+    .resolves.toEqual(samples.map(({sequence,receivedAt})=>({sequence,receivedAt})));
+  await expect(api.uploadGps(session,execution,[{sequence:"22"},{sequence:"22"}],"key")).rejects.toThrow("BAD_GPS_RECEIPT");
+});

@@ -1,3 +1,4 @@
+import { FreightSummary } from "../shop/order-management/freight-summary";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text } from "react-native";
 import { randomUUID } from "expo-crypto";
@@ -77,7 +78,11 @@ function CustomerOrders({api, session, customerId, onError, account, readDraft, 
 function LiveOrder({api, session, customerId, id, onError, onBack}: Props & {id: string}) {
   const query = useLiveQuery(useCallback(() => api.detail(session, customerId, id), [api, session, customerId, id]), onError);
   const tracking = useLiveQuery(useCallback(() => api.tracking(session, customerId, id), [api, session, customerId, id]), onError);
-  const action = useOnlineCommand(onError, () => { query.refresh(); tracking.refresh(); });
+  const [blocked, setBlocked] = useState<number>();
+  const action = useOnlineCommand(onError, conflict => {
+    if (conflict) setBlocked(query.data?.version);
+    query.refresh(); tracking.refresh();
+  });
   return <LivePage title="Chi tiết đơn hàng">
     <ShopButton label="Quay lại đơn hàng" disabled={action.locked} onPress={onBack} />
     {action.state.message && <Text accessibilityRole="alert">{action.state.message}</Text>}
@@ -85,18 +90,19 @@ function LiveOrder({api, session, customerId, id, onError, onBack}: Props & {id:
     {action.conflicts.map(key => <Text key={key} style={styles.meta}>Mã thao tác cần đối soát {key}</Text>)}
     <QueryState query={query}>{order => <ShopCard>
       <Text style={styles.heading}>{order.orderNumber}</Text>
+      <FreightSummary data={order} />
       <Text>Trạng thái đơn {order.status}{order.review ? " · " + order.review : ""}</Text>
-      <Text>Cước dự kiến · {order.estimatedFreightVnd == null ? "Chưa có báo giá" : order.estimatedFreightVnd.toLocaleString("vi-VN") + " ₫"}</Text>
-      <Text>Cước chính thức · {order.finalFreightVnd == null ? "Chờ kiểm đếm hoặc chốt cước" : order.finalFreightVnd.toLocaleString("vi-VN") + " ₫"}</Text>
       {order.items.map(item => <Text key={item.id}>{item.description} · {item.packages.length} kiện</Text>)}
       {order.status === "DRAFT" && (order.review === null || order.review === "NEEDS_INFORMATION") &&
         <ShopButton label="Gửi điều phối duyệt" disabled={action.locked} primary onPress={() => {
           const key = randomUUID(); action.start({ key, send: () => api.submit(session, customerId, id, order.version, key) });
         }} />}
       {order.status === "DRAFT" && order.review === "APPROVED" && <>
+        {order.stops.map(stop => <Text key={stop.type}>{stop.address}</Text>)}
+        {blocked === order.version && <Text>Chờ điều phối cập nhật phương án kho và cước.</Text>}
         <Text>Phí bảo vệ hàng {order.protectionFeeVnd.toLocaleString("vi-VN")} đ</Text>
-        <ShopButton label="Chấp nhận phí và xác nhận dịch vụ" disabled={action.locked} primary onPress={() => {
-          const key = randomUUID(); action.start({ key, send: () => api.confirmService(session, customerId, id, order.version, order.protectionFeeVnd, key, order.estimatedFreightVnd ?? undefined) });
+        <ShopButton label={order.hubEstimatedAmountVnd != null ? "Đồng ý cặp kho và tổng cước dự kiến" : "Chấp nhận phí và xác nhận dịch vụ"} disabled={action.locked || blocked === order.version || order.stops.length !== 2} primary onPress={() => {
+          const key = randomUUID(); action.start({ key, send: () => api.confirmService(session, customerId, id, order.version, order.protectionFeeVnd, key, order.hubEstimatedAmountVnd) });
         }} />
       </>}
     </ShopCard>}</QueryState>

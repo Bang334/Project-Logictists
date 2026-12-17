@@ -23,7 +23,8 @@ export default function LocationPickerMap({ address, initial, close, confirm }: 
     <SafeAreaView style={{ flex: 1, backgroundColor: driverTheme.colors.surface }}>
       <View style={{ padding: 12 }}>
         <Text style={styles.heading}>Chọn vị trí</Text>
-        <Text numberOfLines={3} style={styles.body}>{address}</Text>
+        <Text numberOfLines={3} style={styles.body}>{address || "Chọn vị trí rồi nhập địa chỉ chi tiết"}</Text>
+        {!initial && !point && <Text style={styles.meta}>Chưa định vị địa chỉ. Phóng to rồi chạm bản đồ để đặt ghim chính xác.</Text>}
       </View>
       {status === "failed" ? <View style={{ flex: 1, justifyContent: "center", padding: 16, gap: 12 }}>
         <Text style={styles.body}>Không tải được bản đồ. Kiểm tra kết nối mạng hoặc quay lại chọn kho thủ công.</Text>

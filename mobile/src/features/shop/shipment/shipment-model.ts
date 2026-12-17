@@ -199,6 +199,8 @@ export function projectShipment(rawOrder: ShopOrder, snapshot: ShipmentSnapshot 
     matchesPackage(item.packageId) && (!selectedTripId || item.tripIds.includes(selectedTripId)))
     .map(item => ({ ...item, tripIds: item.tripIds.filter(matchesTrip),
       reportedAt: matchesTrip(item.reportTripId) ? item.reportedAt : undefined,
+      accepted: matchesTrip(item.acceptanceTripId) && item.accepted,
+      acceptanceTripId: matchesTrip(item.acceptanceTripId) ? item.acceptanceTripId : undefined,
       acceptedAt: matchesTrip(item.acceptanceTripId) ? item.acceptedAt : undefined,
     }));
   const visibleIds = new Set(visiblePackages.map(item => item.packageId));

@@ -4,6 +4,9 @@ import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../common/services/storage.service';
 import { MonitoringService } from './monitoring.service';
 import { hubDeliveredPackages } from './hub-monitoring';
+import * as tracking from '../hub/shop-live-tracking';
+import * as departure from '../hub/warehouse-departure';
+import axios from 'axios';
 
 const actor: Principal = { id: 'u', username: 'u', fullName: 'U', sessionId: 's', grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.read'] }] };
 function setup() {
@@ -22,6 +25,35 @@ function setup() {
 }
 
 describe('warehouse evidence on trip monitoring', () => {
+  it.each([8, 100])('checks GPS quality again after routing for Web (%s m)', async accuracy => {
+    const old = process.env.VALHALLA_URL;
+    const now = new Date('2026-12-15T01:00:00Z');
+    jest.useFakeTimers().setSystemTime(now);
+    try {
+      process.env.VALHALLA_URL = 'http://localhost:18032';
+      const { db, stop, service } = setup();
+      Object.assign(stop, { plannedArrivalTime: new Date(+now + 60000), actualArrivalTime: null });
+      db.trip.findFirst.mockResolvedValue({ id: 'trip', status: 'IN_PROGRESS' });
+      jest.spyOn(departure, 'gpsWarehouseDepartureEnabled').mockReturnValue(true);
+      const trip: tracking.ShopLiveTrip = { tripId: 'trip', version: 'a', packageIds: ['p'], etaAccuracyM: 8,
+        position: { latitude: 10, longitude: 106, measuredAt: now },
+        arrivals: [{ stopId: 'stop', sequence: 1, packageIds: ['p'], actualAt: null, plannedAt: null,
+          legs: [{ point: [106, 11], windowStart: null, serviceMinutes: 0 }] }] };
+      jest.spyOn(tracking, 'readShopLiveTrips').mockResolvedValueOnce([trip])
+        .mockResolvedValueOnce([{ ...trip, etaAccuracyM: accuracy }]);
+      jest.spyOn(axios, 'post').mockResolvedValue({ data: { trip: { legs: [{ summary: { time: 30 } }] } } });
+      const detail = await service.detail(actor, 'trip');
+      expect(db.trip.findFirst).toHaveBeenCalledTimes(2);
+      expect(detail).not.toHaveProperty('liveEta');
+      expect(detail.stops[0]).toMatchObject({ actualArrivalTime: null,
+        timing: { eta: accuracy === 8 ? new Date(+now + 30000) : null } });
+    } finally {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+      if (old === undefined) delete process.env.VALHALLA_URL;
+      else process.env.VALHALLA_URL = old;
+    }
+  });
   it('returns real receipt evidence without querying absent legacy mobile tables', async () => {
     const { db, service } = setup();
     const result = await service.detail(actor, 'trip');

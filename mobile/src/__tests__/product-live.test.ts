@@ -76,6 +76,8 @@ it("projects real Shop itinerary timestamps without guessing a package arrival o
     position: { longitude: 106.8, latitude: 10.9, measuredAt: actual },
     arrivals: [{ stopId: "later", sequence: 3, packageIds: [pack.id], milestone: "ARRIVAL",
       plannedAt: planned, predictedAt: "2026-12-01T04:10:00.000Z", actualAt: null,
+      plannedWarehouseArrivalAt: planned, predictedWarehouseArrivalAt: "2026-12-01T04:00:00.000Z",
+      predictedHandlingAt: "2026-12-01T04:35:00.000Z", predictionCalculatedAt: actual,
       deadlineAt: null, predictionSource: "VALHALLA_PUBLISHED_PLAN", risk: "UNKNOWN" }] }] };
   let includeLive = true;
   const auth = { user: { id: "user", role: "CUSTOMER" }, expiresAt: new Date(Date.now() + 60000).toISOString() };

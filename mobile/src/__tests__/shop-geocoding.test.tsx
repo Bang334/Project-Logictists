@@ -39,12 +39,12 @@ it("requires explicit lookup, disambiguation, then route selection", async () =>
   expect(screen.getByText("Vị trí khác")).toBeTruthy();
   await press("Vị trí A");
   await press("Tìm vị trí người nhận");
-  expect(screen.queryByText("Đề xuất")).toBeNull();
+  expect(screen.queryByText("Phương án được đề xuất")).toBeNull();
   await press("Vị trí B");
-  expect(screen.getAllByText("Đề xuất")).toHaveLength(1);
-  expect(screen.getAllByText(/Tổng khoảng cách địa lý/)).toHaveLength(2);
+  expect(screen.getAllByText("Phương án được đề xuất")).toHaveLength(1);
+  expect(screen.getAllByText(/Tổng khoảng cách địa lý/)).toHaveLength(1);
   expect(select).not.toHaveBeenCalled();
-  fireEvent.press(screen.getByRole("button", { name: "Chọn Hub Cổ Nhuế → Hub Sóng Thần" }));
+  fireEvent.press(screen.getByText("Xác nhận cặp kho và tiếp tục"));
   expect(select).toHaveBeenCalledWith(expect.objectContaining({ sourceId: "HUB-CN" }));
   expect(lookup.mock.calls).toEqual([[contact.address], [draft.buyer.address]]);
 });
@@ -52,8 +52,10 @@ it("requires explicit lookup, disambiguation, then route selection", async () =>
 it.each([0, 403, 408, 429, 503])("allows manual selection after lookup error %s", async status => {
   render(<HubStep {...props} lookup={async () => { throw new HubHttpError(status, "ERROR"); }} />);
   await press("Tìm vị trí người gửi");
-  expect(screen.queryByText("Đề xuất")).toBeNull();
-  fireEvent.press(screen.getAllByText("Chọn tuyến")[0]);
+  expect(screen.queryByText("Phương án được đề xuất")).toBeNull();
+  expect(screen.queryByText("Xác nhận cặp kho và tiếp tục")).toBeNull();
+  fireEvent.changeText(screen.getByLabelText("Tìm tuyến theo tên kho"), "Cổ Nhuế");
+  fireEvent.press(screen.getByText("Xác nhận cặp kho và tiếp tục"));
   expect(select).toHaveBeenCalledTimes(1);
 });
 
@@ -62,7 +64,7 @@ it("does not guess when no valid coordinates are returned", async () => {
   render(<HubStep {...props} lookup={async () => []} />);
   await press("Tìm vị trí người gửi");
   expect(screen.getByText("Không tìm thấy vị trí phù hợp.")).toBeTruthy();
-  expect(screen.getAllByText("Chọn tuyến")).toHaveLength(2);
+  expect(screen.getByLabelText("Tìm tuyến theo tên kho")).toBeTruthy();
 });
 
 it("discards an outstanding request when the address changes", async () => {
@@ -81,7 +83,7 @@ it("never geocodes canonical stop addresses or replaces a selected edit route", 
   const editing = { id: "o", version: 2, number: "order" };
   render(<HubStep {...props} usable draft={{ ...draft, editing, selection }} lookup={jest.fn()} />);
   expect(screen.queryByText("Tìm vị trí người gửi")).toBeNull();
-  expect(screen.getAllByText("Đã chọn")).toHaveLength(1);
+  expect(screen.getAllByText("Cặp kho đã lưu")).toHaveLength(1);
   expect(select).not.toHaveBeenCalled();
 });
 
@@ -92,6 +94,27 @@ it("matches public landmarks exactly and never sends an unsupported address", ()
   const lookup = jest.fn();
   render(<HubStep {...props} draft={{ ...draft, sender: { ...contact, address: "Địa chỉ riêng" } }} lookup={lookup} />);
   expect(screen.queryByText("Tìm vị trí người gửi")).toBeNull();
-  expect(screen.getAllByText("Chọn tuyến")).toHaveLength(2);
+  expect(screen.getByLabelText("Tìm tuyến theo tên kho")).toBeTruthy();
   expect(lookup).not.toHaveBeenCalled();
+});
+
+it("H03 skips a full preferred hub and H04 blocks when both endpoints are unavailable", () => {
+  const unavailable = (all: boolean) => ({ ...catalog, catalog: { ...catalog.catalog,
+    hubs: catalog.catalog.hubs.map(h => ({ ...h, receivingFull: all || h.id === "HUB-CN" })) } });
+  const result = recommendForDraft(draft, undefined, unavailable(false), verified);
+  expect(result.status).toBe("RANKED");
+  if (result.status === "RANKED") expect(result.recommended.sourceId).not.toBe("HUB-CN");
+  expect(recommendForDraft(draft, undefined, unavailable(true), verified).status).toBe("NO_ELIGIBLE_PAIR");
+});
+
+it("allows another eligible direction after a ranked proposal without auto-selecting it",async () => {
+  const named = { ...catalog, catalog:{ ...catalog.catalog,hubs:catalog.catalog.hubs.map(row =>
+    row.id === "HUB-CG" ? {...row,name:"Đức Trọng"} : row) } };
+  render(<HubStep {...props} catalog={named} pins={{sender:{...sender,label:"Chợ Bến Thành"},buyer:{...buyer,label:"Chợ Đà Lạt"}}} />);
+  expect(screen.getAllByText("Xác nhận cặp kho và tiếp tục")).toHaveLength(1);
+  await press("Tìm tuyến khác");
+  fireEvent.changeText(screen.getByLabelText("Tìm tuyến theo tên kho"),"duc trong");
+  expect(select).not.toHaveBeenCalled();
+  await press("Xác nhận cặp kho và tiếp tục");
+  expect(select).toHaveBeenCalledWith(expect.objectContaining({ sourceId:"HUB-CG",destinationId:"HUB-ST" }));
 });

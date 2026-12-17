@@ -1,3 +1,4 @@
+import { directions, directionsUrl } from "../../../shared/directions";
 import Constants from "expo-constants";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { Component, lazy, Suspense, useCallback, useState, type PropsWithChildren } from "react";
@@ -132,6 +133,7 @@ function MapWorkspace({ visible, loading, refreshRoute, live = false }: {
 }) {
   const router = useRouter();
   const [selected, setSelected] = useState<{ revision: number; id: string }>();
+  const [collapsed,setCollapsed] = useState(false);
   const [showStops, setShowStops] = useState(false);
   const projection = visible?.projection;
   const mode = fixtureMode();
@@ -146,6 +148,7 @@ function MapWorkspace({ visible, loading, refreshRoute, live = false }: {
     ? projection?.stops.find(stop => stop.id === selected?.id) : undefined;
   const current = selectedStop ?? projection?.stops.find(stop => stop.status === "CURRENT");
   const selectStop = (stopId: string) => {
+    setCollapsed(false);
     if (projection?.stops.some(stop => stop.id === stopId)) setSelected({ revision: projection.revision, id: stopId });
   };
   const back = () => router.canGoBack() ? router.back() : router.replace("/driver-v2");
@@ -168,7 +171,7 @@ function MapWorkspace({ visible, loading, refreshRoute, live = false }: {
         </View>
         <View style={styles.statusChip}><StitchIcon name="pin" size={15} /><Text style={styles.chipText}>{visible.telemetryUnavailable ? "Vị trí GPS hiện không khả dụng" : gpsLabels[projection.gps.state]}
           {projection.gps.measuredAt !== undefined ? " · " + displayTime(new Date(projection.gps.measuredAt).toISOString()) +
-            " · " + (projection.gps.delivery === "PENDING" ? "Đã lưu · Chờ gửi" : "Đã đồng bộ") : ""}</Text></View>
+            " · " + (projection.gps.delivery === "PENDING" ? "Đã lưu · Chờ gửi" : live ? "Vị trí từ máy chủ" : "Đã đồng bộ") : ""}</Text></View>
         </View>
       </View>
       <View style={[styles.viewport, !live && styles.fixtureViewport]}>
@@ -178,12 +181,24 @@ function MapWorkspace({ visible, loading, refreshRoute, live = false }: {
           </Suspense>
         </RendererBoundary> : <Text style={ui.body}>MapLibre không khả dụng trên bản này. Xem điểm dừng bên dưới.</Text>}
       </View>
-      <ScrollView style={live ? styles.liveStops : styles.stops} contentContainerStyle={styles.stopContent}>
+      {live && collapsed && current && <View style={{paddingHorizontal:16,paddingTop:8}}>
+        <Text style={ui.meta}>Điểm đang xem · {current.sequence} · {stopLabels[current.status]}</Text>
+        <Text style={ui.body} numberOfLines={2}>{current.address}</Text>
+      </View>}
+      {live && <Action label={collapsed ? "Xem chi tiết điểm" : "Thu gọn để xem bản đồ"}
+        onPress={() => setCollapsed(value => !value)} />}
+      {!collapsed && <ScrollView style={live ? styles.liveStops : styles.stops} contentContainerStyle={styles.stopContent}>
         {!live && <Action label="Cập nhật tuyến" onPress={refreshRoute} />}
         {(!live || current) && <Card>
           <Text style={ui.heading}>{current ? current.sequence + ". " + current.address : "Điểm dừng"}</Text>
+          {live && current && <Text style={ui.meta}>{stopLabels[current.status]} · Chỉ đường sẽ mở Google Maps</Text>}
+          {live && projection.gps.state !== "FRESH" && <Text style={ui.meta}>Kiểm tra vị trí trong mục GPS của chuyến. Bạn vẫn có thể xem tuyến đã công bố.</Text>}
           {current?.plannedArrivalTime && <Text style={ui.meta}>Dự kiến theo kế hoạch · {displayTime(current.plannedArrivalTime)}</Text>}
           {current?.actualArrivalAt !== undefined && <Text style={ui.meta}>Đã đến · {displayTime(new Date(current.actualArrivalAt).toISOString())}</Text>}
+          {live && current?.position && directionsUrl({latitude: current.position[1],longitude: current.position[0]}) &&
+            <Action label="Chỉ đường bằng Google Maps" onPress={() => {
+              if (current.position) void directions({latitude: current.position[1],longitude:current.position[0]});
+            }} />}
           {!live && <Text style={ui.meta}>Chưa có ETA dự báo.</Text>}
         </Card>}
         {live && <DriverSection title="Hành trình">
@@ -194,7 +209,7 @@ function MapWorkspace({ visible, loading, refreshRoute, live = false }: {
           label={stop.sequence + ". " + stop.address + " · " + stopLabels[stop.status] +
             (stop.position ? "" : " · Chưa có tọa độ")} onPress={() => selectStop(stop.id)} />)}
         {live && showStops && <Action label="Cập nhật tuyến" onPress={refreshRoute} />}
-      </ScrollView>
+      </ScrollView>}
     </>}
   </SafeAreaView>;
 }

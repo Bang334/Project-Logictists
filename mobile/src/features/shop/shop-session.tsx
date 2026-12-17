@@ -17,13 +17,17 @@ export type ShopSelection = {
 export type ShopRepository = Omit<ShopFixtureRepository, "signIn"> & {
   signIn(username: string, password: string): Promise<ShopFixtureSession | ShopSelection>;
   live?: true;
+  submissionCheck?(session:ShopFixtureSession): ReturnType<typeof import("./create-order/submission-check").submissionCheck>;
+  lookupFor?(session: ShopFixtureSession): import("./create-order/address-provider").AddressProvider;
+  addressProvider?: import("./create-order/address-provider").AddressProvider;
   geocode?(session: ShopFixtureSession, address: string): Promise<unknown>;
   restore?(): Promise<ShopFixtureSession | ShopSelection> | undefined;
   resumeSubmit?(session: ShopFixtureSession, id: string, version: number, key: string): Promise<void>;
   editDraft?(session: ShopFixtureSession, id: string, version: number): import("./create-order/draft").ShopDraft;
   refreshCatalog?(session: ShopFixtureSession): Promise<ReturnType<ShopFixtureRepository["hubCatalog"]>>;
   decideIntake?(session: ShopFixtureSession, orderId: string, input: import("../hub-live/shop-intake").IntakeCommand, key: string, receipt: string): Promise<void>;
-  confirmService?(session: ShopFixtureSession, orderId: string, version: number, fee: number, key: string, estimatedFreightVnd?: number): Promise<void>;
+  cancelDraft?(session:ShopFixtureSession,id:string,version:number,reason:string,key:string):Promise<void>;
+  confirmService?(session: ShopFixtureSession, orderId: string, version: number, fee: number, key: string, estimate?: number | null): Promise<void>;
 };
 interface ShopSessionValue {
   state: SessionState;

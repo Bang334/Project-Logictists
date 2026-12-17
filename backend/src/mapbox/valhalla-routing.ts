@@ -92,11 +92,20 @@ function decodeShape(shape: string): Coordinate[] {
   return coordinates;
 }
 
+export type EtaRoutingFailure = 'NO_SUITABLE_EDGE' | 'INVALID_ROUTING_LOCATION' | 'ROUTE_NOT_FOUND'
+  | 'ROUTING_REQUEST_REJECTED' | 'ROUTING_UNAVAILABLE';
+
+export class EtaRoutingError extends BadGatewayException {
+  constructor(readonly reason: EtaRoutingFailure, readonly cacheable = false) {
+    super(reason);
+  }
+}
+
 export class ValhallaRouting {
   readonly profile = 'auto';
   constructor(private readonly baseUrl: string) {}
 
-  private async post<T>(path: string, body: object, signal?: AbortSignal): Promise<T> {
+  private async post<T>(path: string, body: object, signal?: AbortSignal, forEta = false): Promise<T> {
     try {
       const { data } = await axios.post<T>(new URL(path, this.baseUrl).toString(), {
         ...body,
@@ -106,6 +115,16 @@ export class ValhallaRouting {
       }, { signal, timeout: path === '/sources_to_targets' ? 180_000 : 45_000 });
       return data;
     } catch (error) {
+      if (forEta) {
+        const response = axios.isAxiosError(error) ? error.response : undefined;
+        if (response?.status === 400) {
+          const code: unknown = response.data?.error_code;
+          if (code === 171) throw new EtaRoutingError('NO_SUITABLE_EDGE', true);
+          if (code === 442) throw new EtaRoutingError('ROUTE_NOT_FOUND', true);
+          throw new EtaRoutingError('ROUTING_REQUEST_REJECTED', true);
+        }
+        throw new EtaRoutingError('ROUTING_UNAVAILABLE');
+      }
       if (axios.isCancel(error) || signal?.aborted) throw error;
       const status = axios.isAxiosError(error) ? error.response?.status : undefined;
       throw new BadGatewayException(status
@@ -142,8 +161,12 @@ export class ValhallaRouting {
   }
 
   async travelSeconds(points: Coordinate[], signal: AbortSignal): Promise<number[]> {
+    if (points.length < 2 || points.some(([lon, lat]) =>
+      !Number.isFinite(lon) || Math.abs(lon) > 180 || !Number.isFinite(lat) || Math.abs(lat) > 90)) {
+      throw new EtaRoutingError('INVALID_ROUTING_LOCATION');
+    }
     const { trip } = await this.post<{ trip?: { legs?: Array<{ summary?: { time?: number } }> } }>(
-      '/route', { locations: points.map(toLocation) }, signal,
+      '/route', { locations: points.map(toLocation) }, signal, true,
     );
     if (trip?.legs?.length !== points.length - 1) throw new BadGatewayException('Valhalla returned incomplete legs.');
     return trip.legs.map(leg => {

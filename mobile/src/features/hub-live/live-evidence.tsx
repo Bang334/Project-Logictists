@@ -12,7 +12,7 @@ import { StitchIcon } from "../../shared/components/StitchIcon";
 import { driverTheme } from "../../shared/theme/driver-theme";
 
 type DriverApi = ReturnType<typeof createDriverHubAdapter>;
-type Draft = { uri: string; capturedAt: string };
+type Draft = { fingerprint?: string; uri: string; capturedAt: string };
 
 export function LiveEvidence({ api, authority, session, execution, target, driverId, versions, incidentVersion, isCurrent, onError, onIncident,
   onIncidentVersionConflict, section = "BOTH" }: {
@@ -35,12 +35,27 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
   const scope = useMemo(() => ({ authority, ownerId: session.user.id, execution,
     target: { stopId: target.stopId, taskId: target.taskId, packageId: target.packageId, allocationId: target.allocationId },
   }), [authority, session.user.id, execution, target]);
+  const cameraScope = JSON.stringify([authority, session.user.id, driverId, execution.tripId, execution.assignmentId,
+    execution.id, target.stopId, target.taskId, target.packageId, target.allocationId]);
+  const [fallback, setFallback] = useState(false);
+  useEffect(() => {
+    if (section === "INCIDENT") return;
+    let live = true;
+    void import("./system-photo").then(async camera => {
+      const restored = await camera.restorePreview(cameraScope);
+      if (restored && live && isCurrent(session) && !currentDraft.current) {
+        currentDraft.current = restored;
+        setDraft(restored);
+      }
+    }).catch(() => { if (live) setFallback(true); });
+    return () => {live = false;};
+  }, [cameraScope, isCurrent, section, session]);
   const guard = () => mounted.current && isCurrent(session) && AppState.currentState === "active" && Date.parse(execution.expiresAt) > Date.now();
   const photos = useLiveQuery(useCallback(() => api.proofs(session, execution), [api, session, execution]), onError);
   const pending = useLiveQuery(useCallback(async () => {
     const { livePhotoStore } = await import("./native-live-photo");
     const store = await livePhotoStore();
-    return { row: await store.pending(scope), prior: await store.hasPendingFromPriorExecution(scope) };
+    return { review:await store.review(scope), row: await store.pending(scope), prior: await store.hasPendingFromPriorExecution(scope) };
   }, [scope]), onError);
   const activeProof = photos.data?.find(proof => proof.taskId === target.taskId && proof.packageId === target.packageId && proof.allocationId === target.allocationId);
   const incident = useOnlineCommand(onError, conflict => {
@@ -50,19 +65,22 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
   });
 
   const discardDraft = useCallback(() => {
-    if (currentDraft.current) deleteCameraDraft(currentDraft.current.uri);
+    const prior = currentDraft.current;
+    if (prior?.fingerprint) void import("./system-photo").then(camera => camera.forgetPreview(cameraScope,prior.uri))
+      .catch(() => setMessage("Cần kiểm tra ảnh nháp trên thiết bị."));
+    else if (prior) deleteCameraDraft(prior.uri);
     currentDraft.current = undefined;
     setDraft(undefined);
     openCamera(false);
     setCameraReady(false);
-  }, []);
+  }, [cameraScope]);
   useEffect(() => {
     mounted.current = true;
-    const sub = AppState.addEventListener("change", state => { if (state === "background") discardDraft(); });
+    const sub = AppState.addEventListener("change", state => { if (state === "background") {openCamera(false);setCameraReady(false);} });
     return () => {
       mounted.current = false;
       sub.remove();
-      if (currentDraft.current) deleteCameraDraft(currentDraft.current.uri);
+      if (currentDraft.current && !currentDraft.current.fingerprint) deleteCameraDraft(currentDraft.current.uri);
     };
   }, [discardDraft]);
 
@@ -89,8 +107,18 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
     return withPhotoTask(async () => {
       const permission = await Camera.requestCameraPermissionsAsync();
       if (!guard()) return;
-      if (permission.granted) openCamera(true);
-      else setMessage("Cần cấp quyền máy ảnh để chụp kiện hàng.");
+      if (!permission.granted) return setMessage("Cần cấp quyền máy ảnh để chụp kiện hàng.");
+      if (fallback) {openCamera(true);return;}
+      try {
+        const photo = await (await import("./system-photo")).launchSystem(cameraScope,guard);
+        if (photo && mounted.current && isCurrent(session)) {
+          currentDraft.current = photo;
+          setDraft(photo);
+        }
+      } catch {
+        setFallback(true);
+        setMessage("Không nhận được ảnh JPEG hợp lệ từ máy ảnh hệ thống. Có thể dùng máy ảnh trong ứng dụng.");
+      }
     });
   }
 
@@ -112,6 +140,10 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
       const { livePhotoStore } = await import("./native-live-photo");
       const store = await livePhotoStore();
       if (!pending.data || pending.data.prior) return;
+      if (draft?.fingerprint && !pending.data.row) {
+        const restored = await (await import("./system-photo")).restorePreview(cameraScope);
+        if (restored?.fingerprint !== draft.fingerprint || !guard()) throw new Error("DRAFT_CHANGED");
+      }
       const row = await photoWireForSend({ pending: pending.data.row, draft, execution, target: scope.target,
         read: () => api.detail(session, execution.tripId, driverId), isCurrent: guard,
         stage: (latest, freshDraft) => store.stage(scope, latest, freshDraft, guard, activeProof?.id),
@@ -151,6 +183,8 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
       {activeProof ? "Ảnh đã được máy chủ xác minh" : "Chưa có ảnh đã xác minh"}
     </Text>}</QueryState>
     {section !== "INCIDENT" && <>
+    {pending.data?.review && <Text style={styles.body}>Cần kiểm tra · Ảnh được giữ để đối soát.</Text>}
+    {pending.data?.row && <Text style={styles.body}>Chờ gửi · Ảnh đã lưu trên máy, chưa có xác nhận. Không cần chụp lại.</Text>}
     {message && <Text accessibilityRole="alert">{message}</Text>}
     {previewCamera && <>
       <View style={visual.frame}>
@@ -160,21 +194,30 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
       <Action label="Chụp ảnh" primary disabled={!cameraReady || busy} onPress={() => void capture()} />
     </>}
     {draft && <>
-      <Text style={styles.meta}>Xem lại ảnh kiện hàng</Text>
+      <Text style={styles.meta}>Ảnh nháp · Kiểm tra đúng kiện trước khi gửi</Text>
       <View style={visual.frame}>
         <Image source={{ uri: draft.uri }} accessibilityLabel="Ảnh kiện hàng vừa chụp" style={visual.camera} resizeMode="contain" />
       </View>
     </>}
+    {draft && <Action label="Chụp lại" disabled={busy} onPress={() => {
+      const prior = currentDraft.current;
+      void (async () => {
+        if (prior?.fingerprint) await (await import("./system-photo")).forgetPreview(cameraScope,prior.uri);
+        discardDraft();
+        await prepare();
+      })().catch(() => setMessage("Chưa thể thay ảnh nháp."));
+    }} />}
     {(previewCamera || draft) && <Action label="Hủy ảnh nháp" disabled={busy} onPress={discardDraft} />}
     <QueryState query={pending}>{({ row, prior }) => prior
       ? <Text accessibilityRole="alert">Còn ảnh chờ gửi của phiên thực hiện trước. Ảnh vẫn được giữ trên thiết bị; liên hệ điều phối để đối soát.</Text>
       : row ? <Action label="Gửi lại ảnh đã lưu" primary disabled={busy} onPress={() => void send()} />
         : !photos.loading && !photos.error && !previewCamera && (draft
-        ? <Action label="Xác nhận tải ảnh" primary disabled={busy} onPress={() => void send()} />
-        : <Action label={activeProof ? "Chụp ảnh thay thế" : "Mở máy ảnh"} primary disabled={busy} onPress={() => void prepare()} />)
+        ? <Action label="Sử dụng ảnh này" primary disabled={busy} onPress={() => void send()} />
+        : <Action label={fallback ? "Dùng máy ảnh trong ứng dụng" : activeProof ? "Chụp ảnh thay thế" : "Mở máy ảnh"} primary disabled={busy} onPress={() => void prepare()} />)
     }</QueryState>
     </>}
     {section !== "PHOTO" && <>
+    <Text style={styles.meta}>Sự cố kiện hàng · Gửi trực tuyến. Ảnh không thay thế bàn giao kho.</Text>
     <LiveField label="Mô tả kiện hư hỏng" value={note} onChange={setNote} />
     <Action label="Báo kiện hư hỏng" danger disabled={!note.trim() || note.length > 2000 || incident.locked} onPress={() => {
       if (!guard()) return;
@@ -184,6 +227,7 @@ export function LiveEvidence({ api, authority, session, execution, target, drive
       incident.start({ key, send: () => api.reportIncident(session, execution, scope.target, body, key) });
     }} />
     {incident.state.message && <Text accessibilityRole="alert">{incident.state.message}</Text>}
+    {incident.state.phase === "UNCERTAIN" && <Text style={styles.body}>Chưa rõ kết quả. Hãy đối soát báo cáo cũ trước khi gửi thêm.</Text>}
     {incident.state.phase === "UNCERTAIN" && <Action label="Đối soát báo cáo sự cố" onPress={incident.retry} />}
     </>}
   </Card>;
@@ -198,5 +242,5 @@ const visual = StyleSheet.create({
   proof: { ...type.meta, color: colors.info, padding: spacing.sm, borderRadius: radius.control, backgroundColor: colors.infoSurface },
   verified: { color: colors.success, backgroundColor: colors.successSurface },
   frame: { overflow: "hidden", borderRadius: radius.control, backgroundColor: "#131B2E", minHeight: 230 },
-  camera: { height: 230, width: "100%" },
+  camera: { height: 360, width: "100%" },
 });

@@ -23,20 +23,21 @@ export function Totals({ lines }: { lines: readonly NormalizedLine[] }) {
   </View>;
 }
 
-function Field({ label, group, value, onChange, error, keyboardType, maxLength }: {
-  group?: number; label: string; value: string; onChange: (value: string) => void; error?: string; maxLength: number;
+function Field({ label, multiline, group, value, onChange, error, keyboardType, maxLength }: {
+  multiline?: boolean; group?: number; label: string; value: string; onChange: (value: string) => void; error?: string; maxLength: number;
   keyboardType?: "default" | "phone-pad" | "number-pad" | "decimal-pad";
 }) {
   return <View style={local.field}>
     <Text style={styles.meta}>{label}</Text>
-    <TextInput accessibilityLabel={group ? label + ", nhóm " + group : label} value={value} onChangeText={onChange} style={[
+    <TextInput multiline={multiline} submitBehavior={multiline ? "blurAndSubmit" : undefined} accessibilityLabel={group ? label + ", nhóm " + group : label} value={value} onChangeText={onChange} style={[
       styles.input, error && local.invalid,
     ]} maxLength={maxLength} keyboardType={keyboardType ?? "default"} autoCorrect={false} />
     {Boolean(error) && <Text accessibilityRole="alert" style={local.error}>{error}</Text>}
   </View>;
 }
 
-export function AddressStep({ draft, showErrors, live, landmarks, onChange, pins, onPin }: PinProps & {
+export function AddressStep({ provider, draft, showErrors, live, landmarks, onChange, pins, onPin }: PinProps & {
+  provider?: import("./address-provider").AddressProvider;
   draft: ShopDraft; showErrors: boolean; live?: boolean; landmarks?: boolean;
   onChange: (side: "sender" | "buyer", address: AddressInput) => void;
 }) {
@@ -47,15 +48,21 @@ export function AddressStep({ draft, showErrors, live, landmarks, onChange, pins
       const value = draft[side], issues = addressIssues(value);
       const title = side === "sender" ? "Địa chỉ gửi" : "Địa chỉ người mua";
       const sample = addressSamples[side].find(item => item.sampleId === value.sampleId && item.address === value.address.trim());
+      const field = <Field multiline label={title} value={value.address}
+        onChange={address => onChange(side, { ...value, address: address.replace(/[\r\n]+/g, " "), sampleId: undefined })}
+        error={showErrors ? issues.address : undefined} maxLength={160} />;
       return <ShopCard key={side}>
         <ShopHeading icon="pin" title={side === "sender" ? "Người gửi" : "Người nhận"} />
         {!live && addressSamples[side].map(item => <ShopButton key={item.sampleId}
           label={"Dùng mẫu " + item.address}
           onPress={() => onChange(side, { sampleId: item.sampleId, address: item.address, contact: item.contact, phone: item.phone })} />)}
-        {draft.editing ? <Text style={styles.meta}>{title} · {value.address}</Text> : <Field label={title} value={value.address} onChange={address => onChange(side, { ...value, address, sampleId: undefined })}
-          error={showErrors ? issues.address : undefined} maxLength={160} />}
-        {live && !draft.editing && onPin && <AddressLocation key={JSON.stringify([draft.draftId, side, value.address])}
-          side={side} address={value.address} point={pins?.[side]} onChange={point => onPin(side, point)} />}
+        {draft.editing && !draft.editing.replaceAddresses
+          ? <Text style={styles.meta}>{side === "sender" ? "Kho gửi" : "Kho nhận"} · {value.address}</Text>
+          : live && onPin ? <AddressLocation provider={provider} key={JSON.stringify([draft.draftId, side])}
+            side={side} onText={address => onChange(side,{...value,address,sampleId:undefined})}
+            address={value.address} point={pins?.[side]} onChange={point => onPin(side, point)}>
+            {field}
+          </AddressLocation> : field}
         <Field label={side === "sender" ? "Liên hệ người gửi" : "Liên hệ người mua"} value={value.contact}
           onChange={contact => onChange(side, { ...value, contact })} error={showErrors ? issues.contact : undefined} maxLength={80} />
         <Field label={side === "sender" ? "Điện thoại người gửi" : "Điện thoại người mua"} value={value.phone}
@@ -78,9 +85,12 @@ export function HubStep(props: HubStepProps) {
 }
 
 function HubChoices({ draft, pins, onPin, manifest, lookup, usable, catalog, loading, onSelect, onEdit, onRetry }: HubStepProps) {
+  const [explain,setExplain] = useState(false);
   const [localPins, setLocal] = useState<Pins>({});
+  const [manual,setManual] = useState(false);
+  const [filter, setFilter] = useState("");
   const live = catalog.source === "LIVE";
-  const { sender, buyer } = live && !draft.editing ? pins ?? localPins : {};
+  const { sender, buyer } = live && (!draft.editing || draft.editing.replaceAddresses) ? pins ?? localPins : {};
   function change(side: Side, place?: Place) {
     if (onPin) onPin(side, place);
     else setLocal(current => ({ ...current, [side]: place }));
@@ -91,9 +101,22 @@ function HubChoices({ draft, pins, onPin, manifest, lookup, usable, catalog, loa
   const result = recommendForDraft(draft, manifest, catalog, verified);
   const pairs: (Pair | RankedPair)[] = availablePairs(result);
   if (loading) return <Text accessibilityLiveRegion="polite" style={styles.meta}>Đang tải danh mục kho…</Text>;
+  const saved = draft.editing && !draft.editing.replaceAddresses ? draft.selection?.pair : undefined;
+  const retained = saved && pairs.find(p => p.sourceId === saved.sourceId && p.destinationId === saved.destinationId);
+  const query = foldHubName(filter);
+  const [from, to] = query.split(">").map(part => part.trim());
+  const matches = query ? pairs.filter(p => {
+    const origin = foldHubName(hubName(p.sourceId, catalog));
+    const destination = foldHubName(hubName(p.destinationId, catalog));
+    return to === undefined ? origin.includes(from) || destination.includes(from)
+      : origin.includes(from) && destination.includes(to);
+  }) : [];
+  const best = retained ?? (result.status === "RANKED" && !manual ? result.recommended :
+    pairs.length === 1 ? pairs[0] : matches.length === 1 ? matches[0] : undefined);
+  const receiving = (id: string) => catalog.catalog.hubs.find(h => h.id === id)?.receivingFull === false
+    ? "Đang tiếp nhận" : "Chưa rõ trạng thái";
+  const visible: (Pair | RankedPair)[] = live ? best ? [best] : [] : pairs;
   return <>
-    <Text style={styles.meta}>{draft.editing?.relay ? "Qua kho trung chuyển " + hubName(draft.editing.relay, catalog) : live ? "Chọn cặp kho có tuyến phục vụ trực tiếp." : "Cặp kho trực tiếp được lọc theo dữ liệu QA hiện có. Năng lực sẽ được kiểm tra lại sau khi khai kiện."}</Text>
-    {live && result.status !== "INVALID_CATALOG" && buyer && <NetworkNotice catalog={catalog} pairs={pairs} pins={{ sender, buyer }} />}
     {canSearch && pairs.length > 0 && <>
       {!sender && publicLandmark(draft.sender.address) ? <PlacePicker key="sender" side="người gửi" address={draft.sender.address}
         lookup={canSearch} onConfirm={place => change("sender", place)} />
@@ -101,11 +124,19 @@ function HubChoices({ draft, pins, onPin, manifest, lookup, usable, catalog, loa
           lookup={canSearch} onConfirm={place => change("buyer", place)} />}
       <Text style={styles.meta}>Địa danh · © OpenStreetMap contributors (ODbL)</Text>
     </>}
-    {live && !draft.editing && pairs.length > 0 && <Text style={styles.meta}>{result.status === "RANKED"
-      ? "Xếp theo tổng khoảng cách đường chim bay ở hai đầu. Hãy xác nhận tuyến bên dưới."
-      : "Chọn tuyến thủ công hoặc xác nhận cả hai vị trí để xem gợi ý."}</Text>}
-    {live && !draft.editing && (sender || buyer) && <ShopButton label="Chỉnh vị trí" onPress={onEdit} />}
-    {draft.selection && !usable && <ScreenMessage message="Cặp Hub đã chọn cần xác minh lại. Hãy chọn một cặp hợp lệ." />}
+    {live && (result.status === "RANKING_UNAVAILABLE" || manual) && !retained && pairs.length > 1 && <>
+      {!manual && <Text style={styles.meta}>Chưa đủ hai vị trí để xếp hạng. Hãy xác nhận ghim hoặc tìm tuyến thủ công theo tên kho.</Text>}
+      <Text style={styles.meta}>Có thể gõ không dấu, ví dụ Sóng Thần &gt; Đức Trọng.</Text>
+      <TextInput accessibilityLabel="Tìm tuyến theo tên kho" style={styles.body} value={filter}
+        placeholder="Tên kho hoặc nguồn > đích" onChangeText={setFilter} />
+      {!!query && matches.length > 1 && matches.slice(0,5).map(pair => {
+        const label = hubName(pair.sourceId,catalog) + " > " + hubName(pair.destinationId,catalog);
+        return <ShopButton key={pair.sourceId + ":" + pair.destinationId} label={label} onPress={() => setFilter(label)} />;
+      })}
+      {!!query && !best && <Text style={styles.meta}>{matches.length ? "Hãy nhập tên cụ thể hơn." : "Không tìm thấy tuyến phù hợp."}</Text>}
+      <ShopButton label="Thử lại danh mục" onPress={onRetry} />
+    </>}
+    {draft.selection && !usable && <ScreenMessage message="Cặp kho đã chọn cần xác minh lại." />}
     {result.status === "NO_ELIGIBLE_PAIR" && <ShopCard>
       <Text style={styles.heading}>Chưa tìm thấy cặp kho phù hợp</Text>
       <Text style={styles.body}>{live ? "Chưa có cặp kho trực tiếp khả dụng." : "Không có cặp kho trực tiếp hợp lệ trong bộ dữ liệu mẫu cho yêu cầu này."}</Text>
@@ -120,21 +151,33 @@ function HubChoices({ draft, pins, onPin, manifest, lookup, usable, catalog, loa
       <Text style={styles.body}>Không thể xếp hạng theo khoảng cách. Bạn có thể chọn một cặp mẫu đã được xác minh hoặc sửa địa chỉ.</Text>
       <ShopButton label="Sửa địa chỉ" onPress={onEdit} />
     </ShopCard>}
-    {pairs.map((pair, index) => {
+    {visible.map((pair, index) => {
       const ranked = "accessMeters" in pair ? pair : undefined;
       const chosen = usable && pair.sourceId === draft.selection?.pair.sourceId && pair.destinationId === draft.selection?.pair.destinationId;
       const title = hubName(pair.sourceId, catalog) + " → " + hubName(pair.destinationId, catalog);
       return <ShopCard key={pair.sourceId + ":" + pair.destinationId}>
-        {result.status === "RANKED" && <Text style={styles.badge}>{index === 0 ? "Đề xuất" : "Phương án thay thế"}</Text>}
+        {live && <>
+          <Text style={styles.heading}>{retained ? "Cặp kho đã lưu" : (result.status === "RANKED" && !manual) || pairs.length === 1 ? "Phương án được đề xuất" : "Tuyến tìm thủ công"}</Text>
+          <Text style={styles.meta}>{draft.editing?.relay ? "Qua kho trung chuyển " + hubName(draft.editing.relay, catalog) : "Tuyến trực tiếp có hiệu lực"}</Text>
+          <Text style={styles.meta}>Gửi · {receiving(pair.sourceId)} · Nhận · {receiving(pair.destinationId)}</Text>
+        </>}
+        {!live && result.status === "RANKED" && <Text style={styles.badge}>{index === 0 ? "Đề xuất" : "Phương án thay thế"}</Text>}
         <ShopRoute source={hubName(pair.sourceId, catalog)} destination={hubName(pair.destinationId, catalog)} />
         {ranked && <>
           <Text style={styles.meta}>Người gửi → kho nguồn · {nf.format(ranked.sourceMeters / 1000)} km</Text>
           <Text style={styles.meta}>Kho đích → người nhận · {nf.format(ranked.destinationMeters / 1000)} km</Text>
-          <Text style={styles.body}>Tổng khoảng cách địa lý ước tính · {nf.format(ranked.accessMeters / 1000)} km</Text>
+          <Text style={styles.body}>Khoảng cách đường chim bay · Tổng khoảng cách địa lý {nf.format(ranked.accessMeters / 1000)} km</Text>
         </>}
-        <ShopButton label={chosen ? "Đã chọn" : "Chọn " + title} displayLabel={chosen ? "Đã chọn" : "Chọn tuyến"} onPress={() => onSelect(pair)} primary={chosen} disabled={chosen} />
+        {live ? <ShopButton primary label="Xác nhận cặp kho và tiếp tục" onPress={() => onSelect(pair)} /> :
+        <ShopButton label={chosen ? "Đã chọn" : "Chọn " + title} displayLabel={chosen ? "Đã chọn" : "Chọn tuyến"} onPress={() => onSelect(pair)} primary={chosen} disabled={chosen} />}
+          {live && !manual && ranked && <ShopButton label={explain ? "Ẩn giải thích" : "Vì sao chọn cặp kho này?"} onPress={() => setExplain(v => !v)} />}
+          {live && !manual && ranked && explain && <Text style={styles.meta}>Xếp theo tổng khoảng cách đường chim bay ở hai đầu trong các tuyến phù hợp. Không phải quãng đường xe chạy hoặc báo giá.</Text>}
       </ShopCard>;
     })}
+    {live && !manual && result.status !== "INVALID_CATALOG" && buyer && <NetworkNotice catalog={catalog} pairs={pairs} pins={{ sender, buyer }} />}
+    {live && !retained && pairs.length > 1 && result.status === "RANKED" &&
+      <ShopButton label={manual ? "Quay lại cặp kho đề xuất" : "Tìm tuyến khác"} onPress={() => {setFilter("");setManual(!manual);}} />}
+    {live && (!draft.editing || draft.editing.replaceAddresses) && <ShopButton label="Chỉnh vị trí" onPress={onEdit} />}
   </>;
 }
 
@@ -145,7 +188,7 @@ function NetworkNotice({ catalog, pairs, pins }: { catalog: HubCatalog; pairs: P
     Kho gần người nhận nhất · {gap.destination.name} ({nf.format(gap.destination.meters / 1000)} km).
     {gap.origin ? " Chưa có tuyến trực tiếp từ kho gần người gửi nhất (" + gap.origin.name + ") đến đây."
       : " Chưa có tuyến trực tiếp phù hợp đến kho này."}
-    {pairs.length > 0 && " Hãy kiểm tra khoảng cách trước khi chọn tuyến khác."}
+    {pairs.length > 0 && " Hãy kiểm tra khoảng cách trước khi xác nhận."}
   </Text>;
 }
 
@@ -195,13 +238,14 @@ export function ReviewStep({ draft, manifest, catalog, onEdit, locked }: {
   draft: ShopDraft; catalog: HubCatalog; manifest?: readonly NormalizedLine[];
   onEdit: (step: "ADDRESS" | "HUBS" | "PACKAGES") => void; locked: boolean;
 }) {
+  const saved = draft.editing && !draft.editing.replaceAddresses ? draft.editing.requestedText : undefined;
   const packaging = new Map(draft.lines.map(line => [line.id, line.packageType]));
   return <>
     <ShopCard>
-      <ShopHeading icon="pin" title="Địa chỉ đề xuất kho" />
-      <Text style={styles.body}>Gửi · {draft.sender.address}</Text>
+      <ShopHeading icon="pin" title={saved ? "Địa chỉ đã lưu · giữ nguyên" : "Địa chỉ đề xuất kho"} />
+      <Text style={styles.body}>Gửi · {saved ? saved.sender || "Chưa cung cấp" : draft.sender.address}</Text>
       <Text style={styles.meta}>{draft.sender.contact} · {draft.sender.phone}</Text>
-      <Text style={styles.body}>Người mua · {draft.buyer.address}</Text>
+      <Text style={styles.body}>Người mua · {saved ? saved.buyer || "Chưa cung cấp" : draft.buyer.address}</Text>
       <Text style={styles.meta}>{draft.buyer.contact} · {draft.buyer.phone}</Text>
       {!locked && <ShopButton label="Sửa địa chỉ" onPress={() => onEdit("ADDRESS")} />}
     </ShopCard>
@@ -232,3 +276,7 @@ const local = StyleSheet.create({
   error: { ...type.meta, color: colors.danger },
   invalid: { borderColor: colors.danger, borderRadius: radius.control },
 });
+
+export function foldHubName(value: string) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/đ/g,"d").trim().replace(/\s+/g," ");
+}

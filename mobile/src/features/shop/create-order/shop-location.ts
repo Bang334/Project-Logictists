@@ -10,6 +10,8 @@ export type PinProps = {
 };
 
 export async function locateSender() {
+  // Resolve only on explicit GPS request. Map-only and web users need no location module.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const location: typeof import("expo-location") = require("expo-location");
   const permission = await location.requestForegroundPermissionsAsync();
   if (!permission.granted) throw new Error("permission");

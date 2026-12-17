@@ -67,6 +67,16 @@ export function ProductTripOverview({ detail, loading, error, onBack, onRetry, o
           {trip.unknownStopCount > 0 && <Text style={ui.meta}>Có điểm chưa rõ trạng thái.</Text>}
         </Card>
         {response}
+        {activeStop && <DriverSection title="Điểm cần xử lý">
+          <View style={styles.stop}>
+            <Text style={styles.sequence}>{activeStop.sequence}</Text>
+            <View style={styles.stopText}>
+              <Text style={ui.heading}>{activeStop.address}</Text>
+              <Text style={ui.meta}>{stopTypeLabel(activeStop.stopType)} · {operation && taskHint(operation)}</Text>
+              {operation?.earliestDeparture && !operation.readiness ? <Text style={ui.meta}>Rời sớm nhất {displayTime(operation.earliestDeparture)}</Text> : !activeStop.actualArrivalTime && activeStop.plannedArrivalTime && <Text style={ui.meta}>Dự kiến {displayTime(activeStop.plannedArrivalTime)}</Text>}
+            </View>
+          </View>
+        </DriverSection>}
         {mayOpenTools && <View style={styles.plan}>
           <View style={styles.planHeading}>
             <StitchIcon name="parcel" size={29} color={colors.infoSurface} />
@@ -75,16 +85,6 @@ export function ProductTripOverview({ detail, loading, error, onBack, onRetry, o
           <Text style={styles.planBody}>Mở phương án xếp hàng đã công bố theo từng điểm dừng.</Text>
           <Action label="Kế hoạch xếp hàng" displayLabel="Mở sơ đồ xếp hàng 3D" onPress={onPlan} />
         </View>}
-        {activeStop && <DriverSection title="Điểm cần xử lý">
-          <View style={styles.stop}>
-            <Text style={styles.sequence}>{activeStop.sequence}</Text>
-            <View style={styles.stopText}>
-              <Text style={ui.heading}>{activeStop.address}</Text>
-              <Text style={ui.meta}>{stopTypeLabel(activeStop.stopType)} · {operation && taskHint(operation)}</Text>
-              {operation?.earliestDeparture ? <Text style={ui.meta}>Rời sớm nhất {displayTime(operation.earliestDeparture)}</Text> : !activeStop.actualArrivalTime && activeStop.plannedArrivalTime && <Text style={ui.meta}>Dự kiến {displayTime(activeStop.plannedArrivalTime)}</Text>}
-            </View>
-          </View>
-        </DriverSection>}
         <DriverSection title="Hành trình">
           {mayOpenTools && <DriverEntry title="Bản đồ chuyến" detail="Tuyến và vị trí đã xác nhận" icon="map" onPress={onMap} />}
           <DriverEntry title={expanded ? "Thu gọn điểm dừng và mã chuyến" : "Xem điểm dừng và mã chuyến"}

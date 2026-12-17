@@ -1,3 +1,4 @@
+import { KeyboardAvoidingView } from 'react-native';
 import { fireEvent, render, screen } from "@testing-library/react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { AssignmentList } from "../contracts";
@@ -79,6 +80,8 @@ test("jumps directly to step 78 and searches packages in the approved plan", () 
   fireEvent.press(screen.getByLabelText("Đến bước"));
   expect(screen.getByText("Bước 78 / 78")).toBeTruthy();
   fireEvent.press(screen.getByRole("button",{name:"Tìm kiện"}));
+  expect(screen.UNSAFE_getByType(KeyboardAvoidingView).props.behavior).toBe("height");
+  expect(screen.getByTestId("plan-search-results").props.keyboardShouldPersistTaps).toBe("handled");
   fireEvent.changeText(screen.getByLabelText("Tìm mã kiện"), "P-C");
   fireEvent.press(screen.getByLabelText("Chọn kiện P-C"));
   expect(screen.getByText("Bước 1 / 78")).toBeTruthy();

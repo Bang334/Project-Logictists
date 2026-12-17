@@ -17,6 +17,7 @@ import { hubOrderQuery } from './hub-order-query';
 import { requireWarehouse } from './hub-access';
 import { requireRelayWarehouse } from './hub-relay';
 import { hubDispatchRouteFilters } from './hub-service-routes';
+import { acceptedReceipt } from './shop-visit-eta';
 import { predictShopArrivals, presentShopLiveTrips, readShopLiveTrips } from './shop-live-tracking';
 import { cancellationInstructions, checkCancellationLayouts, lockHubCancellation, prepareWarehouseUnload, releaseCancelledHubOrder } from './hub-order-cancellation';
 import { IntakeDecisionDto, IntakeQuoteDto } from './hub.dto';
@@ -415,7 +416,10 @@ export class HubOrdersService {
       const order = await tx.order.findUniqueOrThrow({ where: { id }, select: { id: true, status: true, reviewStatus: true,
         packages: { select: { id: true, packageCode: true, status: true, currentLocation: { select: { id: true, name: true } },
           currentTrip: { select: { id: true, tripNumber: true } },
-          events: { take: 100, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }], select: { id: true, eventType: true, occurredAt: true, location: { select: { id: true, name: true } } } } } },
+          events: { take: 100, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }], select: { id: true, eventType: true, occurredAt: true, tripId: true,
+            warehouseReceiptItem: { select: { result: true, condition: true, packageId: true, receipt: { select: {
+              status: true, receiptType: true, receivedAt: true, tripStopId: true, locationId: true,
+            } } } }, location: { select: { id: true, name: true } } } } } },
         events: { take: 100, orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }], select: { id: true, eventType: true, occurredAt: true } } } });
       const itinerary = await tx.tripStop.findMany({ where: { tasks: { some: { orderId: id } } }, take: 100,
         orderBy: [{ plannedArrivalTime: 'asc' }, { id: 'asc' }], select: { id: true, locationId: true, stopType: true, sequence: true, latitude: true, longitude: true, status: true,
@@ -438,7 +442,22 @@ export class HubOrdersService {
       const detail = { ...order, ...hubIntakeState(current), hubEstimatedAmountVnd: current.hubEstimatedAmountVnd,
         hubFinalAmountVnd: current.hubFinalAmountVnd, hubPaidAt: current.hubPaidAt, hubPaidAmountVnd: current.hubPaidAmountVnd,
         itinerary, itineraryLimit: 100, eventLimitPerStream: 100, events: order.events.reverse(),
-        packages: order.packages.map(pkg => ({ ...pkg, tripIds: [...(tripsByPackage.get(pkg.id) ?? [])], events: pkg.events.reverse() })) };
+        packages: order.packages.map(pkg => {
+          const tripIds = [...(tripsByPackage.get(pkg.id) ?? [])];
+          const events = pkg.events.reverse().map(({ warehouseReceiptItem, tripId, ...event }) => {
+            const stop = itinerary.find(s => s.id === warehouseReceiptItem?.receipt.tripStopId && s.trip.id === tripId);
+            const acceptance = tripId && tripIds.includes(tripId) && stop?.locationId && stop.locationId === event.location?.id
+              ? acceptedReceipt(pkg.id, tripId, stop.locationId, warehouseReceiptItem) : null;
+            const item = warehouseReceiptItem;
+            const missing = event.eventType === 'WAREHOUSE_DISCREPANCY' && item?.result === 'MISSING' &&
+              item.packageId === pkg.id && item.receipt.status === 'CONFIRMED' && item.receipt.receivedAt && item.receipt.receiptType === 'FROM_TRIP' &&
+              tripId && tripIds.includes(tripId) && stop?.stopType === 'DELIVERY' && stop.status !== 'SKIPPED' &&
+              stop.locationId === item.receipt.locationId && event.location?.id === stop.locationId;
+            return { ...event, ...(acceptance ? { ...acceptance, receiptCondition: item?.condition } :
+              missing ? { receiptResult: 'MISSING', tripId, stopId: stop.id } : {}) };
+          });
+          return { ...pkg, tripIds, events };
+        }) };
       const trips = user.role === 'CUSTOMER' ? await readShopLiveTrips(tx, id, asOf) : [];
       return { detail, trips, asOf };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });

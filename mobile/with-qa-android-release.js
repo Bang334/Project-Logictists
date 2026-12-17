@@ -62,8 +62,8 @@ module.exports = config => {
         backgroundColor: driver ? "#172D74" : "#0E5475" },
       permissions: driver ? ["android.permission.POST_NOTIFICATIONS", "android.permission.RECEIVE_BOOT_COMPLETED"] :
         team ? ["android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION"] : [],
-      blockedPermissions: driver ? ["android.permission.RECORD_AUDIO"] :
-        ["android.permission.CAMERA", "android.permission.RECORD_AUDIO",
+      blockedPermissions: driver ? ["android.permission.WRITE_EXTERNAL_STORAGE", "android.permission.READ_EXTERNAL_STORAGE", "android.permission.RECORD_AUDIO"] :
+        ["android.permission.WRITE_EXTERNAL_STORAGE", "android.permission.READ_EXTERNAL_STORAGE", "android.permission.CAMERA", "android.permission.RECORD_AUDIO",
           ...(team ? [] : ["android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION"]), "android.permission.ACCESS_BACKGROUND_LOCATION",
           "android.permission.FOREGROUND_SERVICE_LOCATION", "android.permission.POST_NOTIFICATIONS"],
     },

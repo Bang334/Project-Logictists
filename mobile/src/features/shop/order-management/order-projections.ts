@@ -3,6 +3,10 @@ import type { OrderLifecycle, ShopOrder, TripAllocation } from "../read-model";
 
 export const orderFilters = [
   { id: "ALL", label: "Tất cả" },
+  { id: "ACTION", label: "Cần phản hồi" },
+  { id: "DRAFT", label: "Bản nháp" },
+  { id: "CANCELLED", label: "Đã hủy" },
+  { id: "REJECTED", label: "Đã từ chối" },
   { id: "REVIEW", label: "Chờ duyệt" },
   { id: "RECEIPT", label: "Chờ tiếp nhận" },
   { id: "RECEIVED", label: "Đã tiếp nhận" },
@@ -80,8 +84,8 @@ export function projectOrderDetail(order: ShopOrder) {
   const trips = [...byTrip].map(([tripId, entry]) => ({
     tripId, status: entry.status, number: entry.number, stops: entry.stops, liveTracking: entry.liveTracking, packageIds: [...entry.packages],
   }));
-  const packages = order.packages.map(({ packageId, code, custody, currentTripId, name, dimensionsCm, weightKg }) => ({
-    packageId, code, custody, currentTripId, name, dimensionsCm, weightKg,
+  const packages = order.packages.map(({ packageId, code, custody, damaged, intact, missingAtDestination, handlingNote, currentTripId, name, dimensionsCm, weightKg }) => ({
+    packageId, code, custody, damaged, intact, missingAtDestination, handlingNote, currentTripId, name, dimensionsCm, weightKg,
     received: progress.received.has(packageId),
     reported: progress.reported.has(packageId),
     accepted: progress.accepted.has(packageId),
@@ -114,7 +118,7 @@ export function groupPackages(items: ShopOrderDetail["packages"]) {
   const groups = new Map<string, typeof items>();
   for (const item of items) {
     const key = JSON.stringify([item.name, item.dimensionsCm, item.weightKg, item.custody, item.currentTripId,
-      item.tripIds, item.received, item.reported, item.accepted, item.exception ? item.packageId : null]);
+      item.tripIds, item.received, item.reported, item.accepted, item.exception || item.handlingNote ? item.packageId : null]);
     const group = groups.get(key);
     if (group) group.push(item);
     else groups.set(key, [item]);

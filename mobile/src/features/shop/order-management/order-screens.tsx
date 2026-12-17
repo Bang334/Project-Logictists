@@ -1,3 +1,7 @@
+import { LoadingSurface, ReadWarning } from "../../../shared/components/ReadState";
+import { Sheet, Row } from "../../driver-v2/compact";
+import { directions, directionsUrl } from "../../../shared/directions";
+import { FreightSummary } from "./freight-summary";
 import { IntakeCard } from "./intake-card";
 import { useCallback, useRef, useState } from "react";
 import { ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
@@ -39,6 +43,8 @@ export function ShopOrderListScreen() {
   const { repository } = useShopFixture();
   const router = useRouter();
   const [search, setSearch] = useState("");
+  const [pendingFilter,setPendingFilter] = useState<OrderFilter>("ALL");
+  const [showFilters,setShowFilters] = useState(false);
   const [filter, setFilter] = useState<OrderFilter>("ALL");
   const [page, setPage] = useState(1);
   const term = search.trim().toUpperCase();
@@ -59,14 +65,24 @@ export function ShopOrderListScreen() {
       {search.length > 0 && <Pressable accessibilityRole="button" accessibilityLabel="Xóa tìm kiếm"
         onPress={() => changeSearch("")} style={local.searchClear}><Text style={styles.heading}>×</Text></Pressable>}
     </View>
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+    {repository.live ? <>
+      <Row title={"Trạng thái · " + orderFilters.find(item => item.id === filter)?.label} hint="Lọc theo trạng thái đơn" press={() => {setPendingFilter(filter); setShowFilters(true);}} />
+      {!!result?.items.length && (filter !== "ALL" || !!term) && <ShopButton label="Xóa bộ lọc và tìm kiếm"
+        onPress={()=>{changeSearch("");changeFilter("ALL");}}/>}
+      {showFilters && <Sheet title="Lọc theo trạng thái đơn" close={() => setShowFilters(false)}>
+        {orderFilters.map(option => <Row key={option.id} title={option.label} label={"Lọc: "+option.label}
+          selected={option.id === pendingFilter} press={() => setPendingFilter(option.id)}/>)}
+        <ShopButton label="Đặt lại" onPress={() => setPendingFilter("ALL")} />
+        <ShopButton primary label="Áp dụng" onPress={() => {changeFilter(pendingFilter); setShowFilters(false);}} />
+      </Sheet>}
+    </> : <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
       contentContainerStyle={local.filters}>
       {orderFilters.map(option => <Pressable key={option.id} accessibilityRole="button"
         accessibilityLabel={"Lọc: " + option.label} accessibilityState={{ selected: option.id === filter }}
         onPress={() => changeFilter(option.id)} style={[local.filter, option.id === filter && local.selected]}>
         <Text style={[styles.meta, option.id === filter && local.selectedText]}>{option.label}</Text>
       </Pressable>)}
-    </ScrollView>
+    </ScrollView>}
     {loading && !result && <ActivityIndicator accessibilityLabel="Đang tải đơn hàng" color={colors.primary} />}
     {!loading && outcome && "message" in outcome && <>
       <ScreenMessage message={outcome.message} />
@@ -94,7 +110,8 @@ export function ShopOrderListScreen() {
             <View style={styles.headerText}><ShopReference code={order.number ?? order.id} /></View>
             {repository.live && <StitchIcon name="chevron" size={16} />}
           </View>
-          <Status order={order} /><HubPair order={order} />
+          <Status order={order} />
+          {repository.live ? <Text numberOfLines={2} style={styles.body}>{order.source.name} → {order.destination.name}</Text> : <HubPair order={order} />}
           <Text style={styles.body}>{order.totals.quantity} kiện · {orderNumber.format(order.totals.weightKg)} kg</Text>
           {order.received > 0 && <Text style={styles.meta}>Kho nguồn nhận {order.received}/{order.totals.quantity} kiện</Text>}
           {order.accepted > 0 && <Text style={styles.meta}>Kho đích nhận {order.accepted}/{order.totals.quantity} kiện</Text>}
@@ -120,7 +137,9 @@ const tripLabels = {
   COMPLETED: "Chuyến đã kết thúc",
 };
 
-const retainIntake = (order: ShopOrderDetail) => !!order.live?.intake;
+const settledOrder = (order: ShopOrderDetail) => !order.live?.trackingUnavailable &&
+  order.completed && order.totals.quantity > 0 && order.accepted === order.totals.quantity;
+const retainIntake = (order: ShopOrderDetail) => !!order.live;
 
 export function ShopOrderDetailScreen() {
   const { orderId } = useLocalSearchParams<{ orderId?: string | string[] }>();
@@ -133,7 +152,7 @@ export function ShopOrderDetailScreen() {
   const [command, setCommand] = useState<{ session: ShopFixtureSession; id: string }>();
   const confirming = state.phase === "ACTIVE" && command?.session === state.session && command.id === id;
   const editing = state.phase === "ACTIVE" && editor?.session === state.session && editor.draft.editing?.id === id;
-  const { loading, outcome, reload, stale } = useOrderRead(id ?? "", load, repository.live ? 15000 : undefined, editing || confirming, retainIntake);
+  const { loading, outcome, reload, stale } = useOrderRead(id ?? "", load, repository.live ? 15000 : undefined, editing || confirming, retainIntake, settledOrder);
   const order = outcome && "data" in outcome ? outcome.data : undefined;
 
   useFocusEffect(useCallback(() => {
@@ -155,12 +174,14 @@ export function ShopOrderDetailScreen() {
     else router.replace("/shop/orders");
   }
 
-  return <SafeAreaView edges={["bottom"]} style={styles.screen}><ShopPage title="Chi tiết đơn hàng" onBack={back}>
-    {loading && !order && <ActivityIndicator accessibilityLabel="Đang tải chi tiết đơn" color={colors.primary} />}
+  return <SafeAreaView edges={["bottom"]} style={styles.screen}><ShopPage title="Chi tiết đơn hàng" onBack={back}
+    refreshing={loading && !!order} onRefresh={confirming ? undefined : reload}>
+    {loading && !order && <LoadingSurface label="Đang tải chi tiết đơn" />}
     {!loading && outcome && "message" in outcome && <>
       <ScreenMessage message={outcome.message} />
       {!outcome.notFound && <ShopButton label="Thử tải lại" onPress={reload} />}
     </>}
+    {order && stale && !order.live?.intake && <ReadWarning message="Chưa cập nhật được đơn. Kéo xuống để kiểm tra trước khi thao tác."/>}
     {order && <DetailContent outdated={loading || !!stale} stale={!!stale} confirming={confirming} setConfirming={busy => {
       if (state.phase !== "ACTIVE") return;
       setCommand(current => busy ? { session: state.session, id: order.id }
@@ -173,7 +194,7 @@ function PackageSummary({ order }: { order: ShopOrderDetail }) {
   const [expanded, setExpanded] = useState<string[]>([]);
   const counts = new Map<string, number>();
   for (const item of order.packages) {
-    const status = item.accepted ? "Kho đích đã nhận" : item.reported ? "Đã báo bàn giao"
+    const status = item.handlingNote ? "Có lưu ý cần xem" : item.accepted ? "Kho đích đã nhận" : item.reported ? "Đã báo bàn giao"
       : item.currentTripId ? "Đã gắn chuyến" : item.received ? "Kho nguồn đã nhận" : "Chờ tiếp nhận";
     counts.set(status, (counts.get(status) ?? 0) + 1);
   }
@@ -187,8 +208,9 @@ function PackageSummary({ order }: { order: ShopOrderDetail }) {
       return <ShopCard key={id}>
         <Text style={styles.heading}>{item.name} · {group.length} kiện</Text>
         <Text style={styles.meta}>{item.dimensionsCm.map(value => orderNumber.format(value)).join(" × ")} cm · {orderNumber.format(item.weightKg)} kg/kiện</Text>
-        {item.custody && <Text style={styles.meta}>Kho đang giữ kiện · {item.custody}</Text>}
-        {(!item.currentTripId || item.tripIds.some(id => id !== item.currentTripId)) && <Text style={styles.meta}>{item.tripIds.length
+        {item.handlingNote && <Text style={styles.body}>{item.handlingNote}</Text>}
+        {item.custody && !item.handlingNote && <Text style={styles.meta}>Kho đang giữ kiện · {item.custody}</Text>}
+        {!item.handlingNote && (!item.currentTripId || item.tripIds.some(id => id !== item.currentTripId)) && <Text style={styles.meta}>{item.tripIds.length
           ? "Chuyến · " + item.tripIds.map(key => compactReference(order.trips.find(trip => trip.tripId === key)?.number ?? key)).join(", ")
           : "Chưa phân chuyến"}</Text>}
         {item.currentTripId && <Text style={styles.meta}>Chuyến hiện tại · {compactReference(order.trips.find(trip => trip.tripId === item.currentTripId)?.number ?? item.currentTripId)}</Text>}
@@ -196,9 +218,11 @@ function PackageSummary({ order }: { order: ShopOrderDetail }) {
         {group.length > 1 && <ShopButton label={open ? "Thu gọn" : "Xem " + group.length + " mã kiện"}
           onPress={() => setExpanded(old => open ? old.filter(key => key !== id) : [...old, id])} />}
         {(group.length === 1 || open) && <>
+          {!item.handlingNote && <>
           <Text style={styles.meta}>{item.received ? "Kho nguồn đã nhận" : "Chưa ghi nhận tiếp nhận tại kho nguồn"}</Text>
           {item.reported && <Text style={styles.meta}>Tài xế báo bàn giao kiện</Text>}
           <Text style={styles.meta}>{item.accepted ? "Kho đích đã xác nhận kiện" : "Chưa có xác nhận của kho đích"}</Text>
+          </>}
           {group.map(pkg => <View key={pkg.packageId} testID={"package-" + pkg.packageId}>
             <ShopReference code={pkg.code ?? pkg.packageId} />
           </View>)}
@@ -212,8 +236,33 @@ function DetailContent({ order, reload, onEdit, confirming, setConfirming, outda
   const router = useRouter();
   const { state, repository, expire } = useShopFixture();
   const [confirmationError, setConfirmationError] = useState("");
-  const confirmation = useRef<{ version: number; fee: number; estimate?: number; key: string } | undefined>(undefined);
+  const [blockedVersion, block] = useState<number>();
+  const estimate = order.live?.freight?.hubEstimatedAmountVnd;
+  const blocked = blockedVersion !== undefined && blockedVersion === order.live?.version;
+  const message = blockedVersion !== undefined && !blocked
+    ? order.live?.canConfirmService ? "Phương án đã cập nhật. Kiểm tra lại kho và cước trước khi đồng ý." : ""
+    : confirmationError;
+  const confirmation = useRef<{ version: number; fee: number; estimate?: number | null; key: string } | undefined>(undefined);
   const sending = useRef(false);
+
+  const [cancel,setCancel] = useState<{version:number;reason:string;key:string}>();
+  const [cancelError,setCancelError] = useState("");
+  const cancellation = cancel?.version === order.live?.version ? cancel : undefined;
+  async function cancelOrder() {
+    if (!cancellation || !cancellation.reason.trim() || state.phase !== "ACTIVE" || !repository.cancelDraft ||
+      sending.current || outdated || confirming || !order.live?.cancelBefore || order.live.cancelBefore <= Date.now()) return;
+    sending.current = true;
+    setConfirming(true);
+    setCancelError("");
+    const session = state.session;
+    try {
+      await repository.cancelDraft(session,order.id,cancellation.version,cancellation.reason,cancellation.key);
+      setCancel(undefined);
+    } catch (error) {
+      if (error instanceof ShopFixtureError && error.code === "SESSION_EXPIRED") expire(session);
+      else setCancelError("Chưa xác minh được kết quả hủy. Kiểm tra lại đơn trước khi thao tác tiếp.");
+    } finally { sending.current=false; setConfirming(false); reload(); }
+  }
 
   const submitKey = useRef<{ version: number; key: string } | undefined>(undefined);
   async function resume() {
@@ -230,13 +279,13 @@ function DetailContent({ order, reload, onEdit, confirming, setConfirming, outda
     } finally { sending.current = false; setConfirming(false); reload(); }
   }
   async function confirm() {
-    if (sending.current || state.phase !== "ACTIVE" || !order.live?.canConfirmService || !repository.confirmService) return;
+    if (outdated || blocked || sending.current || state.phase !== "ACTIVE" || !order.live?.canConfirmService || !repository.confirmService) return;
     const { session } = state;
     const { version, serviceFeeVnd: fee } = order.live;
-    const estimate = order.live.estimatedFreightVnd ?? undefined;
     if (confirmation.current && (confirmation.current.version !== version || confirmation.current.fee !== fee || confirmation.current.estimate !== estimate)) {
       confirmation.current = undefined;
     }
+    block(undefined);
     const request = confirmation.current ??= { version, fee, estimate, key: randomUUID() };
     sending.current = true;
     setConfirming(true);
@@ -246,7 +295,15 @@ function DetailContent({ order, reload, onEdit, confirming, setConfirming, outda
       reload();
     } catch (error) {
       if (error instanceof ShopFixtureError && error.code === "SESSION_EXPIRED") expire(session);
-      else setConfirmationError("Chưa xác nhận được dịch vụ. Tải lại đơn để kiểm tra hoặc bấm thử lại.");
+      else if (error instanceof ShopFixtureError && (error.code === "RECEIVING_CHANGED" || error.code === "QUOTE_CONFLICT")) {
+        confirmation.current = undefined;
+        block(version);
+        setConfirmationError(error.message);
+        reload();
+      } else {
+        setConfirmationError("Chưa xác nhận được dịch vụ. Kiểm tra lại đơn trước khi thử lại.");
+        reload();
+      }
     } finally {
       sending.current = false;
       setConfirming(false);
@@ -259,10 +316,27 @@ function DetailContent({ order, reload, onEdit, confirming, setConfirming, outda
   if (order.accepted || order.packages.some(item => item.reported) ||
       order.lifecycle === "DRIVER_REPORTED") views.push("handover");
   if (order.hasException) views.push("exceptions");
+  const hasDecision = order.live && (order.live.needsInformation || order.live.canResume ||
+    order.live.canConfirmService || !!order.live.intake?.actions.length);
+  const mainView = order.completed && views.includes("receipt") ? "receipt" : "tracking";
+  if (mainView === "receipt") views.unshift(...views.splice(views.indexOf(mainView),1));
   return <>
     <ShopCard>
       <ShopReference code={order.number ?? order.id} />
-      <Status order={order} /><HubPair order={order} />
+      <Status order={order} />
+      {order.live?.previousPair && <Text style={styles.meta}>Cặp kho đã gửi · {order.live.previousPair.source.name} → {order.live.previousPair.destination.name}</Text>}
+      {order.live && <Text style={styles.meta}>{order.live.canConfirmService ? "Cặp kho điều phối đề xuất · Kiểm tra trước khi xác nhận" :
+        order.lifecycle === "RECEIPT" ? "Đối chiếu kiện tại kho gửi đã xác nhận" : "Tuyến liên kho"}</Text>}
+      <HubPair order={order} />
+      {order.live && !order.live.trackingUnavailable && order.accepted > 0 && !order.completed &&
+        <Text style={styles.heading}>Kho đích đã nhận {order.accepted}/{order.totals.quantity} kiện</Text>}
+      {order.live?.warehouseReturn && <View>
+        <Text style={styles.heading}>{order.live.warehouseReturn.pending ? "Chờ nhận lại hàng" : "Kho đã trả đủ hàng"}</Text>
+        <Text style={styles.meta}>{order.live.warehouseReturn.warehouse} · Đã trả {order.live.warehouseReturn.returned} kiện · Chờ trả {order.live.warehouseReturn.pending} kiện</Text>
+      </View>}
+      {order.live?.freight && <FreightSummary data={order.live.freight} />}
+      {!!order.live?.fullHubs?.length && order.live.canConfirmService &&
+        <Text style={styles.meta}>Kho báo đầy khi tải danh mục · {order.live.fullHubs.join(", ")}</Text>}
       <Text style={styles.body}>{order.totals.quantity} kiện · {orderNumber.format(order.totals.weightKg)} kg · {orderNumber.format(order.totals.volumeM3)} m³</Text>
       {updated && <Text style={styles.meta}>Cập nhật · {updated}</Text>}
       {timing && <Text style={styles.meta}>{timing}</Text>}
@@ -274,65 +348,85 @@ function DetailContent({ order, reload, onEdit, confirming, setConfirming, outda
       <Text style={styles.heading}>Ghi chú của điều phối</Text>
       <Text style={styles.body}>{order.live.reviewNote}</Text>
     </ShopCard>}
-    {order.live?.needsInformation && repository.editDraft && <ShopButton label="Sửa và gửi lại" primary onPress={() => {
+    {order.live?.needsInformation && repository.editDraft && <ShopButton disabled={outdated} label="Sửa và gửi lại" primary onPress={() => {
       if (state.phase !== "ACTIVE") return;
       try { onEdit(state.session, repository.editDraft!(state.session, order.id, order.live!.version)); }
       catch { setConfirmationError("Thông tin đơn chưa đủ hoặc đã thay đổi. Vui lòng tải lại."); reload(); }
     }} />}
     {order.live?.canResume && repository.resumeSubmit && <ShopButton label="Gửi duyệt đơn hiện tại" primary
       disabled={confirming} onPress={() => void resume()} />}
-    {order.live && <ShopCard>
-      <Text style={styles.body}>Cước dự kiến · {order.live.estimatedFreightVnd == null ? "Chưa có báo giá" : orderNumber.format(order.live.estimatedFreightVnd) + " ₫"}</Text>
-      <Text style={styles.body}>Cước chính thức · {order.live.finalFreightVnd == null ? "Chờ kiểm đếm hoặc chốt cước" : orderNumber.format(order.live.finalFreightVnd) + " ₫"}</Text>
-    </ShopCard>}
-    {!order.live?.canConfirmService && confirmationError && <ScreenMessage message={confirmationError} />}
-    {order.live?.canConfirmService && repository.confirmService && <ShopCard>
+    {!order.live?.canConfirmService && message && <ScreenMessage message={message} />}
+    {!cancellation && order.live?.canConfirmService && repository.confirmService && <ShopCard>
       <Text accessibilityRole="header" style={styles.heading}>Xác nhận dịch vụ</Text>
+      <Text style={styles.meta}>Xác nhận áp dụng cho đúng cặp kho và báo giá hiện tại. Nếu thay đổi, bạn cần kiểm tra lại.</Text>
       <Text style={styles.body}>Phí bảo vệ hàng · {orderNumber.format(order.live.serviceFeeVnd)} ₫</Text>
-      {confirmationError && <ScreenMessage message={confirmationError} />}
-      <ShopButton label={confirming ? "Đang xác nhận…" : "Đồng ý phí và xác nhận dịch vụ"} disabled={confirming}
+      {message && <ScreenMessage message={message} />}
+      <ShopButton label={confirming ? "Đang xác nhận…" : estimate != null ? "Đồng ý cặp kho và tổng cước dự kiến" : "Đồng ý phí và xác nhận dịch vụ"} disabled={confirming || outdated || blocked}
         onPress={() => void confirm()} primary />
-      {confirmationError && <ShopButton label="Tải lại đơn" onPress={reload} />}
+      {message && <ShopButton label="Tải lại đơn" onPress={reload} />}
     </ShopCard>}
-    <ShopCard>
-      <ShopHeading icon="map" title="Theo dõi tiến độ" />
-      {views.map(view => <ShopButton key={view} label={shipmentViews[view]} primary={view === "tracking"}
-        onPress={() => router.push({ pathname: "/shop/orders/[orderId]/[view]", params: { orderId: order.id, view } })} />)}
-    </ShopCard>
-    {order.completed && <ShopCard>
+    {!!order.live?.cancelBefore && repository.cancelDraft && <View>
+      {!cancellation ? <ShopButton disabled={confirming || outdated} label="Hủy yêu cầu trước khi giao kho"
+        onPress={() => {setCancelError(""); setCancel({version:order.live!.version,reason:"",key:randomUUID()});}} /> :
+        <ShopCard>
+          <Text style={styles.heading}>Hủy toàn bộ yêu cầu?</Text>
+          <Text style={styles.body}>Chỉ hủy nếu chưa giao kiện cho kho. Hủy đơn không phải yêu cầu đổi báo giá.</Text>
+          <TextInput style={styles.input} accessibilityLabel="Lý do hủy" placeholder="Lý do hủy" value={cancellation.reason}
+            editable={!confirming} maxLength={2000} onChangeText={reason=>setCancel({...cancellation,reason,key:randomUUID()})}/>
+          {!!cancelError && <ScreenMessage message={cancelError}/>}
+          <ShopButton label="Giữ đơn" disabled={confirming} onPress={()=>setCancel(undefined)}/>
+          <ShopButton label="Xác nhận hủy yêu cầu" disabled={outdated || confirming || !cancellation.reason.trim()}
+            onPress={()=>void cancelOrder()}/>
+        </ShopCard>}
+    </View>}
+    {order.completed && !order.live?.trackingUnavailable && <ShopCard>
       <Text accessibilityRole="header" style={styles.heading}>Đã xác nhận hoàn thành</Text>
       <Text style={styles.body}>{order.destination.name} đã thực nhận {order.accepted}/{order.totals.quantity} kiện.</Text>
       {completion && <Text style={styles.meta}>Xác nhận · {completion}</Text>}
     </ShopCard>}
+    {order.live?.trackingUnavailable ? <ShopCard>
+      <Text style={styles.body}>Chưa tải được hành trình và biên nhận. Số kiện thực nhận chưa được xác minh.</Text>
+      <ShopButton label="Tải lại đơn và hành trình" onPress={reload} />
+    </ShopCard> : <ShopCard>
+      <ShopHeading icon="map" title="Theo dõi tiến độ" />
+      {views.map(view => <ShopButton key={view} label={shipmentViews[view]} primary={!hasDecision && view === mainView}
+        onPress={() => router.push({ pathname: "/shop/orders/[orderId]/[view]", params: { orderId: order.id, view } })} />)}
+    </ShopCard>}
+      {[order.source,order.destination].map((hub,index) => directionsUrl(hub.directions) &&
+        <ShopButton key={hub.id} label={index ? "Chỉ đường đến kho nhận" : "Chỉ đường đến kho gửi"} onPress={() => void directions(hub.directions)} />)}
     <ShopCard>
       <Text accessibilityRole="header" style={styles.heading}>Thông tin yêu cầu</Text>
       {compactReference(order.number ?? order.id) !== (order.number ?? order.id) &&
         <Text selectable style={styles.meta}>Mã đầy đủ · {order.number ?? order.id}</Text>}
       {order.request ? <>
-        <Text style={styles.body}>Địa chỉ gửi · {order.request.sender.address}</Text>
+        <Text style={styles.body}>Địa chỉ gửi · {order.request.sender.address || "Chưa cung cấp"}</Text>
         <Text style={styles.meta}>{order.request.sender.contact} · {order.request.sender.phone}</Text>
-        <Text style={styles.body}>Địa chỉ người mua · {order.request.buyer.address}</Text>
+        <Text style={styles.body}>Địa chỉ người mua · {order.request.buyer.address || "Chưa cung cấp"}</Text>
         <Text style={styles.meta}>{order.request.buyer.contact} · {order.request.buyer.phone}</Text>
-      </> : <Text style={styles.meta}>{order.live ? "API chưa cung cấp địa chỉ ngoài kho cho đơn này." : "Chưa có thông tin địa chỉ trong dữ liệu mẫu."}</Text>}
+      </> : <Text style={styles.meta}>{order.live ? "Chưa có địa chỉ ngoài kho cho đơn này." : "Chưa có thông tin địa chỉ trong dữ liệu mẫu."}</Text>}
       <Text style={styles.meta}>Địa chỉ khai báo chỉ phục vụ đề xuất kho. Hành trình vận chuyển bắt đầu tại kho nguồn và kết thúc tại kho đích.</Text>
     </ShopCard>
-    <ShopCard>
+    {!order.live?.trackingUnavailable && <>
+    {order.lifecycle !== "CANCELLED" && <ShopCard>
       <ShopHeading icon="hub" title="Tiến độ tiếp nhận" />
-      <Text style={styles.body}>{order.approved ? "Admin đã duyệt" : "Chờ Admin duyệt"}</Text>
+      {!order.live && <Text style={styles.body}>{order.approved ? "Admin đã duyệt" : "Chờ Admin duyệt"}</Text>}
       <Text style={styles.body}>Kho nguồn đã nhận {order.received}/{order.totals.quantity} kiện</Text>
       {order.lifecycle === "PLANNING" && <Text style={styles.meta}>Đã nhận đủ · Chờ phân chuyến</Text>}
-      <Text style={styles.body}>Kho đích đã nhận {order.accepted}/{order.totals.quantity} kiện</Text>
+      {(!order.live || !order.accepted) && <Text style={styles.body}>Kho đích đã nhận {order.accepted}/{order.totals.quantity} kiện</Text>}
       {order.exception && <Text style={local.warningText}>Ngoại lệ · {order.exception}</Text>}
-    </ShopCard>
+    </ShopCard>}
+    </>}
     <PackageSummary key={order.id} order={order} />
+    {!order.live?.trackingUnavailable && <>
     <Text accessibilityRole="header" style={styles.heading}>Chuyến vận chuyển liên quan</Text>
     {order.trips.length === 0 && <ShopCard><Text style={styles.meta}>Đơn chưa có chuyến.</Text></ShopCard>}
     {order.trips.map(trip => <ShopCard key={trip.tripId}>
       <Text style={styles.heading} accessibilityLabel={trip.number ?? trip.tripId}>{compactReference(trip.number ?? trip.tripId)}</Text>
       {trip.status && <Text style={styles.meta}>{tripLabels[trip.status]}</Text>}
       <Text style={styles.body}>{order.live ? (trip.packageIds.length ? "Kiện gắn với chuyến · " + trip.packageIds.length
-        : "API chưa xác nhận kiện nào thuộc chuyến này.") : "Kiện của đơn · " + trip.packageIds.join(", ")}</Text>
+        : "Chưa xác minh được kiện thuộc chuyến này.") : "Kiện của đơn · " + trip.packageIds.join(", ")}</Text>
     </ShopCard>)}
+    </>}
     <ShopCard>
       <Text accessibilityRole="header" style={styles.heading}>Mốc đã ghi nhận</Text>
       {order.timeline.length === 0 && <Text style={styles.meta}>Chưa có mốc hợp lệ.</Text>}

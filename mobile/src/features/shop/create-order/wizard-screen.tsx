@@ -1,5 +1,5 @@
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
-import { useContext, useCallback, useEffect, useRef, useState } from "react";
+import { useMemo, useContext, useCallback, useEffect, useRef, useState } from "react";
 import { Alert, BackHandler, Keyboard, TextInput, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { ScreenMessage } from "../../../shared/components/ScreenMessage";
@@ -14,6 +14,7 @@ import { blankLine, normalizeManifest, sampleLines, setDraftLine, validAddress }
 import type { ShopDraft } from "./draft";
 import { editCatalog, pairStillValid, selectHubPair, validateDraft } from "./hub-fixture";
 import { useOrderRead } from "../order-management/use-order-read";
+import { validCoordinates } from "./hub-core";
 import type { Pins, Side } from "./shop-location";
 import type { Place } from "./place-picker";
 import { AddressStep, HubStep, PackageStep, ReviewStep } from "./wizard-steps";
@@ -37,11 +38,18 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
   const { width, fontScale } = useWindowDimensions();
   const wrapSteps = width / fontScale < 320;
   const { repository, expire } = useShopFixture();
+  const provider = useMemo(() => repository.lookupFor?.(session) ?? repository.addressProvider, [repository, session]);
   const [draft, setDraft] = useState(() => initial ?? repository.createDraft(session));
-  // Pins belong only to this Wizard. Never include them in a saved draft or command.
+  const [unresolved,setUnresolved] = useState(() => {
+    if (initial) return;
+    try { return repository.submissionCheck?.(session).read(); }
+    catch { return "unavailable" as const; }
+  });
+  const [share, setShare] = useState(false);
   const [pins, setPins] = useState<Pins>({});
   function onPin(side: Side, point?: Place) {
-    if (draft.editing) return;
+    if (draft.editing && !draft.editing.replaceAddresses) return;
+    setShare(false);
     setPins(current => ({ ...current, [side]: point }));
     setDraft(current => ({ ...current, selection: undefined }));
   }
@@ -70,6 +78,7 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
   const beginAgain = useCallback(() => {
     try {
       setDraft(repository.createDraft(session));
+      setShare(false);
       setPins({});
       setStep("ADDRESS");
       setReturnToReview(false);
@@ -82,6 +91,29 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
     }
   }, [expire, repository, session]);
 
+  const request = useRef(0);
+  const refreshCatalog = useCallback(async () => {
+    const id = ++request.current;
+    setCatalogLoading(true);
+    try {
+      const current = repository.refreshCatalog ? await repository.refreshCatalog(session) : repository.hubCatalog(session);
+      if (mounted.current && id === request.current) { setCatalog(editCatalog(current, initial?.editing)); setNotice(undefined); }
+    } catch (error) {
+      if (!mounted.current || id !== request.current) return;
+      setCatalog(previous => ({ ...previous, catalog: { version: "", hubs: [] } }));
+      if (error instanceof ShopFixtureError && error.code === "SESSION_EXPIRED") expire(session);
+      else setNotice(undefined);
+    } finally {
+      if (mounted.current && id === request.current) setCatalogLoading(false);
+    }
+  }, [repository, session, initial, expire]);
+
+  const move = useCallback((next: Step) => {
+    if (next === "HUBS" && repository.live) void refreshCatalog();
+    setStep(next);
+    setShowErrors(false);
+  }, [refreshCatalog, repository.live]);
+
   const back = useCallback(() => {
     if (locked) return;
     if (submission.state === "CONFIRMED") { router.navigate("/shop"); return; }
@@ -90,24 +122,19 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
       setReturnToReview(false);
       setStep("REVIEW");
     } else if (position > 0) {
-      setStep(steps[position - 1]);
+      move(steps[position - 1]);
     } else if (draft.sender.address || draft.buyer.address || draft.lines.length) {
       Alert.alert("Thoát bản nháp?", "Bạn có thể tiếp tục chỉnh sửa hoặc bỏ bản nháp.",
         [{ text: "Tiếp tục", style: "cancel" }, {
           text: "Bỏ bản nháp", style: "destructive", onPress: () => { if (close) close(); else { beginAgain(); router.navigate("/shop"); } },
         }]);
     } else router.navigate("/shop");
-  }, [beginAgain, catalog, close, draft, locked, position, returnToReview, router, submission.state]);
+  }, [move, beginAgain, catalog, close, draft, locked, position, returnToReview, router, submission.state]);
 
   useFocusEffect(useCallback(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => { back(); return true; });
     return () => subscription.remove();
   }, [back]));
-
-  function move(next: Step) {
-    setStep(next);
-    setShowErrors(false);
-  }
 
   function edit(next: EditableStep) {
     setReturnToReview(true);
@@ -138,27 +165,33 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
     }
   }
 
-  async function refreshCatalog() {
-    if (catalogLoading) return;
-    setCatalogLoading(true);
-    try {
-      const current = repository.refreshCatalog ? await repository.refreshCatalog(session) : repository.hubCatalog(session);
-      if (mounted.current) { setCatalog(editCatalog(current, initial?.editing)); setNotice(undefined); }
-    } catch (error) {
-      if (!mounted.current) return;
-      if (error instanceof ShopFixtureError && error.code === "SESSION_EXPIRED") expire(session);
-      else setNotice("Chưa thể tải danh mục kho. Vui lòng thử lại.");
-    } finally {
-      if (mounted.current) setCatalogLoading(false);
-    }
+  const replacing = draft.editing?.replaceAddresses;
+  function toggleReplacement() {
+    if (!initial?.editing || locked) return;
+    const saved = initial.editing.requestedText;
+    setShare(false);
+    setPins({});
+    setShowErrors(false);
+    setDraft(previous => ({
+      ...previous, editing: { ...initial.editing!, replaceAddresses: !replacing },
+      sender: { ...previous.sender, address: replacing ? initial.sender.address : saved?.sender ?? "" },
+      buyer: { ...previous.buyer, address: replacing ? initial.buyer.address : saved?.buyer ?? "" },
+      selection: replacing ? initial.selection : undefined,
+    }));
   }
+  const requestedAddresses = repository.live && (!draft.editing || replacing) && pins.sender && pins.buyer &&
+    validCoordinates(pins.sender) && validCoordinates(pins.buyer) ? {
+      sender: { address: draft.sender.address.trim(), latitude: pins.sender.latitude, longitude: pins.sender.longitude },
+      recipient: { address: draft.buyer.address.trim(), latitude: pins.buyer.latitude, longitude: pins.buyer.longitude },
+    } : undefined;
 
   async function send(exactRetry: boolean) {
-    if (sending.current || step !== "REVIEW") return;
+    if (unresolved || sending.current || step !== "REVIEW") return;
     if (!exactRetry) {
+      if (replacing && (!share || !requestedAddresses)) return;
       const checked = validateDraft(draft, catalog);
       if ("error" in checked) { setSubmission({ state: checked.error }); return; }
-      pending.current = { id: draft.draftId + ":submit", draft };
+      pending.current = { id: draft.draftId + ":submit", draft: share && requestedAddresses ? { ...draft, requestedAddresses } : draft };
     }
     const request = pending.current;
     if (!request) return;
@@ -232,8 +265,21 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
     <ScrollView ref={scroll} onLayout={revealField} onFocus={revealField} scrollEventThrottle={16}
       onScroll={event => { offset.current = event.nativeEvent.contentOffset.y; }} key={confirmed ? "receipt" : step} style={styles.screen}
       contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      {unresolved && <View style={styles.list}>
+        <Text style={styles.heading}>{unresolved === "unavailable" ? "Chưa đọc được lần gửi trước" : "Kiểm tra yêu cầu trước khi tạo đơn mới"}</Text>
+        <Text style={styles.body}>Lần gửi trước chưa rõ kết quả trên máy. Mở đơn đã lưu để tiếp tục hoặc kiểm tra danh sách trước khi tạo đơn khác.</Text>
+        <ShopButton label="Kiểm tra đơn đã gửi" primary onPress={() => {
+          if (unresolved !== "unavailable" && unresolved.orderId)
+            router.push({pathname:"/shop/orders/[orderId]",params:{orderId:unresolved.orderId}});
+          else router.push("/shop/orders");
+        }} />
+        {unresolved !== "unavailable" && <ShopButton label="Đã đối chiếu, tạo yêu cầu khác" onPress={() => {
+          try {repository.submissionCheck?.(session).clear(unresolved.attempt); setUnresolved(undefined);}
+          catch {setUnresolved("unavailable");}
+        }} />}
+      </View>}
       {!repository.live && <Text style={styles.badge}>FIXTURE QA</Text>}
-      {confirmed ? <Receipt receipt={confirmed} live={repository.live} onRestart={beginAgain}
+      {unresolved ? null : confirmed ? <Receipt receipt={confirmed} live={repository.live} onRestart={beginAgain}
         onOpenOrder={orderId => router.push({ pathname: "/shop/orders/[orderId]", params: { orderId } })} /> : <>
         <Text style={styles.meta}>Bước {position + 1}/4 · {names[step]}</Text>
         <View style={[local.stepper, wrapSteps && local.stepperWrapped]}>
@@ -251,9 +297,15 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
         {failed && <ScreenMessage message={initial && failed === "REJECTED"
           ? "Đơn đã thay đổi hoặc không còn cho phép sửa. Tải lại đơn để kiểm tra trạng thái trước khi gửi tiếp."
           : fixtureErrorText[failed]} />}
+        {!initial && failed === "SENT_UNCERTAIN" && <Text style={styles.body}>Không tạo lại đơn. Kiểm tra bằng mã gửi hiện tại hoặc đối chiếu danh sách đơn khi mở lại.</Text>}
         {initial && (failed === "REJECTED" || failed === "SENT_UNCERTAIN") && close &&
           <ShopButton label="Quay lại kiểm tra đơn" onPress={close} />}
-        {step === "ADDRESS" && <AddressStep pins={pins} onPin={onPin} landmarks={!!repository.geocode} draft={draft} live={repository.live} showErrors={showErrors}
+        {step === "ADDRESS" && repository.live && initial?.editing && <>
+          <ShopButton disabled={locked} label={replacing ? "Giữ địa chỉ đã lưu" : "Cập nhật địa chỉ tìm kho thay thế"}
+            onPress={toggleReplacement} />
+          {replacing && <Text style={styles.meta}>Xác nhận cả hai ghim, chọn lại tuyến và đồng ý chia sẻ ở bước cuối. Nếu không muốn chia sẻ, hãy giữ địa chỉ đã lưu.</Text>}
+        </>}
+        {step === "ADDRESS" && <AddressStep provider={provider} pins={pins} onPin={onPin} landmarks={!!repository.geocode} draft={draft} live={repository.live} showErrors={showErrors}
           onChange={(side, address) => {
             if (draft[side].address !== address.address) onPin(side);
             setDraft(previous => ({ ...previous, [side]: address }));
@@ -262,7 +314,17 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
           lookup={repository.geocode && (address => repository.geocode!(session, address))}
           draft={draft} manifest={manifest} usable={hubValid && !catalogLoading} catalog={catalog} loading={catalogLoading}
           onEdit={() => move("ADDRESS")} onRetry={refreshCatalog}
-          onSelect={pair => { setNotice(undefined); setDraft(previous => ({ ...previous, selection: selectHubPair(previous, pair, catalog) })); }} />}
+          onSelect={pair => {
+            const selected = { ...draft, selection: selectHubPair(draft, pair, catalog) };
+            if (catalogLoading || !pairStillValid(selected, manifest, catalog)) return;
+            setNotice(undefined);
+            setDraft(selected);
+            if (repository.live) {
+              const review = returnToReview && !("error" in validateDraft(selected, catalog));
+              if (review) setReturnToReview(false);
+              move(review ? "REVIEW" : "PACKAGES");
+            }
+          }} />}
         {step === "PACKAGES" && <PackageStep live={repository.live} lines={draft.lines} manifest={manifest} showErrors={showErrors}
           onChange={line => setDraft(previous => ({ ...previous, lines: setDraftLine(previous.lines, line) }))}
           onRemove={id => setDraft(previous => ({ ...previous, lines: previous.lines.filter(line => line.id !== id) }))}
@@ -274,17 +336,22 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
             const lines = sampleLines.map(line => ({ ...line, id: draft.draftId + "-LINE-" + ++lineSequence.current }));
             setDraft(previous => ({ ...previous, lines }));
           }} />}
+        {step === "REVIEW" && replacing && !requestedAddresses &&
+          <Text style={styles.body}>Quay lại sửa địa chỉ để xác nhận cả hai ghim hoặc giữ địa chỉ đã lưu.</Text>}
+        {step === "REVIEW" && requestedAddresses && <ShopButton disabled={locked}
+          label={share ? "Đã đồng ý chia sẻ hai vị trí · Bỏ chọn" : "Đồng ý gửi hai địa chỉ và tọa độ để tìm kho thay thế khi đầy"}
+          onPress={() => setShare(value => !value)} />}
         {step === "REVIEW" && <ReviewStep catalog={catalog} draft={draft} manifest={manifest} locked={locked} onEdit={edit} />}
       </>}
     </ScrollView>
     <View style={[local.footer, { backgroundColor: colors.surface }]}>
-      {confirmed ? <ShopButton label="Về trang chủ" onPress={() => router.navigate("/shop")} primary /> : <>
-        {step !== "REVIEW" ? <ShopButton label="Tiếp tục" onPress={next} disabled={step === "HUBS" && (!hubValid || catalogLoading)} primary />
+      {unresolved || confirmed ? <ShopButton label="Về trang chủ" onPress={() => router.navigate("/shop")} primary /> : <>
+        {step === "HUBS" && repository.live ? null : step !== "REVIEW" ? <ShopButton label="Tiếp tục" onPress={next} disabled={step === "HUBS" && (!hubValid || catalogLoading)} primary />
           : failed === "HUB_PAIR_STALE" ? <ShopButton label="Chọn lại cặp Hub" onPress={() => edit("HUBS")} primary />
           : <ShopButton label={submission.state === "SUBMITTING" ? "Đang gửi…" : submission.state === "SENT_UNCERTAIN"
             ? "Kiểm tra lại cùng mã gửi" : initial ? "Gửi lại yêu cầu" : "Gửi yêu cầu vận chuyển"}
             onPress={() => void send(submission.state === "SENT_UNCERTAIN")}
-            disabled={submission.state === "SUBMITTING"} primary />}
+            disabled={submission.state === "SUBMITTING" || (!!replacing && (!share || !requestedAddresses))} primary />}
       </>}
     </View>
   </KeyboardAvoidingView>;

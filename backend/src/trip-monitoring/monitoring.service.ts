@@ -158,7 +158,12 @@ export class MonitoringService {
     if (!('liveEta' in result) || !result.liveEta || result.executionSource !== 'HUB_WAREHOUSE') return result;
     const { liveEta, ...detail } = result;
     const predictions = await predictShopArrivals(liveEta, detail.fetchedAt);
-    const liveStops = presentShopLiveTrips(liveEta, detail.fetchedAt, predictions).trips[0]?.arrivals ?? [];
+    // Routing runs outside the transaction. Recheck scope and the latest fix before exposing an ETA.
+    const latest = predictions.get(id)?.times.size ? await this.prisma.$transaction(async db => {
+      await this.trip(db, user, id);
+      return readShopLiveTrips(db, null, new Date(), id);
+    }, READ_REPEATABLE_TX_OPTIONS) : liveEta;
+    const liveStops = presentShopLiveTrips(latest, new Date(), predictions).trips[0]?.arrivals ?? [];
     const byStop = new Map(liveStops.map(stop => [stop.stopId, stop]));
     return { ...detail, stops: detail.stops.map(stop => {
       if (!stop.timing || stop.actualArrivalTime) return stop;

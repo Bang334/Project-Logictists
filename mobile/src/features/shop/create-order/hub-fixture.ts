@@ -4,7 +4,7 @@ import type { AddressInput, HubSelection, NormalizedLine, ShopDraft } from "./dr
 import { normalizeManifest, validAddress } from "./draft";
 
 const heavy = "HEAVY_FIXTURE";
-type NamedHub = Hub & { readonly name: string; readonly zone: string };
+type NamedHub = Hub & { readonly receivingFull?: boolean | null; readonly name: string; readonly zone: string };
 interface Sample extends AddressInput {
   readonly sampleId: string;
   readonly location: Coordinates;
@@ -70,7 +70,9 @@ export function recommendForDraft(draft: Addresses, manifest?: readonly Normaliz
     destinationCapabilities.push(heavy);
   }
   const zones = new Map(source.catalog.hubs.map(hub => [hub.id, hub.zone]));
+  const full = new Set(source.catalog.hubs.filter(h => h.receivingFull).map(h => h.id));
   const pairs = source.allowlist.pairs.filter(pair =>
+    !full.has(pair.sourceId) && !full.has(pair.destinationId) &&
     (!sender || !zones.has(pair.sourceId) || zones.get(pair.sourceId) === sender.zone) &&
     (!buyer || !zones.has(pair.destinationId) || zones.get(pair.destinationId) === buyer.zone));
   // Validate the full snapshot first. A filtered-out bad reference must not mask corrupt fixture data.

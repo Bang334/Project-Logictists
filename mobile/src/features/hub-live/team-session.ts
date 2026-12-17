@@ -34,10 +34,15 @@ export function teamSession(role: SavedSession["role"], authority: string) {
       write(JSON.stringify({ authority, role, scopeId, userId: auth.user.id,
         expiresAt: auth.expiresAt, accessToken: auth.accessToken }));
     },
-    read(): SavedSession | undefined {
+    read(strictStorage = false): SavedSession | undefined {
       if (!enabled) return;
+      let stored: string | null;
+      try { stored = SecureStore.getItem(key); }
+      catch {
+        if (strictStorage) throw new Error("SESSION_STORAGE_UNAVAILABLE");
+        return;
+      }
       try {
-        const stored = SecureStore.getItem(key);
         if (!stored) return;
         const row = object(JSON.parse(stored));
         const expiresAt = time(row.expiresAt);

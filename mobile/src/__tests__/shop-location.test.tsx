@@ -1,7 +1,7 @@
 import { Map as MapView } from "@maplibre/maplibre-react-native";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { getCurrentPositionAsync, requestForegroundPermissionsAsync } from "expo-location";
-import { AddressStep, HubStep } from "../features/shop/create-order/wizard-steps";
+import { AddressStep, HubStep, foldHubName } from "../features/shop/create-order/wizard-steps";
 import LocationPickerMap from "../features/shop/create-order/location-picker-map";
 import { destinationGap, locateSender } from "../features/shop/create-order/shop-location";
 import { type HubCatalog } from "../features/shop/create-order/hub-fixture";
@@ -113,18 +113,39 @@ it("explains an unreachable WH-PYE-01 without adding a route or auto-selecting o
   expect(destinationGap(catalog, catalog.allowlist.pairs, { sender, buyer })?.destination.id).toBe("WH-PYE-01");
   render(<HubStep {...hub} pins={{ sender, buyer }} />);
   expect(screen.getByText(/Hòa Hiệp.*Chưa có tuyến/)).toBeTruthy();
-  expect(screen.getAllByText(/Tổng khoảng cách địa lý/)).toHaveLength(2);
+  expect(screen.getAllByText(/Tổng khoảng cách địa lý/)).toHaveLength(1);
   expect(screen.getAllByText(/Tổng khoảng cách địa lý/)[0].props.children.join("")).toMatch(/87,/);
   expect(hub.onSelect).not.toHaveBeenCalled();
-  fireEvent.press(screen.getAllByText("Chọn tuyến")[0]);
+  fireEvent.press(screen.getByText("Xác nhận cặp kho và tiếp tục"));
   expect(hub.onSelect).toHaveBeenCalledWith(expect.objectContaining({ sourceId: "SGN", destinationId: "NTR" }));
 });
 
 it("offers unranked routes without a second point and no invented pair for an empty network", () => {
   const { rerender } = render(<HubStep {...hub} pins={{ sender }} />);
-  expect(screen.queryByText("Đề xuất")).toBeNull();
-  expect(screen.getAllByText("Chọn tuyến")).toHaveLength(2);
+  expect(screen.queryByText("Phương án được đề xuất")).toBeNull();
+  expect(screen.getByLabelText("Tìm tuyến theo tên kho")).toBeTruthy();
   rerender(<HubStep {...hub} pins={{ sender, buyer }} catalog={{ ...catalog, allowlist: { catalogVersion: "v", pairs: [] } }} />);
   expect(screen.getByText("Chưa tìm thấy cặp kho phù hợp")).toBeTruthy();
-  expect(screen.queryByText("Chọn tuyến")).toBeNull();
+  expect(screen.queryByText("Xác nhận cặp kho và tiếp tục")).toBeNull();
+});
+
+it("invalidates an already returned but unconfirmed pin on changes including A-B-A",async () => {
+  gps.mockResolvedValue({coords:{...sender,accuracy:8}});
+  const ui = render(<AddressStep {...props}/>);
+  await press("Sử dụng vị trí hiện tại");
+  expect(screen.getByText("Xác nhận vị trí GPS")).toBeTruthy();
+  ui.rerender(<AddressStep {...props} draft={{ ...draft,sender:{ ...contact,address:"B" } }}/>);
+  ui.rerender(<AddressStep {...props}/>);
+  expect(screen.queryByText("Xác nhận vị trí GPS")).toBeNull();
+});
+it("keeps second GPS request live while removing the previous suggestion",async () => {
+  gps.mockResolvedValueOnce({coords:{...sender,accuracy:10}}).mockResolvedValueOnce({coords:{...sender,accuracy:21}});
+  render(<AddressStep {...props}/>);
+  await press("Sử dụng vị trí hiện tại");
+  await press("Sử dụng vị trí hiện tại");
+  await press("Xác nhận vị trí GPS");
+  expect(onPin).toHaveBeenCalledWith("sender",expect.objectContaining({label:"GPS ±21 m"}));
+});
+it("matches Vietnamese warehouse names without changing the direction",()=>{
+  expect(foldHubName("  SÓNG   Thần > ĐỨC Trọng ")).toBe("song than > duc trong");
 });

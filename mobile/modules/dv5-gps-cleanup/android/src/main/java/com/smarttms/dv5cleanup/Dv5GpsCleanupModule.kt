@@ -12,8 +12,13 @@ class Dv5GpsCleanupModule : Module() {
 
     AsyncFunction("stopOrphanedLocationServiceAsync") {
       val context = checkNotNull(appContext.reactContext).applicationContext
-      check(context.packageName in setOf("com.smarttms.driver.dv5qa", "com.smarttms.driver.releaseqa")) {
-        "DV5 GPS cleanup requires a Driver QA application"
+      check(context.packageName in setOf(
+        "com.smarttms.driver.dv5qa",
+        "com.smarttms.driver.releaseqa",
+        "com.smarttms.driver.v6qa",
+        "com.smarttms.driver"
+      )) {
+        "GPS cleanup requires a Driver application"
       }
       val component = ComponentName(context.packageName, "expo.modules.location.services.LocationTaskService")
       context.stopService(Intent().setComponent(component))

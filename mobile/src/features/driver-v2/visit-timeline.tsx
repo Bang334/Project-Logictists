@@ -4,7 +4,7 @@ import { displayDay, driverDay, stopStatusLabel, stopTypeLabel } from "../../dri
 import { journeyByDay, journeyDuration, journeyLabels, type PublishedJourney } from "./journey-schedule";
 import type { OperationalTask } from "./operational-task";
 import type { LiveDetail } from "./task-first";
-import { clock, Row, shortHub, ux } from "./compact";
+import { clock, Fold, Row, shortHub, ux } from "./compact";
 import { groupVisits } from "./visits";
 
 type Stop = LiveDetail["stops"][number];
@@ -62,7 +62,14 @@ function StopRow({stop,op,day,parts}:{stop:Stop;op:OperationalTask;day:string;pa
         stop.arrivedAt && "Đến "+stamp(day,stop.arrivedAt),stop.departedAt && "Rời "+stamp(day,stop.departedAt),
         stop.arrivedAt && !stop.departedAt && stop.stopType!=="DEPOT_END" && "Chưa ghi nhận rời"
       ].filter(Boolean).join(" · ")}</Text>}
-      {stop.tasks.map(t=><Text key={t.id} selectable style={ux.meta}>{t.action==="LOAD"?"Xếp":"Dỡ"} · {t.package?.code??"Chưa có mã"} · {t.actualQuantity??"–"}/{t.plannedQuantity}{t.order && " · "+t.order.orderNumber}</Text>)}
+      {stop.tasks.map((task,i) => {
+        const code = task.package?.code;
+        const compact = code && code.length > 12 ? "…" + code.slice(-8) : code;
+        return <Text key={task.id} style={ux.meta}>{i+1}. {task.action==="LOAD"?"Xếp":"Dỡ"} · {compact ?? "Chưa có mã"} · {task.actualQuantity??"–"}/{task.plannedQuantity}</Text>;
+      })}
+      {!!stop.tasks.length && <Fold title="Mã đầy đủ và đơn hàng">
+        {stop.tasks.map((task,i) => <Text key={task.id} selectable style={ux.meta}>{i+1}. {task.package?.code ?? "Chưa có mã"}{task.order && " · "+task.order.orderNumber}</Text>)}
+      </Fold>}
     </View>}
   </View>;
 }

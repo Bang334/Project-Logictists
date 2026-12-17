@@ -8,7 +8,7 @@ import type { LiveExecution, LiveTarget, LiveVersions } from "./driver-adapter";
 
 export type PhotoScope = { authority: string; ownerId: string; execution: LiveExecution; target: LiveTarget };
 export type PendingPhoto = LiveVersions & { key: string; capturedAt: string; sha256: string; size: number; mime: string; replacesId?: string };
-const scopeKey = ({ authority, ownerId, execution, target }: PhotoScope) =>
+export const scopeKey = ({ authority, ownerId, execution, target }: PhotoScope) =>
   JSON.stringify([authority, ownerId, execution.tripId, execution.assignmentId, execution.id, target.stopId, target.taskId, target.packageId, target.allocationId]);
 const folder = () => new Directory(Paths.document, "hub-live-photos");
 const privateFile = (key: string) => {
@@ -16,7 +16,7 @@ const privateFile = (key: string) => {
   return new File(folder(), key + ".jpg");
 };
 
-async function fingerprint(file: File) {
+export async function fingerprint(file: File) {
   const size = boundedSize(file.size);
   const handle = file.open();
   let bytes: Uint8Array;
@@ -36,6 +36,10 @@ async function openStore() {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS live_photo_pending ON live_photo(scope) WHERE state='PENDING';`);
   return {
+    async review(scope: PhotoScope) {
+      const row = await db.getFirstAsync<{state:string}>("SELECT state FROM live_photo WHERE scope=? ORDER BY rowid DESC LIMIT 1",scopeKey(scope));
+      return row?.state === "REVIEW";
+    },
     async pending(scope: PhotoScope): Promise<PendingPhoto | null> {
       const row = await db.getFirstAsync<{ metadata: string }>("SELECT metadata FROM live_photo WHERE scope=? AND state='PENDING'", scopeKey(scope));
       return row ? JSON.parse(row.metadata) : null;

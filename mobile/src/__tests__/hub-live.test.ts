@@ -18,26 +18,16 @@ test("validates durable assignment receipts and rejects wrong owner or version",
   expect(() => confirmAssignment({ ...receipt, trip: { ...receipt.trip, version: 4 } }, command)).toThrow("BAD_ASSIGNMENT_RECEIPT");
 });
 
-test("keeps assignment paging independent from Presence and carries the original Presence key", async () => {
-  const warehouse = { id: "w", name: "Kho QA", code: "WH-QA" };
-  const confirmation = { id: "confirmed", confirmedAt: date, warehouse };
+test("assignment and shift reads never search warehouses or declare presence", async () => {
   const fetch = jest.fn()
     .mockResolvedValueOnce({ ok: true, json: async () => ({ driver: { id: "d", fullName: "Driver" }, items: [], nextOffset: null }) })
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ status: "AVAILABLE", shift: null, confirmation: null, warehouses: [warehouse] }) })
-    .mockRejectedValueOnce(new Error("response lost"))
-    .mockResolvedValueOnce({ ok: true, json: async () => ({ confirmation }) });
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ status: "OUT_OF_SHIFT", shift: null, warehouses: [{id:"w"}] }) });
   const client = createDriverHubAdapter(createHubTransport("http://127.0.0.1:4005", fetch));
-  const key = "presence-key-for-test-0000";
   await expect(client.list(session, 100, 100)).resolves.toMatchObject({ driver: { id: "d" }, nextOffset: null });
-  await expect(client.presence(session, "WH QA")).resolves.toMatchObject({ warehouses: [warehouse] });
-  await expect(client.confirmPresence(session, "shift", warehouse.id, key)).rejects.toThrow();
-  await expect(client.confirmPresence(session, "shift", warehouse.id, key)).resolves.toEqual(confirmation);
+  await expect(client.shiftStatus(session)).resolves.toEqual({ status: "OUT_OF_SHIFT", shift: null });
   expect(fetch.mock.calls[0][0]).toMatch(/assignments\?offset=100&limit=100$/);
-  expect(fetch.mock.calls[1][0]).toMatch(/presence\?search=WH%20QA$/);
-  const [first, retry] = fetch.mock.calls.slice(2).map(([, data]) => data);
-  expect(retry.body).toBe(first.body);
-  expect(retry.headers["Idempotency-Key"]).toBe(key);
-  expect(first.headers["Idempotency-Key"]).toBe(key);
+  expect(fetch.mock.calls[1][0]).toMatch(/presence$/);
+  expect(client).not.toHaveProperty("confirmPresence");
 });
 
 test("HTTP 201 with missing receipt is unconfirmed and leaves the immutable wire unchanged", async () => {

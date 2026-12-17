@@ -4,9 +4,9 @@ export const intakeLabels = {
   AWAITING_QUOTE: "Chờ điều phối báo cước",
   AWAITING_CUSTOMER: "Chờ bạn xác nhận",
   AWAITING_SUPPLEMENT: "Chờ bổ sung kiện",
-  AWAITING_FINAL_QUOTE: "Đã nhận đủ kiện, chờ cước cuối",
-  AWAITING_FINAL_CUSTOMER: "Cước cuối cần xác nhận",
-  ACCEPTED: "Đã xác nhận cước đối soát",
+  AWAITING_FINAL_QUOTE: "Đã nhận đủ kiện, chờ đối soát",
+  AWAITING_FINAL_CUSTOMER: "Chờ đối soát kiện bổ sung",
+  ACCEPTED: "Đã hoàn tất đối soát kiện",
   CANCELLED: "Đã hủy đơn",
 };
 export type IntakeDecision = "ACCEPT" | "SUPPLEMENT" | "CANCEL";

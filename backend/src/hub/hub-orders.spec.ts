@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { Principal } from '../auth/access';
 import { PrismaService } from '../prisma/prisma.service';
@@ -6,9 +6,11 @@ import { OrdersService } from '../orders/orders.service';
 import { OutboxService } from '../common/services/outbox.service';
 import { HubCommandService } from './hub-command.service';
 import { HubOrdersService } from './hub-orders.service';
+import { assertHubPlanningOrders } from "./hub-planning";
 import { MapboxService } from '../mapbox/mapbox.service';
 
 const user: Principal = { id: 'u', username: 'u', fullName: 'U', sessionId: 's', role: 'DISPATCHER', grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch', permissions: ['orders.read', 'orders.write'] }] };
+const shop: Principal = { ...user, role: 'CUSTOMER', grants: [] };
 function setup() {
   const order = { id: 'o', branchId: 'branch', customerId: 'customer', status: 'DRAFT', version: 1, reviewStatus: 'APPROVED', packageDataStatus: 'COMPLETE', charges: [], events: [],
     orderedAt: new Date(), _count: { packages: 0 },
@@ -24,7 +26,7 @@ function setup() {
 describe('hub approval and physical readiness are separate', () => {
   it('confirms the service without declaring the physical packages READY', async () => {
     const { service, tx, order, outbox } = setup();
-    const confirmed = await service.confirm(user, 'o', { version: 1, acceptedProtectionFeeVnd: 0 }, 'abcdefghijklmnop');
+    const confirmed = await service.confirm(shop, 'o', { version: 1, acceptedProtectionFeeVnd: 0 }, 'abcdefghijklmnop');
     expect(confirmed).toMatchObject({ hubCustomerCanCancel: true, hubWarehouseReturn: null });
     expect(order.status).toBe('CONFIRMED');
     expect(tx.order.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ serviceConfirmedAt: expect.any(Date) }) }));
@@ -35,10 +37,45 @@ describe('hub approval and physical readiness are separate', () => {
   it('rejects unapproved requests, outdated versions and changed fees before acceptance', async () => {
     const { service, order, tx } = setup();
     order.reviewStatus = 'SUBMITTED';
-    await expect(service.confirm(user, 'o', { version: 1, acceptedProtectionFeeVnd: 0 })).rejects.toBeInstanceOf(ConflictException);
+    await expect(service.confirm(shop, 'o', { version: 1, acceptedProtectionFeeVnd: 0 })).rejects.toBeInstanceOf(ConflictException);
     order.reviewStatus = 'APPROVED';
-    await expect(service.confirm(user, 'o', { version: 2, acceptedProtectionFeeVnd: 0 })).rejects.toBeInstanceOf(ConflictException);
-    await expect(service.confirm(user, 'o', { version: 1, acceptedProtectionFeeVnd: 1 })).rejects.toBeInstanceOf(ConflictException);
+    await expect(service.confirm(shop, 'o', { version: 2, acceptedProtectionFeeVnd: 0 })).rejects.toBeInstanceOf(ConflictException);
+    await expect(service.confirm(shop, 'o', { version: 1, acceptedProtectionFeeVnd: 1 })).rejects.toBeInstanceOf(ConflictException);
     expect(tx.order.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('Shop freight acceptance guards', () => {
+  const customer: Principal = { ...user, role: 'CUSTOMER', grants: [] };
+  const acceptance = { version: 1, acceptedProtectionFeeVnd: 0, acceptedEstimatedAmountVnd: 0 };
+
+  it('requires customer consent for the exact estimate including zero', async () => {
+    const { service, tx, order } = setup();
+    Object.assign(order, { hubEstimatedAmountVnd: 0 });
+    Object.assign(tx, { location: { count: async () => 2 } });
+    await expect(service.confirm(user, 'o', acceptance)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.confirm(customer, 'o', { version: 1, acceptedProtectionFeeVnd: 0 })).rejects.toBeInstanceOf(ConflictException);
+    await expect(service.confirm(customer, 'o', { ...acceptance, acceptedEstimatedAmountVnd: 1 })).rejects.toBeInstanceOf(ConflictException);
+    expect(tx.order.update).not.toHaveBeenCalled();
+    await service.confirm(customer, 'o', acceptance);
+    expect(order.status).toBe('CONFIRMED');
+    expect(order).not.toHaveProperty('hubPaidAt');
+  });
+
+  it('checks both warehouses again at confirmation', async () => {
+    const { service, tx, order } = setup();
+    Object.assign(order, { hubEstimatedAmountVnd: 0 });
+    Object.assign(tx, { location: { count: async () => 1 } });
+    await expect(service.confirm(customer, 'o', acceptance)).rejects.toMatchObject({
+      response: { code: 'HUB_WAREHOUSE_RECEIVING_CHANGED' },
+    });
+    expect(tx.order.update).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 120000])('blocks planning until payment for estimate %i', async hubEstimatedAmountVnd => {
+    const { order, tx } = setup();
+    Object.assign(tx.order, { findMany: async () => [{ ...order, status: 'CONFIRMED', hubEstimatedAmountVnd, hubPaidAt: null }] });
+    await expect(assertHubPlanningOrders(tx as unknown as Prisma.TransactionClient, ['o'], 'READY'))
+      .rejects.toMatchObject({ response: { code: 'HUB_WAREHOUSE_PAYMENT_REQUIRED' } });
   });
 });

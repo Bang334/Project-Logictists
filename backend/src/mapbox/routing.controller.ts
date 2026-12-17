@@ -1,5 +1,6 @@
 import { BadRequestException, Body, Controller, ForbiddenException, Get, Header, HttpCode, Post, Query, Req } from '@nestjs/common';
 import { AuthRequest, hasPermission, RequirePermission } from '../auth/access';
+import { VietmapLookup } from './vietmap-lookup';
 import { LandmarkSearch } from './landmark-search';
 import { MapboxService, type GeocodeResult } from './mapbox.service';
 
@@ -8,6 +9,16 @@ import { MapboxService, type GeocodeResult } from './mapbox.service';
 export class RoutingController {
   private readonly landmarks = new LandmarkSearch<GeocodeResult[]>();
   constructor(private readonly routing: MapboxService) {}
+
+  private readonly addresses = new VietmapLookup();
+
+  @Post('shop-address')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  shopAddress(@Req() req: AuthRequest, @Body() body: unknown) {
+    if (req.user?.role !== 'CUSTOMER') throw new ForbiddenException();
+    return this.addresses.lookup(req.user.id, body);
+  }
 
   @Post('route')
   @HttpCode(200)

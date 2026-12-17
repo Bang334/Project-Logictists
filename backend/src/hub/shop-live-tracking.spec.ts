@@ -34,7 +34,7 @@ describe('Shop live arrival projection', () => {
   });
 
   it('checks the GPS clock and suppresses superseded predictions and completed milestones', () => {
-    const trip: ShopLiveTrip = { tripId: 'trip', version: 'published-2', packageIds: ['package'],
+    const trip: ShopLiveTrip = { tripId: 'trip', version: 'published-2', packageIds: ['package'], etaAccuracyM: 8,
       position: { latitude: 10, longitude: 106, measuredAt: at(-120) },
       arrivals: [{ stopId: 'stop', sequence: 2, packageIds: ['package'], plannedAt: at(720), actualAt: null, legs: null }] };
     const receipt = new Map([['trip', { version: 'published-2', times: new Map([['stop', at(600)]]) }]]);

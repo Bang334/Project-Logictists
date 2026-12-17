@@ -4,7 +4,7 @@ import { EvidenceError } from "./model";
 export function cameraDraftFile(uri: string) {
   const root = Paths.cache.uri.replace(/\/$/, "") + "/";
   const relative = uri.startsWith(root) ? uri.slice(root.length) : "";
-  if (!/^Camera\/[A-Za-z0-9_-]+\.(?:jpe?g|png)$/i.test(relative)) throw new EvidenceError("INVALID");
+  if (!/^(?:Camera|ImagePicker)\/[A-Za-z0-9_-]+\.(?:jpe?g|png)$/i.test(relative)) throw new EvidenceError("INVALID");
   return new File(Paths.cache, ...relative.split("/"));
 }
 

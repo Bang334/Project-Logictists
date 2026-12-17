@@ -1,7 +1,7 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Row, shortHub, Sheet, ux } from "../compact";
-import { Keyboard, Modal, ScrollView, FlatList, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
+import { Keyboard, KeyboardAvoidingView, ScrollView, Modal, FlatList, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Action, Card, Screen, styles } from "../../../driver-readonly/ui";
 import type { Camera } from "./geometry";
@@ -220,12 +220,17 @@ export function LoadingPlanViewer({ plan, back, live, refresh, initialSequence }
             })}
         </Sheet>}
         {initialSequence && !initial && <Text style={ux.meta}>Chưa có bước cho điểm này. Đang xem kế hoạch chung.</Text>}
-        {finding && <View style={[styles.row, planStyles.search]}>
+        {finding && <Modal visible onRequestClose={() => { Keyboard.dismiss(); setSearch(""); setFinding(false); }}>
+        <SafeAreaView style={{flex:1}}>
+        <KeyboardAvoidingView behavior="height" style={{flex:1,paddingHorizontal:12}} testID="plan-search-viewport">
+        <Row title="Tìm kiện" label="Đóng tìm kiếm" end={<Text>Đóng</Text>} press={() => { Keyboard.dismiss();setSearch("");setFinding(false); }} />
+        <View style={[styles.row, planStyles.search, { flexShrink:0 }]}>
           <StitchIcon name="search" />
           <TextInput accessibilityLabel="Tìm mã kiện" autoFocus placeholder="Mã kiện hoặc số kg" style={[styles.input, planStyles.searchInput]}
             value={search} onChangeText={value => { setSearch(value); setLimit(8); }} autoCorrect={false} maxLength={80} />
-        </View>}
-        {!!term && <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={{maxHeight: 184}}>
+        </View>
+        <ScrollView style={{flex:1}} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" testID="plan-search-results">
+        {!!term && <View style={ux.group}>
           {!results.length && <Text style={styles.meta}>Không tìm thấy mã kiện.</Text>}
           {results.slice(0, limit).map(({packageId}) => <View key={packageId}>
             <Action label={"Chọn kiện " + labelFor(packageId)} onPress={() => { selectPlacement(packageId); setSearch(""); setFinding(false); Keyboard.dismiss(); }} />
@@ -234,7 +239,8 @@ export function LoadingPlanViewer({ plan, back, live, refresh, initialSequence }
                 onPress={() => showStep(index, packageId, position)} />)}</View>
           </View>)}
           {results.length > limit && <Action label="Xem thêm kết quả" onPress={() => setLimit(limit+8)} />}
-        </ScrollView>}
+        </View>}
+        </ScrollView></KeyboardAvoidingView></SafeAreaView></Modal>}
       </>}
       {!full && <View style={live ? {marginHorizontal:-12} : undefined}>{canvas}</View>}
       {live && <>
@@ -248,7 +254,7 @@ export function LoadingPlanViewer({ plan, back, live, refresh, initialSequence }
           <SafeAreaView style={[styles.screen,{gap:4}]}>
             <View style={planStyles.toolbar}>
               <Action label="Bước trước" segment displayLabel="‹" disabled={!stepIndex} onPress={() => showStep(stepIndex-1)} />
-              <Text style={ux.bold}>{stepIndex+1}/{plan.steps.length}</Text>
+              <Text style={[ux.bold,ux.flex]} numberOfLines={2}>{stepIndex+1}/{plan.steps.length} · {[...new Set(current.tasks.map(task => task.action === "LOAD" ? "Xếp" : "Dỡ"))].join("/")}</Text>
               <Action label="Bước sau" segment displayLabel="›" disabled={stepIndex+1>=plan.steps.length} onPress={() => showStep(stepIndex+1)} />
               <Action label="Đóng toàn màn hình" displayLabel="Đóng" onPress={() => setFull(false)} />
             </View>
@@ -338,6 +344,13 @@ export function LoadingPlanViewer({ plan, back, live, refresh, initialSequence }
   return live ? <SafeAreaView edges={["bottom"]} style={styles.screen}>
     <DriverHeader title="Xếp dỡ 3D" onBack={back} tools={<Action label="Tìm kiện" displayLabel={finding ? "Đóng tìm" : "Tìm kiện"}
       onPress={() => { setPanel("viewer"); setFinding(!finding); setSearch(""); list.current?.scrollToOffset({offset:0}); }} />} />
+    {panel === "viewer" && <Text style={[ux.bold,{paddingHorizontal:16}]} numberOfLines={2}>
+      Mô phỏng · {[...new Set(current.tasks.map(task => task.action === "LOAD" ? "Xếp" : "Dỡ"))].join("/")} {current.tasks[0] && shortHub(current.tasks[0].stop)}
+    </Text>}
+    {panel === "viewer" && <View style={{marginHorizontal:16,marginVertical:4,backgroundColor:"#E2E8F0"}} accessibilityRole="progressbar"
+      accessibilityLabel="Tiến độ xem mô phỏng" accessibilityValue={{min:1,max:plan.steps.length,now:stepIndex+1}}>
+      <View style={{height:4,backgroundColor:"#1E3A8A",width:((stepIndex+1)*100/plan.steps.length+"%") as `${number}%`}}/>
+    </View>}
     {content}
   </SafeAreaView> : content;
 }

@@ -1,3 +1,4 @@
+import { readReadiness, visitCommand, type Readiness } from "./visit-readiness";
 import { choices, ensure, finite, integer, list, nullable, object, text, time, tripStatuses, unique } from "./checks";
 import type { HubSession, HubTransport, Wire } from "./transport";
 
@@ -36,16 +37,6 @@ export type LiveVersions = { expectedTripVersion: number; expectedAssignmentVers
 
 const assignmentPath = (id: string) => "/hub/driver/assignments/" + encodeURIComponent(id);
 const executionPath = (e: LiveExecution) => assignmentPath(e.tripId) + "/executions/" + encodeURIComponent(e.id);
-
-const presencePath = "/hub/driver/presence";
-const readWarehouse = (value: unknown) => {
-  const row = object(value);
-  return { id: text(row.id), code: text(row.code), name: text(row.name) };
-};
-const readPresenceConfirmation = (value: unknown) => {
-  const row = object(value);
-  return { id: text(row.id), confirmedAt: time(row.confirmedAt), warehouse: readWarehouse(row.warehouse) };
-};
 
 export function driverLifecycle(state: { assignment: string; tripStatus: string; authorizedTracking: boolean;
   warehouseAcceptancePending: boolean; finishPending: boolean; authoritativeCompletion: boolean }) {
@@ -89,19 +80,17 @@ export function createDriverHubAdapter(transport: HubTransport) {
     ensure(session.user.role === "DRIVER", "WRONG_DRIVER_SCOPE");
   }
   return {
-    async presence(session: HubSession, search: string) {
+    async payrollSummary(session: HubSession, month: string, signal?: AbortSignal) {
       requireDriver(session);
-      const data = object(await transport.get(session, presencePath + "?search=" + encodeURIComponent(search.trim())));
-      return { status: choices(data.status, ["AVAILABLE", "OUT_OF_SHIFT", "ON_TRIP", "UNAVAILABLE"]),
-        shift: nullable(data.shift, value => { const row = object(value); return { id: text(row.id), startsAt: time(row.startsAt), endsAt: time(row.endsAt) }; }),
-        confirmation: nullable(data.confirmation, readPresenceConfirmation), warehouses: unique(list(data.warehouses, readWarehouse), row => row.id) };
+      ensure(/^20\d{2}-(0[1-9]|1[0-2])$/.test(month), "PAYROLL_MONTH");
+      return transport.get(session, "/hub/driver/payroll/summary?month=" + month, signal);
     },
-    async confirmPresence(session: HubSession, shiftId: string, warehouseId: string, key: string) {
+    // The existing read endpoint is the only source of current shift and driver state.
+    async shiftStatus(session: HubSession, signal?: AbortSignal) {
       requireDriver(session);
-      const receipt = object(await transport.command(session, { key, method: "POST", path: presencePath, body: JSON.stringify({ shiftId, warehouseId }) }));
-      const confirmation = readPresenceConfirmation(receipt.confirmation);
-      ensure(confirmation.warehouse.id === warehouseId, "WRONG_WAREHOUSE_SCOPE");
-      return confirmation;
+      const data = object(await transport.get(session, "/hub/driver/presence", signal));
+      return { status: choices(data.status, ["AVAILABLE", "OUT_OF_SHIFT", "ON_TRIP", "UNAVAILABLE"]),
+        shift: nullable(data.shift, value => { const row = object(value); return { startsAt: time(row.startsAt), endsAt: time(row.endsAt) }; }) };
     },
     async list(session: HubSession, offset = 0, limit = 25, signal?: AbortSignal) {
       requireDriver(session);
@@ -127,8 +116,7 @@ export function createDriverHubAdapter(transport: HubTransport) {
       ensure(tracking.availability === "ACTIVE" ? tracking.session !== null && assignment.status === "ACCEPTED" &&
         ["DISPATCHED", "IN_PROGRESS"].includes(trip.status) : tracking.session === null, "UNKNOWN_TRACKING_AUTHORITY");
       const execution = nullable(tracking.session, value => readExecution(value, tripId, assignment.id));
-      return { trip, assignment,
-        stops: unique(list(dto.stops, raw => {
+      const stops = unique(list(dto.stops, raw => {
           const stop = object(raw);
           return { id: text(stop.id), sequence: integer(stop.sequence, 1), stopType: text(stop.stopType), status: text(stop.status),
             address: stop.address === undefined ? undefined : text(stop.address),
@@ -166,7 +154,15 @@ export function createDriverHubAdapter(transport: HubTransport) {
                   return { packageId: text(item.packageId), result: text(item.result), condition: nullable(item.condition, text) };
                 }) };
             }), r => r.id) };
-        }), stop => stop.id), tracking: execution, publishedPlan: null };
+        }), stop => stop.id);
+      return { trip, assignment, stops, tracking: execution, publishedPlan: null,
+        ...({ readiness: readReadiness(dto, stops) } as { readiness?: Readiness }) };
+    },
+    async visit(session: HubSession, tripId: string, version: number, readiness: Readiness, key: string) {
+      requireDriver(session);
+      ensure(session.user.grants.some(g => g.permissions.includes("driver.trips.execute")), "NO_SCOPE");
+      const result = object(await transport.command(session, visitCommand(tripId, version, readiness, key)));
+      ensure(result.id === tripId && result.version === version + 1, "VISIT_UNCONFIRMED");
     },
     async respond(session: HubSession, wire: ScopedAssignmentWire) {
       requireDriver(session);
@@ -181,10 +177,10 @@ export function createDriverHubAdapter(transport: HubTransport) {
       text(result.commandId);
       return readExecution(result.execution, tripId, assignmentId);
     },
-    async renew(session: HubSession, execution: LiveExecution, key: string) {
+    async renew(session: HubSession, execution: LiveExecution, key: string, signal?: AbortSignal) {
       requireDriver(session);
       const next = readExecution(await transport.command(session, { method: "POST", path: executionPath(execution) + "/renew",
-        body: "{}", key }), execution.tripId, execution.assignmentId);
+        body: "{}", key }, signal), execution.tripId, execution.assignmentId);
       ensure(next.id === execution.id && next.startedAt === execution.startedAt && next.tripVersion === execution.tripVersion, "WRONG_EXECUTION_SCOPE");
       return next;
     },
@@ -198,7 +194,8 @@ export function createDriverHubAdapter(transport: HubTransport) {
         choices(a.outcome, ["STORED", "DUPLICATE"]);
         return { sequence: text(a.sequence), receivedAt: time(a.receivedAt) };
       }), a => a.sequence);
-      ensure(ack.length === samples.length && ack.every(a => samples.some(s => a.sequence === s.sequence)), "BAD_GPS_RECEIPT");
+      const sent = new Set(samples.map(s => s.sequence));
+      ensure(sent.size === samples.length && ack.length === sent.size && ack.every(a => sent.has(a.sequence)), "BAD_GPS_RECEIPT");
       return ack;
     },
     async latestGps(session: HubSession, execution: LiveExecution) {

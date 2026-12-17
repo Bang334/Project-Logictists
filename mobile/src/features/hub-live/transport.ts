@@ -111,6 +111,9 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
       conflictAudit.delete(session);
       ensure(object(await send("/auth/logout", "POST", session)).loggedOut === true, "LOGOUT_UNCONFIRMED");
     },
+    addressLookup(session: HubSession, body: object, signal: AbortSignal) {
+      return send("/routing/shop-address", "POST", session, JSON.stringify(body), undefined, signal);
+    },
     geocode(session: HubSession, landmarkId: string) {
       ensure(/^[a-z-]{3,40}$/.test(landmarkId), "INVALID_LANDMARK_ID");
       return read("/routing/geocode?q=" + encodeURIComponent(landmarkId), session);

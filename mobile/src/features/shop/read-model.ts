@@ -15,6 +15,7 @@ export interface ShopMember {
   membershipLabel: string;
 }
 export interface Hub {
+  directions?: { latitude: number; longitude: number };
   id: string;
   name: string;
 }
@@ -28,6 +29,10 @@ export interface PackageDeclaration extends DraftLine {
   packageId: string;
   code?: string;
   custody?: string;
+  damaged?: boolean;
+  intact?: boolean;
+  missingAtDestination?: boolean;
+  handlingNote?: string;
   currentTripId?: string;
 }
 export interface TripAllocation {
@@ -83,15 +88,16 @@ export interface ShopOrder {
   exception?: { packageId: string; message: string };
   timing?: Timing;
   number?: string;
-  live?: { intake?: import("../hub-live/shop-intake").ShopIntake; reviewNote?: string; needsInformation?: boolean; canResume?: boolean; stage: OrderLifecycle; label: string; version: number; serviceFeeVnd: number; canConfirmService: boolean; estimatedFreightVnd?: number | null; finalFreightVnd?: number | null };
+  live?: { warehouseReturn?: { pending:number; returned:number; warehouse:string }; cancelBefore?:number; trackingUnavailable?: boolean; previousPair?: {source:Hub;destination:Hub}; freight?: ReturnType<typeof import("../hub-live/shop").freight>; fullHubs?: string[]; intake?: import("../hub-live/shop-intake").ShopIntake; reviewNote?: string; needsInformation?: boolean; canResume?: boolean; stage: OrderLifecycle; label: string; version: number; serviceFeeVnd: number; canConfirmService: boolean };
 }
 
-export type OrderStage = "REVIEW" | "RECEIPT" | "RECEIVED" | "PLANNING" | "IN_TRANSIT" |
+export type OrderStage = "CANCELLED" | "DRAFT" | "ACTION" | "REJECTED" | "REVIEW" | "RECEIPT" | "RECEIVED" | "PLANNING" | "IN_TRANSIT" |
   "DRIVER_REPORTED" | "PARTIALLY_ACCEPTED" | "COMPLETED" | "EXCEPTION";
 
 export type OrderLifecycle = Exclude<OrderStage, "EXCEPTION"> | "AWAITING_COMPLETION";
 
 export const orderLabels: Record<OrderStage | OrderLifecycle, string> = {
+  CANCELLED: "Đã hủy", DRAFT: "Bản nháp", ACTION: "Cần phản hồi", REJECTED: "Đã từ chối",
   REVIEW: "Chờ duyệt",
   RECEIPT: "Chờ tiếp nhận đủ",
   RECEIVED: "Đã tiếp nhận đủ",
@@ -166,7 +172,8 @@ export function summarizePackages(packages: readonly PackageDeclaration[]) {
 
 export function projectHome(shopId: string, orders: readonly ShopOrder[]) {
   const owned = orders.filter(item => item.shopId === shopId);
-  const metrics: Record<OrderStage, number> = {
+  type LiveExtra = "DRAFT" | "ACTION" | "CANCELLED" | "REJECTED";
+  const metrics: Record<Exclude<OrderStage,LiveExtra>,number> & Partial<Record<LiveExtra,number>> = {
     REVIEW: 0, RECEIPT: 0, RECEIVED: 0, PLANNING: 0, IN_TRANSIT: 0, DRIVER_REPORTED: 0,
     PARTIALLY_ACCEPTED: 0, COMPLETED: 0, EXCEPTION: 0,
   };
@@ -174,13 +181,17 @@ export function projectHome(shopId: string, orders: readonly ShopOrder[]) {
   for (const order of owned) {
     const stage = classifyOrder(order);
     if (stage === "AWAITING_COMPLETION") awaitingCompletion++;
-    else metrics[stage]++;
+    else metrics[stage] = (metrics[stage] ?? 0) + 1;
   }
   return {
     metrics,
     awaitingCompletion,
     total: owned.length,
-    recent: [...owned].sort(compareOrders).slice(0, 3),
+    actions: owned.filter(o => o.live?.canConfirmService || o.live?.needsInformation || o.live?.canResume ||
+      o.live?.intake?.actions.length).sort(compareOrders),
+    recent: [...owned].sort((left,right) =>
+      Number(right.live?.stage === "IN_TRANSIT") - Number(left.live?.stage === "IN_TRANSIT") || compareOrders(left,right)
+    ).slice(0, 3),
   };
 }
 export type ShopHomeReadModel = ReturnType<typeof projectHome>;

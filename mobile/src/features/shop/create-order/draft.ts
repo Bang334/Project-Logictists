@@ -23,11 +23,12 @@ export interface HubSelection {
 }
 export interface ShopDraft {
   readonly draftId: string;
-  readonly editing?: { id: string; number: string; version: number; note?: string; relay?: string; branchId?: string };
+  readonly editing?: { id: string; number: string; version: number; note?: string; relay?: string; branchId?: string; replaceAddresses?: boolean; requestedText?: { sender: string; buyer: string } };
   readonly shopId: string;
   readonly sender: AddressInput;
   readonly buyer: AddressInput;
   readonly selection?: HubSelection;
+  readonly requestedAddresses?: import("../../hub-live/shop").RequestedAddresses;
   readonly lines: readonly DraftLineInput[];
 }
 

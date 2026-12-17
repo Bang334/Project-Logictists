@@ -71,3 +71,36 @@ test("measurement never supplies receipt or local ACK time",()=>{
   expect(info.received).toBe(new Date(now).toLocaleString("vi-VN"));
   expect(info.ack).toBe("Chưa xác minh");
 });
+
+test("a subsecond server lead does not invalidate a real receipt or freshen an old measurement", () => {
+  const now = Date.parse(time);
+  const received = now + 730;
+  const measuredAt = new Date(now - 180_000).toISOString();
+  const receivedAt = new Date(received).toISOString();
+  const view = gpsDisplay("BACKGROUND", undefined, { measuredAt, receivedAt, freshness: "STALE" }, now);
+  expect(view.received).toBe(new Date(received).toLocaleString("vi-VN"));
+  expect(view.server).toContain("Dữ liệu cũ");
+  expect(view.ack).toBe("Chưa xác minh");
+  const local = gpsDisplay("OFF", { pending: 0, rejected: 0, received, confirmed: now, measured: now + 1 }, null, now);
+  expect(local.received).toContain("Theo biên nhận trên máy");
+  expect(local.local).toContain("không hợp lệ");
+});
+
+test("receipt validation rejects malformed dates and future values beyond the display allowance", () => {
+  const now = Date.parse(time);
+  for (const receivedAt of ["bad", new Date(now + 1001).toISOString(), new Date(now + 3_600_000).toISOString()]) {
+    expect(gpsDisplay("OFF", undefined, { measuredAt: time, freshness: "FRESH", receivedAt }, now).received)
+      .toBe("Giờ nhận không hợp lệ");
+  }
+});
+
+test.each([
+  ["HUB_HANDOFF_PENDING","HANDOVER","WAREHOUSE"],
+  ["HUB_TRIP_DEPARTURE_TOO_EARLY","TOO_EARLY","SERVER"],
+  ["HUB_GPS_DEPARTURE_REQUIRED","DEPART","SERVER"],
+  ["HUB_DRIVER_EXECUTION_FORBIDDEN","INCOMPLETE","SERVER"],
+])("blocked visit follows server code %s rather than package count", (reasonCode,phase,actor) => {
+  const task = operationalTask({...detail,stops:[first],readiness:{reasonCode,visit:null,action:null,canFinish:false,reason:"blocked"}});
+  expect(task).toMatchObject({phase,actor});
+  expect(task.readiness?.action).toBeNull();
+});
