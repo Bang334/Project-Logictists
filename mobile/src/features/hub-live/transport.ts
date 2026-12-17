@@ -68,7 +68,7 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return object(await Promise.race([
+      const value = await Promise.race([
         send(path, "POST", session, JSON.stringify(body), key, controller.signal, key ? 201 : path === "/auth/login" ? undefined : 200),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
@@ -76,7 +76,8 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
             controller.abort();
           }, readTimeoutMs);
         }),
-      ]));
+      ]);
+      return object(value);
     } finally {
       clearTimeout(timer);
     }
@@ -114,8 +115,14 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
       ensure(response.changed === true && response.loginRequired === true, "INVALID_PASSWORD_RESPONSE");
     },
     async login(username: string, password: string, shop = false) {
-      if (shop) return authResponse(await accountPost("/auth/login", { username, password }));
-      return authResponse(await send("/auth/login", "POST", undefined, JSON.stringify({ username, password })));
+      // Keep the awaited value separate from the decoder across Hermes suspension.
+      let payload: unknown;
+      if (shop) {
+        payload = await accountPost("/auth/login", { username, password });
+      } else {
+        payload = await send("/auth/login", "POST", undefined, JSON.stringify({ username, password }));
+      }
+      return authResponse(payload);
     },
     async resume(saved: SavedSession) {
       const { accessToken, expiresAt } = saved;
