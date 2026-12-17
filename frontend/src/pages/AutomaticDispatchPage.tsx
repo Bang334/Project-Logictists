@@ -71,6 +71,7 @@ import { HubReadyOrderDrawer, HubReadyPackageTable, readyWarehouseLabel } from '
 import type { HubReadyOrder } from '../types/hub';
 import { ExpandableText } from '../components/ExpandableText';
 import { OptimizationJobProgressCard } from '../components/OptimizationJobProgressCard';
+import { canUseOptimizationSnapshot } from '../utils/optimizationJobProgress';
 import DemoOptimizationProgressCard from '../components/DemoOptimizationProgressCard';
 import { DemoScenarioControlCard } from '../components/DemoScenarioControlCard';
 import { mapDemoDatasetToPreDispatchResources } from '../utils/demoPreviewAdapter';
@@ -129,7 +130,7 @@ const planningClock = (instant: dayjs.Dayjs, zone: string) =>
 const planningInstant = (clock: dayjs.Dayjs, zone: string) =>
   dayjs.tz(clock.format(PLANNING_CLOCK_FORMAT), zone).toISOString();
 
-const { Text, Title, Paragraph } = Typography;
+const { Text } = Typography;
 const currency = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' });
 const getRouteKey = (route: OptimizedRouteUI) => route.route_id;
 const getStopAction = (stop: OptimizedRouteUI['stops'][number]) => {
@@ -573,6 +574,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const updateOptimizationSnapshot = useCallback((snapshot: AutomaticOptimizationResponseUI) => {
     setOptimization(current => {
       if (current?.id !== snapshot.id) return current;
+      if (!canUseOptimizationSnapshot(current, snapshot)) return current;
       if (ACTIVE_OPTIMIZATION_STATUSES.has(snapshot.status) &&
         (!ACTIVE_OPTIMIZATION_STATUSES.has(current.status) ||
           (current.status === 'CANCEL_REQUESTED' && snapshot.status !== 'CANCEL_REQUESTED'))) return current;
@@ -1053,6 +1055,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   );
   const isApplied = appliedTripCount !== null || (isOptimizationValid && optimization?.status === 'APPLIED');
   const result = isOptimizationValid ? optimization?.result : null;
+  const deferredOrderIds = new Set(result?.rolling_dispatch?.deferredOrders.map(order => order.order_id));
+  const unassignedWithoutDeferred = result?.unassigned_orders.filter(order => !deferredOrderIds.has(order.order_id)) ?? [];
   const canOpenRollingDemo = Boolean(
     (optimization?.status === 'SUCCEEDED' || optimization?.status === 'APPLIED') &&
     result?.rolling_dispatch && result.routes.length && !result.active_trip_suffixes?.plans.length,
@@ -3224,11 +3228,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   borderRadius: 8,
                 }}
               >
-                {canceling
-                  ? 'Đang hủy lượt tối ưu…'
-                  : (optimization?.status === 'STOP_REQUESTED' || requestingStop)
-                    ? 'Đang lấy phương án tốt nhất…'
-                    : 'Tối ưu tất cả'}
+                Tối ưu tất cả
               </Button>
               <Button
                 icon={<CheckCircleOutlined />}
@@ -3291,7 +3291,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   </Button>
                 </>
               )}
-              {!isApplied && isOptimizationValid && optimization && (
+              {!isApplied && isOptimizationValid && optimization && !starting && (
                 ['FAILED', 'TIMEOUT', 'CANCELLED', 'INFEASIBLE'].includes(optimization.status) ? (
                   <Button
                     danger
@@ -3299,7 +3299,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     onClick={clearOptimization}
                     disabled={applying}
                   >
-                    Xóa phương án lỗi
+                    Đóng lượt tối ưu
                   </Button>
                 ) : (
                   <Popconfirm
@@ -3366,7 +3366,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
         />
       )}
 
-      {effectiveSettings && (
+      {effectiveSettings && !starting && (
         <Card size="small" style={{ marginBottom: 16, background: '#f8fafc', borderRadius: 10 }}>
           <div className="dispatch-effective-policy-row">
             <Space wrap size={[6, 6]} className="dispatch-effective-policy-tags">
@@ -3377,25 +3377,15 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 title={
                   effectiveSettings.stacking.enabled
                     ? `Xếp chồng: Bật · ${STACKING_OWNER_MODE_LABELS[effectiveSettings.stacking.ownerMode]} · Tối đa ${effectiveSettings.stacking.maxTiers} tầng · Tải đè ≤ ${effectiveSettings.stacking.maxTopLoadPercent}%`
-                    : 'Xếp chồng: Tắt (chỉ xếp 1 lớp)'
+                  : 'Xếp chồng: Tắt (chỉ xếp 1 lớp)'
                 }
               >
                 <Tag color={effectiveSettings.stacking.enabled ? 'green' : 'default'}>
                   {effectiveSettings.stacking.enabled
-                    ? `Xếp chồng: ${effectiveSettings.stacking.ownerMode === 'ANY_CUSTOMER' ? 'Khác khách' : 'Cùng khách'} · ≤${effectiveSettings.stacking.maxTiers}T · Đè ≤${effectiveSettings.stacking.maxTopLoadPercent}%`
+                    ? `Xếp chồng tối đa ${effectiveSettings.stacking.maxTiers} tầng`
                     : 'Xếp chồng: Tắt (1 lớp)'}
                 </Tag>
               </Tooltip>
-              <Tag color="blue">
-                Theo đợt · Tự chọn thời gian chờ theo số đơn, kiện và cặp xe–tài xế
-              </Tag>
-              <Tag color="blue">
-                {(effectiveSettings.optimization.stopMode ?? 'CONVERGENCE') === 'CONVERGENCE' &&
-                effectiveSettings.optimization.defaultSearchBudgetSeconds === 0
-                  ? 'Tất cả: khởi tạo 60s · ALNS 80s không cải thiện'
-                  : `Tất cả: trần ${effectiveSettings.optimization.maxTimeSeconds}s (tìm ≤ ${deriveSearchBudgetSeconds(effectiveSettings.optimization.maxTimeSeconds)}s)`}
-              </Tag>
-              <Tag>Seed: {effectiveSettings.optimization.hybridSeedCount || 'Tự động'}</Tag>
             </Space>
             {onNavigate && canOpenTab(user, 'settings', can, branchId) && (
               <Button
@@ -3492,9 +3482,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           type={result.routes.length === 0 ? 'warning' : 'info'}
           showIcon
           message={
-            result.routes.length === 0
-              ? 'Không thể tạo tuyến đường khả thi cho ca làm việc này'
-              : `Kết quả ${optimization?.status}`
+            optimization?.status === 'TIMEOUT'
+              ? 'Hết thời gian tìm kiếm'
+              : optimization?.status === 'INFEASIBLE'
+                ? 'Không có phương án khả thi theo dữ liệu đã xét'
+                : 'Chưa có tuyến mới cho lượt này'
           }
           description={
             <div>
@@ -3502,11 +3494,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 <div style={{ marginBottom: 4 }}>
                   <Text strong>Chẩn đoán tầng Hybrid-first:</Text> {result.diagnostics.join(' · ')}
                 </div>
-              )}
-              {result.routes.length === 0 && (
-                <Text type="secondary">
-                  Toàn bộ đơn hàng chưa thể ghép vào tuyến. Hãy chỉnh "Ngày, giờ bắt đầu tối ưu" sang ca ngày tiếp theo hoặc về 08:00 sáng để xe và tài xế có trọn vẹn ca làm việc.
-                </Text>
               )}
             </div>
           }
@@ -3781,7 +3768,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               }}
             />
           )}
-          <Row gutter={[16, 16]} align="stretch" className="automatic-dispatch-pair-row" style={{ marginBottom: 16 }}>
+          {result.routes.length > 0 && <Row gutter={[16, 16]} align="stretch" className="automatic-dispatch-pair-row" style={{ marginBottom: 16 }}>
             <Col xs={24} xl={mapLayoutMode === 'FULL' ? 24 : 12} className="automatic-dispatch-pair-col">
               <Card
                 id="map-card-section"
@@ -3842,7 +3829,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                       options={[
                         {
                           value: 'ALL',
-                          label: `Tất cả các xe (${result.routes.length})`,
+                          label: `Tất cả chuyến (${result.routes.length})`,
                         },
                         ...result.routes.map((route, index) => ({
                           value: getRouteKey(route),
@@ -4024,72 +4011,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 <Empty description="Chọn một tuyến xe trên bản đồ để xem hàng trên xe." />
               </Card>}
             </Col>
-          </Row>
+          </Row>}
 
-          {result.routes.length === 0 ? (
-            <Card
-              style={{
-                marginTop: 16,
-                borderRadius: 12,
-                border: '1px solid #fed7aa',
-                background: 'linear-gradient(135deg, #fffbeb 0%, #fff7ed 100%)',
-              }}
-            >
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={
-                  <div style={{ maxWidth: 720, margin: '0 auto', textAlign: 'left' }}>
-                    <Title level={5} style={{ color: '#c2410c', textAlign: 'center', marginBottom: 12 }}>
-                      <ClockCircleOutlined style={{ marginRight: 8 }} />
-                      0 tuyến đường được tạo — Toàn bộ {result.unassigned_orders.length} đơn chưa thể xếp vào ca làm việc này
-                    </Title>
-                    <Paragraph type="secondary" style={{ marginBottom: 14, textAlign: 'center' }}>
-                      Tầng tối ưu Hybrid ALNS (Packing-aware ALNS + Dynamic 2D Spatial Validator) không tìm thấy phương án ghép tuyến khả thi do ràng buộc khung giờ làm việc hoặc giới hạn tài nguyên.
-                    </Paragraph>
-
-                    {result.diagnostics.length > 0 && (
-                      <div
-                        style={{
-                          background: '#ffffff',
-                          borderRadius: 8,
-                          padding: '12px 16px',
-                          border: '1px solid #fed7aa',
-                          marginBottom: 14,
-                        }}
-                      >
-                        <Text strong style={{ color: '#9a3412', display: 'block', marginBottom: 6 }}>
-                          🔍 Chẩn đoán từ tầng tối ưu Hybrid-first:
-                        </Text>
-                        <ul style={{ paddingLeft: 20, margin: 0, color: '#475569', fontSize: 13 }}>
-                          {result.diagnostics.map((diag, idx) => (
-                            <li key={idx} style={{ marginBottom: 3 }}>
-                              {diag}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-
-                    <Alert
-                      type="info"
-                      showIcon
-                      message="Gợi ý khắc phục cho điều phối viên:"
-                      description={
-                        <ul style={{ paddingLeft: 20, margin: '4px 0 0', fontSize: 13, lineHeight: '1.6' }}>
-                          <li>
-                            <strong>Hết ca làm việc hôm nay:</strong> Nếu bạn đang điều phối vào cuối buổi chiều (gần 17:00), xe và tài xế không còn đủ thời gian di chuyển. Hãy chọn <strong>"Ngày tiếp theo (ca mai)"</strong> hoặc bật <strong>"Chỉnh giờ cụ thể"</strong> về <strong>08:00 sáng</strong> trên thanh công cụ.
-                          </li>
-                          <li>
-                            <strong>Thời gian chờ của đơn:</strong> Đơn cũ vẫn được xếp giao; sau khoảng miễn phạt, chi phí trễ tăng theo thời gian. Không cần dời ngày đặt đơn.
-                          </li>
-                        </ul>
-                      }
-                    />
-                  </div>
-                }
-              />
-            </Card>
-          ) : (
+          {result.routes.length > 0 && (
             <Collapse
               activeKey={expandedRouteKeys}
               onChange={(keys) => setExpandedRouteKeys(Array.isArray(keys) ? keys : [keys])}
@@ -4145,20 +4069,20 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               />
             </Card>
           )}
-          {result.unassigned_orders.length > 0 && (
+          {unassignedWithoutDeferred.length > 0 && (
             <Alert
               type="warning"
               showIcon
               style={{ marginTop: 16 }}
               message={
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-                  <Text strong>{result.unassigned_orders.length} đơn chưa được xếp tuyến</Text>
+                  <Text strong>{unassignedWithoutDeferred.length} đơn chưa được xếp tuyến</Text>
                   <Tag color="orange">Chi tiết đơn chưa xếp tuyến</Tag>
                 </div>
               }
               description={
                 <div style={{ maxHeight: 240, overflowY: 'auto', marginTop: 8, paddingRight: 6 }}>
-                  {result.unassigned_orders.map((order) => (
+                  {unassignedWithoutDeferred.map((order) => (
                     <div
                       key={order.order_id}
                       style={{

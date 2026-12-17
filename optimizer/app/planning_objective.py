@@ -22,6 +22,7 @@ from .models import (
     FleetOptimizationResponse,
     OptimizedRoute,
     OrderPair,
+    PlanCostWithLateness,
     PlanningObjectiveBreakdown,
     ScheduledStop,
 )
@@ -361,6 +362,19 @@ def route_schedule_span_days(routes: Sequence[OptimizedRoute]) -> int:
     return 1 + max(
         (max(route.service_day_index, (route.end_time_sec - 1) // SECONDS_PER_DAY) for route in routes),
         default=-1,
+    )
+
+
+def plan_cost_with_lateness(plan: FleetOptimizationResponse) -> Optional[PlanCostWithLateness]:
+    objective = plan.planning_objective
+    if objective is None:
+        return None
+    route_penalty = sum(route.cost.late_delivery_penalty_vnd for route in plan.routes if route.cost is not None)
+    operational_penalty = objective.operational_late_penalty_vnd
+    return PlanCostWithLateness(
+        total_vnd=plan.total_cost_vnd + operational_penalty,
+        late_penalty_vnd=route_penalty + operational_penalty,
+        operational_late_penalty_vnd=operational_penalty,
     )
 
 

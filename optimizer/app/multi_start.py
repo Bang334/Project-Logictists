@@ -45,6 +45,7 @@ from .models import (
     FleetOptimizationRequest,
     FleetOptimizationResponse,
     OptimizedRoute,
+    PlanCostWithLateness,
     PlanningObjectiveBreakdown,
     ScheduledStop,
     UnassignedOrder,
@@ -75,6 +76,7 @@ from .cross_seed_partitioning import (
 from .ortools_seed import extract_ortools_seed_pool
 from .planning_objective import (
     apply_planning_objective,
+    plan_cost_with_lateness,
     plan_lexicographic_key,
     plan_objective_first_key,
     route_schedule_span_days,
@@ -406,6 +408,7 @@ def _make_worker_queue_callback(
                     "extra_trips": int(payload.get("extra_trips", 0)),
                     "est_sel_score": int(payload.get("est_sel_score", 0)),
                     "est_cost_vnd": payload.get("est_cost_vnd"),
+                    "cost_with_lateness": payload.get("cost_with_lateness"),
                     "active_routes": int(payload.get("active_routes", 0)),
                     "balance_peak_sec": payload.get("balance_peak_sec"),
                     "phase": str(payload.get("phase") or "ALNS"),
@@ -1924,11 +1927,11 @@ class MultiStartFleetOptimizer:
 
         best_complete: Optional[FleetOptimizationResponse] = None
 
-        def _current_verified_summary() -> Tuple[bool, Optional[Tuple[int, ...]], Optional[int], Optional[Tuple[int, ...]], Optional[int], int, int]:
+        def _current_verified_summary() -> Tuple[bool, Optional[Tuple[int, ...]], Optional[int], Optional[Tuple[int, ...]], Optional[int], int, int, Optional[FleetOptimizationResponse]]:
             nonlocal best_complete
             if is_rolling:
                 if not rolling_checked_by_sig:
-                    return False, None, None, None, None, 0, 0
+                    return False, None, None, None, None, 0, 0, None
                 best_strat, best_plan = min(
                     rolling_checked_by_sig.values(),
                     key=lambda item: _rolling_key(item[1]),
@@ -1940,9 +1943,10 @@ class MultiStartFleetOptimizer:
                     (0, unassigned_cnt),
                     score,
                     (cost, len(best_plan.routes)),
-                    cost,
+                    int(best_plan.total_cost_vnd),
                     len(self.request.orders) - unassigned_cnt,
                     len(rolling_checked_by_sig),
+                    best_plan,
                 )
             complete_runs = [
                 run for run in evaluated_runs
@@ -1958,7 +1962,7 @@ class MultiStartFleetOptimizer:
                 )
             ]
             if not complete_runs:
-                return False, None, None, None, None, 0, 0
+                return False, None, None, None, None, 0, 0, None
             best_run = min(complete_runs, key=lambda item: _candidate_selection_key(item, compare_horizons))
             _, best_plan, best_obj = best_run
             best_complete = best_plan
@@ -1969,9 +1973,10 @@ class MultiStartFleetOptimizer:
                 (0, int(grouping)),
                 int(obj_score),
                 (int(operating), int(routes_cnt), int(veh_cnt)),
-                int(obj_score),
+                int(best_plan.total_cost_vnd),
                 len(all_order_ids),
                 len(distinct_sigs),
+                best_plan,
             )
 
         def _run_cross_seed_and_polish() -> None:
@@ -2330,6 +2335,7 @@ class MultiStartFleetOptimizer:
                 extra_tr = int(ev.get("extra_trips", 0))
                 est_sel = int(ev.get("est_sel_score", 0))
                 est_op = ev.get("est_cost_vnd")
+                cost_with_lateness = ev.get("cost_with_lateness")
                 if type(est_op) is not int or est_op < 0:
                     est_op = None
                 act_routes = int(ev.get("active_routes", 0))
@@ -2356,6 +2362,9 @@ class MultiStartFleetOptimizer:
                     verified=is_verified,
                     balance_peak_sec=(int(bal_peak) if isinstance(bal_peak, (int, float)) else None),
                     phase="P1_CONSTRUCT" if constructing else phase_str,
+                    cost_with_lateness=(
+                        cost_with_lateness if isinstance(cost_with_lateness, PlanCostWithLateness) else None
+                    ),
                 )
                 if imp:
                     live_leader = ev.get("worker")
@@ -2510,8 +2519,8 @@ class MultiStartFleetOptimizer:
                             search_errors.append(f"Packing-aware Hybrid ALNS (seed {eff_seed}): {err_msg}")
                     else:
                         if _ingest_worker_bundle(kind, eff_seed, bundle):
-                            has_v_now, t_k, s_v, tie_now, op_now, srv_now, cand_now = _current_verified_summary()
-                            if has_v_now and t_k is not None and s_v is not None:
+                            has_v_now, t_k, s_v, tie_now, op_now, srv_now, cand_now, verified_plan = _current_verified_summary()
+                            if has_v_now and t_k is not None and s_v is not None and verified_plan is not None:
                                 bundle_imp, _ = monitor.observe_live_best(
                                     tier_key=t_k,
                                     score=s_v,
@@ -2522,6 +2531,7 @@ class MultiStartFleetOptimizer:
                                     is_complete=True,
                                     phase="P1_CONSTRUCT" if constructing else "ALNS",
                                     record_history=(not stop_explicit),
+                                    cost_with_lateness=plan_cost_with_lateness(verified_plan),
                                 )
                                 monitor.state.candidate_count = max(monitor.state.candidate_count, cand_now)
                                 if bundle_imp:
@@ -2562,6 +2572,7 @@ class MultiStartFleetOptimizer:
                             if not handoff_due:
                                 construction_stopping = True
                                 worker_stop_event.set()
+                                monitor.set_phase("CONSTRUCTION_HANDOFF")
                             if handoff_due or not pending:
                                 if handoff_due:
                                     early_handoff_at = now_perf - job_started_at
@@ -2668,7 +2679,7 @@ class MultiStartFleetOptimizer:
                 termination_needed = True
                 return self._cancelled_response(total_solver_runs, convergence_progress=monitor.state.to_payload())
 
-            has_ver, tier_k, score_v, tie_k, op_cost, srv_cnt, cand_cnt = _current_verified_summary()
+            has_ver, tier_k, score_v, tie_k, op_cost, srv_cnt, cand_cnt, _ = _current_verified_summary()
 
             # A live improvement can arrive before the worker returns its full plan.
             # On explicit stop recover only that worker if RAM trails the reported best.
@@ -2686,7 +2697,7 @@ class MultiStartFleetOptimizer:
                 )
                 for b_key, b_label, b_plan, b_obj in backups:
                     _ingest_plan(b_key, f"{b_label} (khôi phục checkpoint)", b_plan, b_obj, ())
-                has_ver, tier_k, score_v, tie_k, op_cost, srv_cnt, cand_cnt = _current_verified_summary()
+                has_ver, tier_k, score_v, tie_k, op_cost, srv_cnt, cand_cnt, _ = _current_verified_summary()
 
             # Direct feasible safety net rescue if workers produced no complete audited plan.
             if not has_ver and not is_rolling and not self._is_cancelled() and stop_reason != "USER_STOP":
@@ -2724,7 +2735,7 @@ class MultiStartFleetOptimizer:
                                 direct_plan,
                                 direct_obj.selection_score_vnd,
                             ))
-                            has_ver, tier_k, score_v, tie_k, op_cost, srv_cnt, cand_cnt = _current_verified_summary()
+                            has_ver, tier_k, score_v, tie_k, op_cost, srv_cnt, cand_cnt, _ = _current_verified_summary()
 
             if self._is_cancelled():
                 return self._cancelled_response(total_solver_runs, convergence_progress=monitor.state.to_payload())
@@ -2782,8 +2793,8 @@ class MultiStartFleetOptimizer:
             if self._is_cancelled():
                 return self._cancelled_response(total_solver_runs, convergence_progress=monitor.state.to_payload())
 
-            has_ver, tier_k, score_v, tie_k, op_cost, srv_cnt, cand_cnt = _current_verified_summary()
-            if has_ver and tier_k is not None and score_v is not None:
+            has_ver, tier_k, score_v, tie_k, op_cost, srv_cnt, cand_cnt, verified_plan = _current_verified_summary()
+            if has_ver and tier_k is not None and score_v is not None and verified_plan is not None:
                 monitor.observe_live_best(
                     tier_key=tier_k,
                     score=score_v,
@@ -2792,6 +2803,7 @@ class MultiStartFleetOptimizer:
                     served_count=srv_cnt,
                     active_routes=(tie_k[1] if tie_k and len(tie_k) >= 2 else monitor.state.active_routes),
                     is_complete=True,
+                    cost_with_lateness=plan_cost_with_lateness(verified_plan),
                 )
                 monitor.state.candidate_count = max(monitor.state.candidate_count, cand_cnt)
         finally:
@@ -2861,9 +2873,10 @@ class MultiStartFleetOptimizer:
                 monitor.state.best_score = int(win_obj.selection_score_vnd) if win_obj else int(win_plan.total_cost_vnd)
                 monitor.record_operating_cost(
                     len(self.request.orders) - len(win_plan.unassigned_orders),
-                    monitor.state.best_score, leader=True,
+                    int(win_plan.total_cost_vnd), leader=True,
                 )
                 monitor.state.active_routes = len(win_plan.routes)
+                monitor.state.best_cost_with_lateness = plan_cost_with_lateness(win_plan)
             conv_payload = snapshot_progress_from_batch(
                 monitor=monitor, candidates=candidates, stop_reason=stop_reason,
             )
@@ -2925,9 +2938,10 @@ class MultiStartFleetOptimizer:
             monitor.state.best_score = int(win_obj.selection_score_vnd) if win_obj else int(win_plan.total_cost_vnd)
             monitor.record_operating_cost(
                 len(all_order_ids) - len(win_plan.unassigned_orders),
-                monitor.state.best_score, leader=True,
+                int(win_plan.total_cost_vnd), leader=True,
             )
             monitor.state.active_routes = len(win_plan.routes)
+            monitor.state.best_cost_with_lateness = plan_cost_with_lateness(win_plan)
         conv_payload = snapshot_progress_from_batch(
             monitor=monitor, candidates=candidates, stop_reason=stop_reason,
         )

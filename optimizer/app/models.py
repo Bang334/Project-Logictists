@@ -948,6 +948,12 @@ StopReason = Literal[
 ]
 
 
+class PlanCostWithLateness(StrictContractModel):
+    total_vnd: int = Field(ge=0)
+    late_penalty_vnd: int = Field(ge=0)
+    operational_late_penalty_vnd: int = Field(ge=0)
+
+
 class ConvergenceProgress(StrictContractModel):
     phase: str = "INITIALIZING"
     elapsed_sec: float = 0.0
@@ -964,7 +970,9 @@ class ConvergenceProgress(StrictContractModel):
     restart_count: int = 0
     max_restarts: int = 0
     best_score: Optional[int] = None
+    operating_cost_basis: Optional[Literal["ROUTES"]] = None
     best_operating_cost_vnd: Optional[int] = None
+    best_cost_with_lateness: Optional[PlanCostWithLateness] = None
     initial_operating_cost_vnd: Optional[int] = Field(default=None, ge=0)
     lowest_operating_cost_vnd: Optional[int] = Field(default=None, ge=0)
     served_count: int = 0

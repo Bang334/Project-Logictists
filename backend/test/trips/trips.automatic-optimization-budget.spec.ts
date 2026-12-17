@@ -2265,6 +2265,9 @@ describe('TripsService automatic optimization search budget', () => {
             best_score: 260_000,
             best_operating_cost_vnd: 260_000,
             initial_operating_cost_vnd: 312_000,
+            best_cost_with_lateness: {
+              total_vnd: 300_000, late_penalty_vnd: 40_000, operational_late_penalty_vnd: 40_000,
+            },
             lowest_operating_cost_vnd: 250_000,
             served_count: 1,
             candidate_count: 1,
@@ -2338,6 +2341,7 @@ describe('TripsService automatic optimization search budget', () => {
           patience: 3,
           bestScore: 260_000,
           bestOperatingCostVnd: 260_000,
+          bestCostWithLateness: { totalVnd: 300_000, latePenaltyVnd: 40_000, operationalLatePenaltyVnd: 40_000 },
           initialOperatingCostVnd: 312_000,
           lowestOperatingCostVnd: 250_000,
         }),
@@ -2376,7 +2380,7 @@ describe('TripsService automatic optimization search budget', () => {
     expect(axiosGet).toHaveBeenCalledTimes(1);
   });
 
-  it('retries transient ECONNRESET and 503 poll errors with Connection close without failing optimization', async () => {
+  it('retries transient DNS and HTTP errors by polling the same optimizer job', async () => {
     const {
       service,
       axiosPost,
@@ -2387,7 +2391,7 @@ describe('TripsService automatic optimization search budget', () => {
 
     axiosPost.mockResolvedValueOnce({ data: { id: 'fleet-job-1', status: 'RUNNING' } });
     axiosGet
-      .mockRejectedValueOnce(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }))
+      .mockRejectedValueOnce(Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' }))
       .mockRejectedValueOnce(
         Object.assign(new Error('Service Unavailable'), { response: { status: 503 } }),
       )
@@ -2436,6 +2440,7 @@ describe('TripsService automatic optimization search budget', () => {
     expect(axiosPost).toHaveBeenCalledTimes(1);
     expect(axiosGet).toHaveBeenCalledTimes(3);
     for (const call of axiosGet.mock.calls) {
+      expect(call[0]).toContain('/optimize-fleet/jobs/fleet-job-1');
       expect(call[1]).toEqual(
         expect.objectContaining({
           headers: { Connection: 'close' },

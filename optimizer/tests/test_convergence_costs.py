@@ -3,7 +3,7 @@
 from app.convergence import ConvergenceMonitor, resolve_convergence_policy, snapshot_progress_from_batch
 from app.hybrid_alns_engine import PackingAwareHybridALNSOptimizer
 from app.ils_engine import PackingAwareILSOptimizer
-from app.models import ConvergenceProgress, ScheduledStop
+from app.models import ConvergenceProgress, PlanCostWithLateness, ScheduledStop
 from test_benchmark_contract import comparison_request
 
 
@@ -65,7 +65,26 @@ def test_final_cost_follows_refined_winner_and_resets_for_different_coverage():
         ),
     )
     final_with_late = _published_fleet_batch(request, late_batch).convergence_progress
-    assert final_with_late.best_operating_cost_vnd == final_with_late.lowest_operating_cost_vnd == 125_560_992
+    assert final_with_late.best_score == 125_560_992
+    assert final_with_late.best_operating_cost_vnd == final_with_late.lowest_operating_cost_vnd == 125_160_992
+    assert final_with_late.best_cost_with_lateness.total_vnd == 125_560_992
+
+
+def test_lateness_cost_stays_with_the_verified_incumbent():
+    monitor = make_monitor()
+    breakdown = PlanCostWithLateness(total_vnd=350, late_penalty_vnd=50, operational_late_penalty_vnd=50)
+    monitor.observe_live_best(
+        tier_key=(0, 0), score=450, operating_cost_vnd=300, served_count=183,
+        cost_with_lateness=breakdown,
+    )
+    monitor.observe_live_best(tier_key=(0, 0), score=460, operating_cost_vnd=280, served_count=183)
+    assert monitor.state.best_cost_with_lateness == breakdown
+    monitor.observe_live_best(
+        tier_key=(0, 0), score=400, operating_cost_vnd=290, served_count=183, verified=False,
+    )
+    assert monitor.state.best_cost_with_lateness == breakdown
+    monitor.observe_live_best(tier_key=(0, 0), score=400, operating_cost_vnd=290, served_count=183)
+    assert monitor.state.best_cost_with_lateness is None
 
 
 def test_score_improvement_can_raise_leader_cost_without_losing_previous_low():

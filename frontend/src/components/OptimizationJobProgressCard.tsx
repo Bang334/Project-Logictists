@@ -1,33 +1,22 @@
-import { CheckOutlined, ClockCircleOutlined, PauseCircleOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons';
-import { Alert, Button, Progress, Tag, Tooltip, Typography } from 'antd';
-import { useEffect, useMemo, useState } from 'react';
-import { AutomaticOptimizationResponseUI } from '../types';
-import {
-  buildOptimizationProgressView,
-  isFinalizingSearch,
-  formatElapsedTime,
-} from '../utils/optimizationJobProgress';
-import { ConvergenceTelemetryBox } from './ConvergenceTelemetryBox';
+import { ClockCircleOutlined, PauseCircleOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons';
+import { Alert, Button, Tooltip } from 'antd';
+import { useEffect, useState } from 'react';
+import type { AutomaticOptimizationResponseUI, OptimizationJobStatusUI } from '../types';
+import { buildOptimizationProgressView, formatElapsedTime, isFinalizingSearch } from '../utils/optimizationJobProgress';
 import './DemoProgressCard.css';
 
-const { Text } = Typography;
-
-const ACTIVE_STATUSES = new Set([
-  'PENDING',
-  'RUNNING',
-  'STOP_REQUESTED',
-  'RETRYING',
-  'CANCEL_REQUESTED',
+const ACTIVE_STATUSES = new Set<OptimizationJobStatusUI>([
+  'PENDING', 'RUNNING', 'STOP_REQUESTED', 'RETRYING', 'CANCEL_REQUESTED',
 ]);
 
-const STEP_ITEMS = [
-  { title: 'Dữ liệu' },
-  { title: 'Ma trận đường' },
-  { title: 'Nghiệm khởi đầu' },
-  { title: 'Tối ưu ALNS' },
-  { title: 'Dựng lộ trình' },
-  { title: 'Lưu kết quả' },
-];
+const STEP_ITEMS = ['Chuẩn bị', 'Ghép chuyến', 'Tối ưu', 'Hoàn tất'];
+const PROGRESS_STALE_MS = 10_000;
+const TERMINAL_TITLES: Partial<Record<OptimizationJobStatusUI, string>> = {
+  FAILED: 'Lượt tối ưu gặp lỗi',
+  TIMEOUT: 'Hết thời gian tìm kiếm',
+  CANCELLED: 'Đã hủy lượt tối ưu',
+  INFEASIBLE: 'Không có phương án khả thi theo dữ liệu đã xét',
+};
 
 type Props = {
   job: AutomaticOptimizationResponseUI;
@@ -44,174 +33,148 @@ export function OptimizationJobProgressCard({
   onCancel,
   isCanceling = false,
 }: Props) {
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(Date.now);
   const isActive = ACTIVE_STATUSES.has(job.status);
-
   useEffect(() => {
-    if (!isActive) return undefined;
+    if (!isActive) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [isActive]);
 
-  const elapsedSeconds = useMemo(() => {
-    const start = Date.parse(job.startedAt ?? job.createdAt);
-    const end = job.completedAt ? Date.parse(job.completedAt) : now;
-    return Number.isFinite(start) && Number.isFinite(end)
-      ? Math.max(0, Math.floor((end - start) / 1000))
-      : 0;
-  }, [job.completedAt, job.createdAt, job.startedAt, now]);
-
-  const stageElapsedSeconds = useMemo(() => {
-    const stageStart = job.progress?.updatedAt
-      ? Date.parse(job.progress.updatedAt)
-      : Date.parse(job.startedAt ?? job.createdAt);
-    const end = job.completedAt ? Date.parse(job.completedAt) : now;
-    return Number.isFinite(stageStart) && Number.isFinite(end)
-      ? Math.max(0, Math.floor((end - stageStart) / 1000))
-      : elapsedSeconds;
-  }, [elapsedSeconds, job.completedAt, job.createdAt, job.progress?.updatedAt, job.startedAt, now]);
-
   if (!isActive) {
-    const missingResult = job.status === 'SUCCEEDED' && !job.result;
+    const title = TERMINAL_TITLES[job.status];
+    const missingResult = !job.result && (job.status === 'SUCCEEDED' || job.status === 'PARTIAL');
     return (
       <Alert
-        type={missingResult ? 'warning' : ['FAILED', 'TIMEOUT', 'CANCELLED'].includes(job.status) ? 'error' : 'info'}
+        type={job.status === 'FAILED' ? 'error' : job.status === 'CANCELLED' ? 'info' : 'warning'}
         showIcon
-        message={missingResult ? 'Không tải được phương án tối ưu đã lưu' : `Job tối ưu: ${job.status}`}
-        description={job.error?.message ?? (missingResult ? 'Hãy tải lại trang hoặc chạy tối ưu mới.' : undefined)}
+        message={missingResult ? 'Không tải được phương án tối ưu đã lưu' : title ?? 'Chưa có phương án để hiển thị'}
+        description={job.status === 'TIMEOUT'
+          ? 'Hết thời gian trước khi hệ thống lưu được kết quả.'
+          : job.error?.code === 'OPTIMIZER_UNAVAILABLE' || job.error?.code === 'HTTP_503'
+            ? 'Mất kết nối với dịch vụ tối ưu. Hãy thử chạy lại.'
+            : job.error?.message ?? (missingResult ? 'Hãy tải lại trang hoặc chạy tối ưu mới.' : undefined)}
         style={{ marginBottom: 16 }}
       />
     );
   }
 
-  const snapshot = job.progress?.details;
-  const snapshotTime = Date.parse(job.progress?.updatedAt ?? '');
-  const telemetrySeconds = job.status === 'RUNNING' &&
-    job.progress?.stage === 'SEARCHING_SOLUTIONS' &&
-    snapshot?.phase && snapshot.phase !== 'COMPLETED' && !snapshot.stopReason &&
-    Number.isFinite(snapshotTime)
-    ? Math.max(0, (now - snapshotTime) / 1000)
-    : 0;
-  const details = snapshot && {
-    ...snapshot,
-    elapsedSec: snapshot.elapsedSec == null ? undefined : snapshot.elapsedSec + telemetrySeconds,
-    lastImprovedSecAgo: snapshot.lastImprovedSecAgo == null
-      ? snapshot.lastImprovedSecAgo
-      : snapshot.lastImprovedSecAgo + telemetrySeconds,
-    // The optimizer freezes its convergence countdown during final 3D verification.
-    stagnantSec: telemetrySeconds > 0 && !isFinalizingSearch(snapshot.phase) &&
-      (snapshot.hasVerifiedSolution || snapshot.phase === 'P1_CONSTRUCT' || snapshot.phase === 'ALNS') &&
-      snapshot.stagnantSec != null && snapshot.patienceSec
-      ? Math.max(snapshot.stagnantSec, Math.min(snapshot.patienceSec, snapshot.stagnantSec + telemetrySeconds))
-      : snapshot.stagnantSec,
-  };
-
-  const view = buildOptimizationProgressView({
-    status: job.status,
-    progress: job.progress && { ...job.progress, details: details ?? job.progress.details },
-    elapsedSeconds,
-    stageElapsedSeconds,
-    searchBudgetSeconds: job.searchBudgetSeconds,
-  });
-  const updatedAt = job.progress?.updatedAt
-    ? new Date(job.progress.updatedAt).toLocaleTimeString('vi-VN')
-    : null;
-
-  const hasVerified = Boolean(details?.hasVerifiedSolution);
-  const stopPending = isStopping || job.status === 'STOP_REQUESTED' || Boolean(details?.stopRequested);
+  const view = buildOptimizationProgressView(job);
+  const details = job.progress?.details ?? {};
+  const search = job.progress?.stage === 'SEARCHING_SOLUTIONS';
+  const finalizing = isFinalizingSearch(details.phase) || details.phase === 'COMPLETED';
+  const lastUpdate = Date.parse(job.progress?.updatedAt ?? '');
+  const stale = search && Number.isFinite(lastUpdate) && now - lastUpdate >= PROGRESS_STALE_MS;
+  const elapsedSeconds = Math.max(0, (now - Date.parse(job.startedAt ?? job.createdAt)) / 1000);
+  const hasVerified = details.hasVerifiedSolution === true;
+  const stopPending = isStopping || job.status === 'STOP_REQUESTED' || Boolean(details.stopRequested);
   const cancelPending = isCanceling || job.status === 'CANCEL_REQUESTED';
-  const showConvergenceBox = Boolean(view.isConvergence && details);
+  const counts = [
+    details.orderCount != null && `${details.orderCount.toLocaleString('vi-VN')} đơn`,
+    details.packageCount != null && `${details.packageCount.toLocaleString('vi-VN')} kiện`,
+    details.physicalVehicleCount != null && `${details.physicalVehicleCount} xe`,
+    details.driverCount != null && `${details.driverCount} tài xế`,
+  ].filter(Boolean);
+  const cost = details.bestOperatingCostVnd;
+  const costKnown = details.operatingCostBasis === 'ROUTES' && typeof cost === 'number'
+    && Number.isSafeInteger(cost) && cost >= 0;
+  const costWithLateness = details.bestCostWithLateness;
+  const mode = job.rollingDispatch === undefined ? null : job.rollingDispatch ? 'Tối ưu theo đợt' : 'Tối ưu tất cả';
+  const canShowStop = onStopAndTakeBest && (stopPending || (search && !finalizing && job.status === 'RUNNING'));
 
   return (
-    <div
-      className="demo-live-progress"
-      role="status"
-      aria-live="polite"
-      style={{ marginBottom: 16 }}
-    >
-      <div className="demo-live-progress__head">
+    <section className="demo-live-progress optimization-job-progress" aria-label="Tiến độ tối ưu">
+      <header className="demo-live-progress__head">
         <div className="demo-live-progress__title-group">
-          <SyncOutlined spin className="demo-live-progress__spinner" />
+          <SyncOutlined spin={!stale} className="demo-live-progress__spinner" aria-hidden="true" />
           <div>
-            <strong className="demo-live-progress__title">
-              Bước {view.currentStep + 1}/{STEP_ITEMS.length} · {view.title}
-            </strong>
-            <p className="demo-live-progress__detail">{view.message}</p>
+            <strong className="demo-live-progress__title" role="status">{view.title}</strong>
+            {counts.length > 0 && <p className="demo-live-progress__detail">{counts.join(' · ')}</p>}
           </div>
         </div>
-        <div className="demo-live-progress__badges">
-          <Tag icon={<ClockCircleOutlined />} color="processing">
-            Đã chạy {formatElapsedTime(elapsedSeconds)}
-          </Tag>
-          {(view.isConvergence || view.maxSolverSeconds !== undefined || view.safetyLimitSeconds !== undefined) && (
-            <Tag color="blue">
-              {view.isConvergence
-                ? (details?.phase === 'P1_CONSTRUCT' || details?.phase === 'ALNS' ? 'Hội tụ 2 pha' : 'Tìm kiếm hội tụ')
-                : view.searchBudgetSeconds !== undefined
-                  ? `Tìm kiếm ~${view.searchBudgetSeconds}s · Trần ${view.maxSolverSeconds}s`
-                  : `Trần ${view.maxSolverSeconds}s`}
-            </Tag>
-          )}
-          <Tag>Job #{job.id.slice(0, 8)}</Tag>
-          {job.attemptCount > 1 && <Tag color="orange">Lần thử {job.attemptCount}</Tag>}
-        </div>
-      </div>
+        <span className="optimization-job-progress__elapsed">
+          <ClockCircleOutlined aria-hidden="true" /> Đã chạy {formatElapsedTime(elapsedSeconds || 0)}
+        </span>
+      </header>
 
-      <Progress
-        percent={view.percent}
-        status={job.status === 'CANCEL_REQUESTED' ? 'normal' : 'active'}
-        strokeColor={{ from: '#1677ff', to: '#076d65' }}
-        size={['100%', 10]}
-      />
+      <ol className="demo-live-steps" aria-label="Các bước tiến trình tối ưu">
+        {STEP_ITEMS.map((label, index) => (
+          <li
+            key={label}
+            className={`demo-live-steps__item ${index < view.step ? 'is-done' : index === view.step ? 'is-active' : 'is-pending'}`}
+            aria-current={index === view.step ? 'step' : undefined}
+          >
+            {label}
+          </li>
+        ))}
+      </ol>
 
-      {showConvergenceBox && details && (
-        <ConvergenceTelemetryBox
-          phase={details.phase}
-          elapsedSec={details.elapsedSec}
-          isSinglePass={details.isSinglePass}
-          minExploreSec={details.minExploreSec}
-          stagnantSec={details.stagnantSec}
-          patienceSec={details.patienceSec}
-          activeRoutes={details.activeRoutes}
-          restartCount={details.restartCount}
-          maxRestarts={details.maxRestarts}
-          bestOperatingCostVnd={details.bestOperatingCostVnd}
-          lowestOperatingCostVnd={details.lowestOperatingCostVnd}
-          servedCount={details.servedCount}
-          lastImprovedSecAgo={details.lastImprovedSecAgo}
-          lastResetReason={details.lastResetReason}
-          hasVerifiedSolution={details.hasVerifiedSolution}
-          stopReason={details.stopReason}
-        />
+      {stale && (
+        <Alert type="warning" showIcon message="Chưa nhận được tiến độ mới. Hệ thống đang thử kết nối lại." />
       )}
 
-      {(onStopAndTakeBest || onCancel) && (
+      {search && !hasVerified && (
+        <p className="demo-live-progress__detail">Chưa có phương án đã kiểm chứng.</p>
+      )}
+      {search && hasVerified && (
+        <dl className="optimization-job-progress__metrics">
+          {details.servedCount != null && (
+            <div><dt>Đơn đã xếp</dt><dd>{details.servedCount}{details.orderCount != null ? `/${details.orderCount}` : ''}</dd></div>
+          )}
+          {details.activeRoutes != null && <div><dt>Số chuyến</dt><dd>{details.activeRoutes}</dd></div>}
+          {costWithLateness ? (
+            <div>
+              <dt>Chi phí dự kiến gồm phạt trễ</dt>
+              <dd>{costWithLateness.totalVnd.toLocaleString('vi-VN')} đ</dd>
+              <dd className="optimization-job-progress__cost-detail">
+                {costWithLateness.operationalLatePenaltyVnd > 0 ? 'Quy đổi do giao trễ' : 'Phạt trễ dự kiến'}
+                {' · '}{costWithLateness.latePenaltyVnd.toLocaleString('vi-VN')} đ
+              </dd>
+            </div>
+          ) : costKnown && (
+            <div><dt>Chi phí chạy chuyến</dt><dd>{cost.toLocaleString('vi-VN')} đ</dd></div>
+          )}
+        </dl>
+      )}
+
+      <div className="optimization-job-progress__footer">
+        <details className="optimization-job-progress__technical">
+          <summary>Chi tiết lượt chạy</summary>
+          <ul>
+            {mode && <li>{mode}</li>}
+            <li>Mã lượt {job.id.slice(0, 8)} · Lần chạy {job.attemptCount || 1}</li>
+            {details.elapsedSec != null && <li>Đã tìm {formatElapsedTime(details.elapsedSec)}</li>}
+            {search && !finalizing && details.phase !== 'CONSTRUCTION_HANDOFF' &&
+              details.patienceSec != null && details.patienceSec > 0 && details.stagnantSec != null && (
+              <li>Không cải thiện trong {formatElapsedTime(details.stagnantSec)} · Ngưỡng {formatElapsedTime(details.patienceSec)}</li>
+            )}
+            {details.maxSolverSeconds != null && <li>Giới hạn {formatElapsedTime(details.maxSolverSeconds)}</li>}
+            {details.bestScore != null && <li>Điểm chọn phương án {details.bestScore.toLocaleString('vi-VN')}</li>}
+            {Number.isFinite(lastUpdate) && <li>Cập nhật lúc {new Date(lastUpdate).toLocaleTimeString('vi-VN')}</li>}
+          </ul>
+        </details>
         <div className="demo-live-progress__actions">
-          {onStopAndTakeBest && (
-            <Tooltip
-              title={
-                hasVerified
-                  ? 'Ngắt tìm kiếm ngay và lưu phương án tốt nhất đang giữ'
-                  : 'Chờ tìm được ít nhất 1 phương án hợp lệ đầu tiên'
-              }
-            >
-              <Button
-                size="small"
-                type="primary"
-                icon={<PauseCircleOutlined />}
-                loading={stopPending}
-                disabled={!hasVerified || stopPending || cancelPending || job.status !== 'RUNNING'}
-                onClick={onStopAndTakeBest}
-              >
-                {stopPending ? 'Đang lấy phương án tốt nhất…' : 'Dừng & lấy phương án tốt nhất'}
-              </Button>
+          {canShowStop && (
+            <Tooltip title={stale ? 'Chờ cập nhật lại tiến độ' : !hasVerified ? 'Chờ phương án đã kiểm chứng' : undefined}>
+              <span>
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<PauseCircleOutlined aria-hidden="true" />}
+                  loading={stopPending}
+                  disabled={!hasVerified || stale || stopPending || cancelPending}
+                  onClick={onStopAndTakeBest}
+                >
+                  {stopPending ? 'Đang chốt phương án…' : 'Dừng và lấy phương án'}
+                </Button>
+              </span>
             </Tooltip>
           )}
           {onCancel && (
             <Button
               size="small"
               danger
-              icon={<StopOutlined />}
+              icon={<StopOutlined aria-hidden="true" />}
               loading={cancelPending}
               disabled={cancelPending}
               onClick={onCancel}
@@ -220,50 +183,7 @@ export function OptimizationJobProgressCard({
             </Button>
           )}
         </div>
-      )}
-
-      <ol className="demo-live-steps demo-live-steps--6" aria-label="Các bước tiến trình tối ưu">
-        {STEP_ITEMS.map((step, idx) => {
-          const stateClass =
-            idx < view.currentStep
-              ? 'is-done'
-              : idx === view.currentStep
-                ? 'is-active'
-                : 'is-pending';
-          return (
-            <li
-              key={step.title}
-              className={`demo-live-steps__item ${stateClass}`}
-              aria-current={idx === view.currentStep ? 'step' : undefined}
-            >
-              <span className="demo-live-steps__badge" aria-hidden="true">
-                {idx < view.currentStep ? <CheckOutlined /> : idx + 1}
-              </span>
-              <span className="demo-live-steps__label">{step.title}</span>
-            </li>
-          );
-        })}
-      </ol>
-
-      <div
-        style={{
-          borderRadius: 8,
-          border: '1px solid #dbeafe',
-          background: '#ffffff',
-          padding: '10px 12px',
-          fontSize: 12,
-        }}
-      >
-        <Text style={{ display: 'block', fontSize: 12.5 }}>
-          {updatedAt ? `${updatedAt} · ` : ''}{view.title}
-        </Text>
-        <Text type="secondary" style={{ display: 'block', marginTop: 2, fontSize: 12 }}>
-          Chỉ công bố phương án sau khi kiểm tra tải, thứ tự lấy–giao và khả năng xếp/dỡ 3D.
-        </Text>
-        <Text type="secondary" style={{ display: 'block', marginTop: 2, fontSize: 12 }}>
-          Bạn có thể tải lại trang; tiến độ và kết quả đều được đọc lại từ server.
-        </Text>
       </div>
-    </div>
+    </section>
   );
 }

@@ -46,7 +46,13 @@ export type OptimizationProgressDetails = {
   restartCount?: number;
   maxRestarts?: number;
   bestScore?: number | null;
+  operatingCostBasis?: 'ROUTES';
   bestOperatingCostVnd?: number | null;
+  bestCostWithLateness?: {
+    totalVnd: number;
+    latePenaltyVnd: number;
+    operationalLatePenaltyVnd: number;
+  } | null;
   initialOperatingCostVnd?: number | null;
   lowestOperatingCostVnd?: number | null;
   servedCount?: number;
@@ -64,12 +70,29 @@ function asCost(value: unknown): number | null {
 }
 
 export function operatingCostProgress(progress: {
+  operating_cost_basis?: unknown;
   best_operating_cost_vnd?: unknown;
+  best_cost_with_lateness?: unknown;
   initial_operating_cost_vnd?: unknown;
   lowest_operating_cost_vnd?: unknown;
 }) {
+  const breakdown = progress.best_cost_with_lateness as {
+    total_vnd?: unknown;
+    late_penalty_vnd?: unknown;
+    operational_late_penalty_vnd?: unknown;
+  } | null | undefined;
+  const totalVnd = asCost(breakdown?.total_vnd);
+  const latePenaltyVnd = asCost(breakdown?.late_penalty_vnd);
+  const operationalLatePenaltyVnd = asCost(breakdown?.operational_late_penalty_vnd);
+  const routeCostVnd = asCost(progress.best_operating_cost_vnd);
   return {
-    bestOperatingCostVnd: asCost(progress.best_operating_cost_vnd),
+    operatingCostBasis: progress.operating_cost_basis === 'ROUTES' ? 'ROUTES' as const : undefined,
+    bestOperatingCostVnd: routeCostVnd,
+    bestCostWithLateness: totalVnd !== null && latePenaltyVnd !== null && operationalLatePenaltyVnd !== null
+      && routeCostVnd !== null && routeCostVnd + operationalLatePenaltyVnd === totalVnd
+      && operationalLatePenaltyVnd <= latePenaltyVnd && latePenaltyVnd <= totalVnd
+      ? { totalVnd, latePenaltyVnd, operationalLatePenaltyVnd }
+      : null,
     initialOperatingCostVnd: asCost(progress.initial_operating_cost_vnd),
     lowestOperatingCostVnd: asCost(progress.lowest_operating_cost_vnd),
   };

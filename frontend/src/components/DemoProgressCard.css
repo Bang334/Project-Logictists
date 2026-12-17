@@ -162,3 +162,54 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.optimization-job-progress {
+  margin-bottom: 16px;
+}
+
+.optimization-job-progress__elapsed {
+  color: var(--demo-muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.optimization-job-progress__metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 0;
+}
+
+.optimization-job-progress__metrics dt,
+.optimization-job-progress__technical {
+  color: var(--demo-muted);
+  font-size: 12.5px;
+}
+
+.optimization-job-progress__metrics dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.optimization-job-progress__metrics .optimization-job-progress__cost-detail {
+  color: var(--demo-muted);
+  font-size: 12.5px;
+  font-weight: 400;
+}
+
+.optimization-job-progress__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.optimization-job-progress__technical summary {
+  cursor: pointer;
+}
+
+.optimization-job-progress__technical ul {
+  margin: 4px 0 0;
+  padding-inline-start: 18px;
+}

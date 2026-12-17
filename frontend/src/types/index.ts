@@ -660,7 +660,13 @@ export interface OptimizationJobProgressUI {
     restartCount?: number;
     maxRestarts?: number;
     bestScore?: number | null;
+    operatingCostBasis?: 'ROUTES';
     bestOperatingCostVnd?: number | null;
+    bestCostWithLateness?: {
+      totalVnd: number;
+      latePenaltyVnd: number;
+      operationalLatePenaltyVnd: number;
+    } | null;
     initialOperatingCostVnd?: number | null;
     lowestOperatingCostVnd?: number | null;
     servedCount?: number;
@@ -711,6 +717,7 @@ export interface DemoTransferComparisonUI {
 }
 
 export interface AutomaticOptimizationResponseUI {
+  rollingDispatch?: boolean;
   transferComparison?: DemoTransferComparisonUI;
   transportMode?: 'HUB_TO_HUB' | null;
   id: string;

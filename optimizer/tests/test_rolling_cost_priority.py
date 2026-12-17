@@ -39,8 +39,8 @@ def test_rolling_improvement_can_reduce_lateness_even_when_fleet_cost_increases(
             active_routes=20, operating_cost_vnd=cost, verified=True,
         ) == (True, True)
     assert monitor.state.best_score == 400_000
-    assert monitor.state.best_operating_cost_vnd == 400_000
-    assert monitor.state.lowest_operating_cost_vnd == 400_000
+    assert monitor.state.best_operating_cost_vnd == 350_000
+    assert monitor.state.lowest_operating_cost_vnd == 300_000
 
 
 def test_rolling_rank_keeps_more_trips_when_calendar_inclusive_cost_is_lower():
