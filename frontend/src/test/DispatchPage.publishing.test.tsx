@@ -54,6 +54,27 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it('finds orders beyond 500 and distinguishes a failed queue from an empty one', async () => {
+  fixture.getVehicles.mockResolvedValue({ data: [] });
+  fixture.getOrders.mockRejectedValueOnce(new Error('Không đọc được hàng đợi'));
+  render(<App><DispatchPage /></App>);
+  expect(await screen.findByText('Không tải được dữ liệu lập kế hoạch')).toBeVisible();
+  expect(screen.queryByText('Chưa có đơn sẵn sàng lập chuyến.')).toBeNull();
+  const rows = Array.from({ length: 501 }, (_, id) => ({ id: String(id), orderNumber: 'DEMO-' + id, stops: [] }));
+  for (const offset of [0, 250, 500]) fixture.getOrders.mockResolvedValueOnce({
+    data: rows.slice(offset, offset + 250), summary: { totalOrders: rows.length },
+  });
+  fireEvent.click(screen.getAllByText('Thử lại')[0]);
+  const input = await screen.findByLabelText('Tìm theo mã đơn');
+  expect(fixture.getOrders).toHaveBeenLastCalledWith('branch-hcm', 'HUB_TO_HUB', 'MANUAL', { limit: 250, offset: 500 });
+  fireEvent.change(input, { target: { value: 'demo-500' } });
+  expect(screen.getByText('DEMO-500')).toBeVisible();
+  expect(screen.getByRole('checkbox', { name: 'DEMO-500' })).toBeEnabled();
+  expect(screen.queryByText('DEMO-0')).toBeNull();
+  fixture.getOrders.mockReset();
+  fixture.getVehicles.mockReset();
+});
+
 it('keeps load figures compact and shows failed validation as an error', async () => {
   fixture.getTrips.mockResolvedValueOnce({ data: [{
     id: 'load-check', tripNumber: 'TRIP-LONG-EXAMPLE-1234567890', status: 'PLANNED',

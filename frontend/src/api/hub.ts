@@ -1,5 +1,5 @@
 import { apiClient } from './client';
-import { HubOrderInput, ReceiptInput, parseDoorType, parseHubOrder, parseHubPage, parseHubReadyOrder, parseInbound, parseReceipt, parseServiceRoute, parseWarehouse, parseWarehousePackage, parseWarehouseStop, parseHubRegion, parseHubNetworkBranch } from '../types/hub';
+import { HubOrderInput, ReceiptInput, parseDoorType, parseHubOrder, parseHubPage, parseHubReadyOrder, parseInbound, parseReceipt, parseServiceRoute, parseWarehouse, parseWarehouseDestinationOrder, parseWarehouseDestinationOrderRow, parseWarehousePackage, parseWarehouseStop, parseHubRegion, parseHubNetworkBranch } from '../types/hub';
 import { parseDriverIncidentReport, parseHubRelayTracking, parseParkedWarehouseVehicle, parseWarehouseVehicleLookup } from '../types/hub';
 import type { FreightTariffInput } from '../types/hub';
 
@@ -109,10 +109,18 @@ export const hubApi = {
   confirmIntakePayment: async (id: string, orderId: string, body: { version: number; amountVnd: number }, key: string) =>
     apiClient.post<unknown>(`/warehouses/${id}/intake-bills/${orderId}/confirm-payment`, body, command(key)),
   doorTypes: async () => { const v: unknown = (await apiClient.get<unknown>('/vehicles/types')).data; if (!Array.isArray(v)) throw new Error('Danh sách loại xe không hợp lệ'); return v.map(parseDoorType); },
-  stops: async (id: string, page = 1) => {
+  destinationOrder: async (id: string, orderNumber: string, view?: 'temporary') =>
+    parseWarehouseDestinationOrder((await apiClient.get<unknown>(`/warehouses/${id}/destination-order`, { params: { orderNumber, view } })).data),
+  destinationOrders: async (id: string, page: number, orderNumber?: string, view?: 'temporary') => {
+    const request = warehousePageRequest(page);
+    return parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/destination-orders`, {
+      ...request, params: { ...request.params, orderNumber, view },
+    })).data, parseWarehouseDestinationOrderRow);
+  },
+  stops: async (id: string, page = 1, packageCode?: string) => {
     const request = warehousePageRequest(page);
     return parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/stops`, {
-      ...request, params: { ...request.params, pageBy: 'trip' },
+      ...request, params: { ...request.params, pageBy: 'trip', packageCode },
     })).data, parseWarehouseStop);
   },
   parkedVehicles: async (id: string, page = 1) => parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/vehicles`, { params: { page, pageSize: 25, view: 'parking-overview' } })).data, parseParkedWarehouseVehicle),

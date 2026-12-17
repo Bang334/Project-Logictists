@@ -2,6 +2,7 @@ import { hubOrderModeSelect, isHubOrder } from '../orders/hub-order-mode';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { PodFile, Prisma } from '@prisma/client';
 import { Principal } from '../auth/access';
+import { hubExecutionTripFilter } from '../hub/hub-access';
 import { monitoringScope } from './monitoring-scope';
 import { PrismaService, READ_REPEATABLE_TX_OPTIONS } from '../prisma/prisma.service';
 import { StorageService } from '../common/services/storage.service';
@@ -94,7 +95,12 @@ export class MonitoringService {
       if (delivered.some(r => r.deliveryAttempt.tripStopId !== r.stopTask.tripStop.id || r.packageId !== (r.stopTask.packageId || r.stopTask.allocation?.packageId))) {
         throw new ConflictException('Kết quả giao tham chiếu sai điểm/kiện; cần đối soát trước khi thống kê');
       }
-      return { items: trips.map(t => {
+      // The tab covers the full authorized inbox, independent of list filters and pagination.
+      const activeReportTotal = await db.tripIncident.count({ where: {
+        status: { in: ['OPEN','ACKNOWLEDGED'] },
+        trip: { AND: [this.scope(user, q.branchId), hubExecutionTripFilter] },
+      } });
+      return { activeReportTotal, items: trips.map(t => {
         const own = stops.filter(s => s.tripId === t.id);
         const packages = new Set(own.flatMap(s => s.tasks.flatMap(task => task.packageId || task.allocation?.packageId ? [task.packageId || task.allocation?.packageId] : [])));
         const deliveredCount = hubIds.includes(t.id) ? new Set(received.filter(r => r.tripId === t.id).map(r => r.packageId)).size : new Set(delivered.filter(r => r.stopTask.tripStop.tripId === t.id && r.deliveryAttempt.tripStopId === r.stopTask.tripStop.id && r.packageId === (r.stopTask.packageId || r.stopTask.allocation?.packageId)).map(r => r.packageId)).size;

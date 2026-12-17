@@ -91,7 +91,7 @@ const advancedFilterKeys = ['vehicleId', 'driverId', 'from', 'to', 'timeBasis'] 
 const queryFromUrl = () => {
   const urlQuery = new URLSearchParams(window.location.search);
   const query = new URLSearchParams();
-  for (const key of ['trip', ...monitoringFilterKeys]) {
+  for (const key of ['trip', 'view', ...monitoringFilterKeys]) {
     const value = urlQuery.get(key);
     if (value) query.set(key, value);
   }
@@ -187,15 +187,19 @@ export default function TripMonitoringPage() {
   const [incidentTrip, setIncidentTrip] = useState<Pick<MonitoringRow, 'id' | 'tripNumber' | 'managingBranch'>>();
   const dispatcher = user?.grants.some(grant => grant.role === 'TRANSPORT_DISPATCHER' &&
     grant.scopeType === 'BRANCH' && (!branchId || grant.branchId === branchId));
-  const canConfirmIncident = (row: Pick<MonitoringRow, 'managingBranch'>) => !!row.managingBranch &&
-    user?.grants.some(grant => grant.role === 'TRANSPORT_DISPATCHER' && grant.scopeType === 'BRANCH' &&
-      grant.branchId === row.managingBranch?.id) && can('trips.publish', { branchId: row.managingBranch.id });
+  const canRespond = (id: string) => !!user?.grants.some(grant => grant.role === 'TRANSPORT_DISPATCHER' &&
+    grant.scopeType === 'BRANCH' && grant.branchId === id) && can('trips.publish', { branchId: id });
+  const canConfirmIncident = (row: Pick<MonitoringRow, 'managingBranch'>) =>
+    !!row.managingBranch && canRespond(row.managingBranch.id);
   const [pod, setPod] = useState<MonitoringPod | null>(null);
   const [podUrl, setPodUrl] = useState<string>();
   const [podError, setPodError] = useState<string>();
   const [podRetry, setPodRetry] = useState(0);
   const sequence = useRef(0);
   const tripId = query.get('trip');
+  const inbox = query.get('view') === 'incidents';
+
+  const refreshReports = () => setRefresh(n => n + 1);
   const detail = loadedDetail?.id === tripId ? loadedDetail : null;
   const tripCancellation = useHubMutation();
   const [cancelReason, setCancelReason] = useState<string>();
@@ -242,7 +246,7 @@ export default function TripMonitoringPage() {
   const navigate = (key: string, value?: string) => {
     const next = new URLSearchParams(query);
     if (value) next.set(key, value); else next.delete(key);
-    if (key !== 'page' && key !== 'trip') next.delete('page');
+    if (key !== 'page' && key !== 'trip' && key !== 'view') next.delete('page');
     if (key === 'vehicleId' || key === 'driverId') next.delete('trip');
     applyQuery(next);
   };
@@ -252,6 +256,7 @@ export default function TripMonitoringPage() {
   useEffect(() => {
     let disposed = false; let timer: ReturnType<typeof setTimeout>; let failures = 0;
     const seq = ++sequence.current;
+    if (inbox && !tripId) { setBusy(false); setError(undefined); return; }
     setError(undefined);
     const load = async () => {
       setBusy(true);
@@ -278,7 +283,7 @@ export default function TripMonitoringPage() {
     };
     void load();
     return () => { disposed = true; clearTimeout(timer); };
-  }, [tripId, queryKey, branchId, eventPage, refresh]);
+  }, [tripId, queryKey, branchId, eventPage, refresh, inbox]);
 
   useEffect(() => {
     const socket = getRealtimeSocket(); if (!socket) return;
@@ -325,8 +330,10 @@ export default function TripMonitoringPage() {
   const scopeLabel = user?.branches.find(branch => branch.id === branchId)?.name
     ?? (isCompanyAdmin(user) ? 'Toàn công ty' : 'Các chi nhánh được cấp');
   const detailSections = [
+    ...(detail?.executionSource === 'HUB_WAREHOUSE' ? [{ id: 'trip-monitor-reports', label: 'Sự cố trong chuyến' },
+      { id: 'trip-monitor-photos', label: 'Ảnh tài xế' }] : []),
     { id: 'trip-monitor-route', label: 'Lộ trình' },
-    ...(detail?.executionSource === 'HUB_WAREHOUSE' ? [{ id: 'trip-monitor-evidence', label: 'Giao nhận và sự cố' }] : []),
+    ...(detail?.executionSource === 'HUB_WAREHOUSE' ? [{ id: 'trip-monitor-evidence', label: 'Giao nhận và sự cố kiện' }] : []),
     { id: 'trip-monitor-costs', label: 'Chi phí' },
     { id: 'trip-monitor-events', label: 'Lịch sử' },
   ];
@@ -369,12 +376,23 @@ export default function TripMonitoringPage() {
         <span className="trip-monitor-secondary">{scopeLabel}</span>
       </div>
       <div className="tms-page-actions trip-monitor-actions">
-        {tripId && <Button icon={<ArrowLeftOutlined aria-hidden="true" />} onClick={() => navigate('trip')}>Quay lại danh sách</Button>}
+        {tripId && <Button icon={<ArrowLeftOutlined aria-hidden="true" />} onClick={() => navigate('trip')}>{inbox ? 'Quay lại sự cố' : 'Quay lại danh sách'}</Button>}
         <Button icon={<ReloadOutlined aria-hidden="true" />} onClick={() => setRefresh(x => x + 1)} loading={busy}>Tải lại</Button>
       </div>
     </header>
     {error && <Alert className="trip-monitor-error" type="error" showIcon message={error} action={<Button onClick={() => setRefresh(x => x + 1)}>Thử lại</Button>} />}
-    {!tripId && <section className="trip-monitor-list" aria-labelledby="trip-monitor-list-title">
+    {!tripId && <nav className="report-tabs" aria-label="Nội dung giám sát">
+      <button aria-pressed={!inbox} onClick={() => navigate('view')}>Danh sách chuyến</button>
+      <button aria-pressed={inbox} onClick={() => navigate('view', 'incidents')}>Sự cố trong chuyến
+        {!!data?.activeReportTotal && <span className="report-count" role="status">{data.activeReportTotal} chưa đóng</span>}
+      </button>
+      {inbox && <span role="status" className={`trip-monitor-connection${connected ? ' is-connected' : ''}`}>
+        {connected ? 'Đã kết nối cập nhật' : 'Tự tải định kỳ'}
+      </span>}
+    </nav>}
+    {!tripId && inbox && <TripFieldReports key={branchId || 'company'} branchId={branchId} revision={refresh}
+      canRespond={canRespond} openTrip={id => navigate('trip', id)} onChanged={refreshReports}/>}
+    {!tripId && !inbox && <section className="trip-monitor-list" aria-labelledby="trip-monitor-list-title">
       <div className="trip-monitor-list-heading">
         <div className="trip-monitor-list-title">
           <Typography.Title id="trip-monitor-list-title" level={3}>Danh sách chuyến</Typography.Title>
@@ -498,8 +516,9 @@ export default function TripMonitoringPage() {
         </div>}
         </div>
       </Card>
-      {detail.executionSource==='HUB_WAREHOUSE' && <TripFieldReports key={detail.id} tripId={detail.id} revision={refresh}
-        canRespond={!!canConfirmIncident(detail)}/>}
+      {detail.executionSource === 'HUB_WAREHOUSE' && <div className="trip-monitor-section" id="trip-monitor-reports" tabIndex={-1}>
+        <TripFieldReports key={detail.id} tripId={detail.id} revision={refresh} canRespond={canRespond} onChanged={refreshReports}/>
+      </div>}
       {detail.hubRelayLeg && <Tag color="blue">{detail.hubRelayLeg === 'INBOUND' ? 'Chặng đến kho trung chuyển' : 'Chặng từ kho trung chuyển'}</Tag>}
       <Typography.Title id="trip-monitor-route" className="trip-monitor-section" tabIndex={-1} level={3}>Kế hoạch và thực tế từng điểm</Typography.Title>
       {(detail.status === 'IN_PROGRESS' || detail.status === 'COMPLETED' || detail.routeGeometry) && <TripPosition key={`${branchId}:${detail.id}:${detail.status}`} trip={detail} />}
@@ -545,10 +564,14 @@ export default function TripMonitoringPage() {
           </div>)}
         </Card>)}
       </> }; })} />
-      {detail.executionSource === 'HUB_WAREHOUSE' && <div className="trip-monitor-section" id="trip-monitor-evidence" tabIndex={-1}>
-        <TripPhotos key={'photos-'+detail.id} detail={detail} revision={refresh}/>
-        <HubMonitoringEvidence key={detail.id} detail={detail} reload={() => setRefresh(x => x + 1)} openPod={setPod} />
-      </div>}
+      {detail.executionSource === 'HUB_WAREHOUSE' && <>
+        <div id="trip-monitor-photos" className="trip-monitor-section" tabIndex={-1}>
+          <TripPhotos key={'photos-'+detail.id} detail={detail} revision={refresh}/>
+        </div>
+        <div id="trip-monitor-evidence" className="trip-monitor-section" tabIndex={-1}>
+          <HubMonitoringEvidence key={detail.id} detail={detail} reload={refreshReports} openPod={setPod} />
+        </div>
+      </>}
       <div className="trip-monitor-section" id="trip-monitor-costs" tabIndex={-1}>
         <TripCosts key={`${detail.id}:${detail.version}`} tripId={detail.id} version={detail.version} mode="monitor"
           canRecord={operationalView && !!detail.managingBranch && can('trips.publish', { branchId: detail.managingBranch.id }) &&

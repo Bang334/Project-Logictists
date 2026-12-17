@@ -231,6 +231,33 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
     return () => { current = false; };
   }, [branchId, canLoadPlanningInputs, departureId, driverRefresh, editingTripId, planningStartAt, planningEndAt]);
 
+  const [orderSearch, setOrderSearch] = useState('');
+  const [visibleCount, setVisibleCount] = useState(50);
+  const filteredOrders = useMemo(() => {
+    const search = orderSearch.trim().toLowerCase();
+    return search ? orders.filter(order => order.orderNumber.toLowerCase().includes(search)) : orders;
+  }, [orders, orderSearch]);
+
+  const loadManualOrders = async (request: number) => {
+    const rows: HubReadyOrder[] = [];
+    if (!canLoadPlanningInputs) return rows;
+    let total: number | undefined;
+    do {
+      const page = await ordersApi.getAvailableForDispatch(branchId, 'HUB_TO_HUB', 'MANUAL', { limit: 250, offset: rows.length });
+      if (request !== dataRequest.current) return [];
+      const count = page.summary?.totalOrders ?? page.data.length;
+      if ((total !== undefined && total !== count) || (!page.data.length && rows.length < count)) {
+        throw new Error('Danh sách đơn đã thay đổi. Vui lòng tải lại.');
+      }
+      total = count;
+      rows.push(...page.data);
+    } while (rows.length < total);
+    if (rows.length !== total || new Set(rows.map(row => row.id)).size !== total) {
+      throw new Error('Danh sách đơn đã thay đổi. Vui lòng tải lại.');
+    }
+    return rows;
+  };
+
   const fetchData = async () => {
     const request = ++dataRequest.current;
     try {
@@ -239,12 +266,12 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
       setDriverRefresh(value => value + 1);
       const [vRes, oRes, tRes] = await Promise.all([
         canLoadPlanningInputs ? vehiclesApi.getAvailable(branchId, 'HUB_TO_HUB') : { data: [] },
-        canLoadPlanningInputs ? ordersApi.getAvailableForDispatch(branchId, 'HUB_TO_HUB') : { data: [] },
+        loadManualOrders(request),
         tripsApi.getAll(publishView || approvalOnly ? 'PLANNED' : undefined),
       ]);
       if (request !== dataRequest.current) return;
       setVehicles(vRes.data);
-      setOrders(oRes.data);
+      setOrders(oRes);
       const visibleTrips = publishView || approvalOnly
         ? tRes.data.filter(trip => trip.status === 'PLANNED' &&
             (publishView ? trip.approvedPlanVersion === trip.version : trip.approvedPlanVersion !== trip.version))
@@ -973,18 +1000,22 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
               )}
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
                 <span style={{ fontWeight: 600, fontSize: '13px' }}>
-                  Chọn đơn hàng cần ghép ({orders.length} đơn sẵn sàng)
+                  Chọn đơn hàng cần ghép{!loadError && ` (${orders.length} đơn sẵn sàng)`}
                 </span>
                 <span style={{ fontSize: '12px', color: '#64748b' }}>
                   Đã chọn: <strong>{selectedOrderIds.length}</strong> đơn
                 </span>
               </div>
 
-              {orders.length === 0 ? (
+              {loadError ? <Alert type="error" showIcon message="Không tải được dữ liệu lập kế hoạch" description={loadError}
+                action={<Button onClick={() => void fetchData()} loading={loading}>Thử lại</Button>} /> : orders.length === 0 ? (
                 <Alert type="info" message="Chưa có đơn sẵn sàng lập chuyến." showIcon />
               ) : (
                 <div style={{ maxHeight: '220px', overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '8px' }}>
-                  {orders.map((o) => (
+                  <Input.Search allowClear placeholder="Tìm theo mã đơn" aria-label="Tìm theo mã đơn" value={orderSearch}
+                    onChange={event => { setOrderSearch(event.target.value); setVisibleCount(50); }} />
+                  {!filteredOrders.length && <Text type="secondary">Không tìm thấy mã đơn.</Text>}
+                  {filteredOrders.slice(0, visibleCount).map((o) => (
                     <div
                       key={o.id}
                       style={{
@@ -1015,6 +1046,9 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                       </Checkbox>
                     </div>
                   ))}
+                  {filteredOrders.length > visibleCount && <Button block type="link" onClick={() => setVisibleCount(n => n + 50)}>
+                    Xem thêm ({filteredOrders.length - visibleCount} đơn còn lại)
+                  </Button>}
                 </div>
               )}
             </div>

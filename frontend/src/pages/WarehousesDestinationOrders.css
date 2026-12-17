@@ -1,0 +1,21 @@
+.ant-table-tbody > tr.destination-package-present > td,
+.ant-table-tbody > tr.destination-package-present > td.ant-table-cell-row-hover {
+  background: #f0fdf4;
+}
+
+.ant-table-tbody > tr.destination-package-absent > td,
+.ant-table-tbody > tr.destination-package-absent > td.ant-table-cell-row-hover {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.destination-package-absent td .ant-typography {
+  color: #475569;
+}
+
+.warehouse-visit-awaiting-arrival > .ant-card-head,
+.ant-table-tbody > tr.warehouse-stop-awaiting-arrival > td,
+.ant-table-tbody > tr.warehouse-stop-awaiting-arrival > td.ant-table-cell-row-hover {
+  background: #f1f5f9;
+  color: #475569;
+}

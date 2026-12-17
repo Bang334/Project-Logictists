@@ -49,6 +49,40 @@ export interface ReceiptItem { id?: string; packageId: string; result: 'PENDING'
 export interface IntakeExtra { orderId: string; description: string; lengthMm: number; widthMm: number; heightMm: number; weightG: string; condition: 'GOOD' | 'DAMAGED'; cargoKind: 'STANDARD' | 'FRAGILE' | 'FROZEN' }
 export interface ReceiptInput { receiptType: 'FROM_SHIPPER' | 'FROM_TRIP'; tripStopId?: string | null; handedOverByName?: string | null; notes?: string | null; items: ReceiptItem[]; intakeExtras?: IntakeExtra[] | null }
 export interface Receipt extends ReceiptInput { id: string; receiptNumber: string; version: number; status: 'DRAFT' | 'CONFIRMED' | 'CANCELLED'; receivedAt?: string | null; recoveryPackageIds?: string[]; items: Array<ReceiptItem & { package?: WarehousePackage }> }
+const warehouseReceiptResults = ['PENDING', 'RECEIVED', 'MISSING', 'REJECTED', 'RETURNED_TO_WAREHOUSE'] as const;
+function isWarehouseReceiptResult(value: unknown): value is ReceiptItem['result'] {
+  return warehouseReceiptResults.some(result => result === value);
+}
+
+export function parseWarehouseDestinationOrderRow(value: unknown) {
+  if (!hubRecord(value) || !text(value.orderNumber) || typeof value.expectedCount !== 'number' ||
+    typeof value.custodyCount !== 'number' || !Number.isSafeInteger(value.expectedCount) || !Number.isSafeInteger(value.custodyCount) ||
+    value.custodyCount < 0 || value.expectedCount < value.custodyCount) throw new Error('Danh sách đơn đến kho không hợp lệ.');
+  const { orderNumber, expectedCount, custodyCount } = value;
+  return { orderNumber, expectedCount, custodyCount };
+}
+
+export function parseWarehouseDestinationOrder(value: unknown) {
+  const invalid = () => new Error('Kết quả tra cứu đơn tại kho không hợp lệ.');
+  if (!hubRecord(value) || !text(value.orderNumber)) throw invalid();
+  const { orderNumber, role, state, expectedCount, receivedCount, custodyCount } = value;
+  if (role === 'RELAY' || role === 'SOURCE') return { orderNumber, role };
+  if (role !== 'DESTINATION' && role !== 'TEMPORARY') throw invalid();
+  if (state === 'CANCELLED') return { orderNumber, role, state };
+  if ((state !== 'PENDING_SOURCE' && state !== 'COMPLETE' && state !== 'INCOMPLETE') ||
+    typeof expectedCount !== 'number' || typeof receivedCount !== 'number' || typeof custodyCount !== 'number' ||
+    ![expectedCount, receivedCount, custodyCount].every(n => Number.isSafeInteger(n) && n >= 0) ||
+    receivedCount > custodyCount || custodyCount > expectedCount || !Array.isArray(value.packages) ||
+    value.packages.length !== expectedCount) throw invalid();
+  const packages = value.packages.map((pkg: unknown) => {
+    if (!hubRecord(pkg) || !text(pkg.packageCode) || !isWarehouseReceiptResult(pkg.result) ||
+      typeof pkg.atWarehouse !== 'boolean' || typeof pkg.damaged !== 'boolean' || typeof pkg.pendingReceipt !== 'boolean' ||
+      (pkg.receiptNumber !== null && !text(pkg.receiptNumber))) throw invalid();
+    const { packageCode, result, atWarehouse, damaged, pendingReceipt, receiptNumber } = pkg;
+    return { packageCode, result, atWarehouse, damaged, pendingReceipt, receiptNumber };
+  });
+  return { orderNumber, role, state, expectedCount, receivedCount, custodyCount, packages };
+}
 export const handoffStepLabels = {
   COUNT: 'Chờ kho kiểm đếm',
   AWAITING_QUOTE: 'Chờ điều phối báo cước',

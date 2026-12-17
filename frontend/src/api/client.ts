@@ -277,13 +277,13 @@ async function getAvailableForDispatch(
 async function getAvailableForDispatch(
   branchId: string | undefined,
   transportMode: 'HUB_TO_HUB',
-  dispatchMode: 'AUTOMATIC',
+  dispatchMode: 'AUTOMATIC' | 'MANUAL',
   paging?: { limit?: number; offset?: number },
 ): Promise<AxiosResponse<HubReadyOrder[]> & { summary?: AvailableDispatchOrdersSummary }>;
 async function getAvailableForDispatch(
   branchId?: string,
   arg2?: 'HUB_TO_HUB' | { limit?: number; offset?: number },
-  modeOrPaging?: 'AUTOMATIC' | { limit?: number; offset?: number },
+  modeOrPaging?: 'AUTOMATIC' | 'MANUAL' | { limit?: number; offset?: number },
   paging?: { limit?: number; offset?: number },
 ): Promise<AxiosResponse<Array<Order | HubReadyOrder>> & { summary?: AvailableDispatchOrdersSummary }> {
   const transportMode = typeof arg2 === 'string' ? arg2 : undefined;
@@ -300,6 +300,9 @@ async function getAvailableForDispatch(
     const num = typeof raw === 'string' || typeof raw === 'number' ? Number(raw) : NaN;
     return Number.isFinite(num) && num >= 0 ? num : null;
   };
+  if (modeOrPaging === 'MANUAL' && !Number.isSafeInteger(readHeaderNumber('x-total-count'))) {
+    throw new Error('Thiếu tổng số đơn chờ lập kế hoạch.');
+  }
   const summary: AvailableDispatchOrdersSummary = {
     totalOrders: readHeaderNumber('x-total-count') ?? parsed.length,
     totalPackages: readHeaderNumber('x-total-packages') ?? parsed.reduce((sum, o) => sum + o.totalPackages, 0),

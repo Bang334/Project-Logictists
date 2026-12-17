@@ -17,6 +17,7 @@ import { useHubMutation, useHubResource } from '../utils/useHubResource';
 import { isCompanyAdmin } from '../utils/navigationAccess';
 import WarehouseReceiptForm, { ReceiptContext } from '../components/WarehouseReceiptForm';
 import WarehouseSelect from '../components/WarehouseSelect';
+import './WarehousesDestinationOrders.css';
 
 dayjs.extend(utc); dayjs.extend(timezone);
 const required = [{ required: true, message: 'Vui lòng nhập thông tin' }];
@@ -24,6 +25,90 @@ function ResourceError({ error, reload }: { error: string; reload: () => void })
 function paging<T>(page: number, data: HubPage<T> | undefined, setPage: (n: number) => void) { return { current: page, pageSize: 25, total: data?.total ?? 0, showSizeChanger: false, onChange: setPage }; }
 
 type WarehouseResource = { warehouse: Warehouse; revision: number };
+
+function WarehouseDestinationResult({ warehouse, revision, orderNumber, view, onFindTrip }: WarehouseResource & {
+  orderNumber: string; view?: 'temporary'; onFindTrip: (packageCode: string) => void;
+}) {
+  const load = useCallback(() => hubApi.destinationOrder(warehouse.id, orderNumber, view), [warehouse.id, orderNumber, view]);
+  const { data, error, loading, reload } = useHubResource(load, revision);
+  if (error) return <ResourceError error={error} reload={reload} />;
+  if (loading || !data) return <Spin aria-label="Đang tra cứu đơn" />;
+  if (data.role === 'SOURCE' || data.role === 'RELAY') return <Typography.Text>
+    {data.orderNumber} · Kho này là {data.role === 'RELAY' ? 'kho trung chuyển' : 'kho gửi'}
+  </Typography.Text>;
+  if (data.state === 'CANCELLED') return <Alert showIcon type="warning" message={`${data.orderNumber} · Kho đích · Đơn đã hủy`} />;
+  const pendingSource = data.state === 'PENDING_SOURCE';
+  return <Space direction="vertical" style={{ width: '100%' }}>
+    {pendingSource && data.role === 'DESTINATION' && <Typography.Text type="secondary">Kho nguồn chưa chốt số kiện</Typography.Text>}
+    <Table rowKey="packageCode" size="small" dataSource={data.packages} scroll={{ x: 720 }}
+      rowClassName={pkg => pkg.atWarehouse ? 'destination-package-present' : 'destination-package-absent'}
+      pagination={{ pageSize: 25, showSizeChanger: false }} locale={{ emptyText: 'Đơn chưa có kiện cần nhận' }}
+      columns={[
+        { title: 'Mã kiện', render: (_, pkg) => <Typography.Text strong={pkg.atWarehouse}>{pkg.packageCode}</Typography.Text> },
+        { title: 'Kết quả kiểm đếm', render: (_, pkg) => {
+          const labels = { PENDING: 'Chưa xác nhận', RECEIVED: 'Đã nhận', MISSING: 'Báo thiếu',
+            REJECTED: 'Từ chối nhận', RETURNED_TO_WAREHOUSE: 'Kho nhận giữ' };
+          return <Space wrap>{labels[pkg.result]}{pkg.damaged && <Tag color="orange">Hư hỏng</Tag>}
+            {pkg.pendingReceipt && <Tag color="blue">Có phiếu nháp</Tag>}</Space>;
+        } },
+        { title: 'Vị trí', render: (_, pkg) => pkg.atWarehouse
+          ? <Tag color="green">Có mặt tại kho</Tag> : <Tag>Chưa có mặt tại kho</Tag> },
+        { title: 'Phiếu đã xác nhận', render: (_, pkg) => pkg.receiptNumber ?? '—' },
+        { title: 'Thao tác', render: (_, pkg) => !pkg.atWarehouse &&
+          <Button onClick={() => onFindTrip(pkg.packageCode)}>Tìm chuyến</Button> },
+      ]} />
+  </Space>;
+}
+
+export function WarehouseDestinationLookup({ warehouse, revision, view, onFindTrip }: WarehouseResource & {
+  view?: 'temporary'; onFindTrip: (packageCode: string) => void;
+}) {
+  const [page, setPage] = useState(1);
+  const [orderNumber, setOrderNumber] = useState('');
+  const [expandedOrder, setExpandedOrder] = useState<string>();
+  const load = useCallback(() => hubApi.destinationOrders(warehouse.id, page, orderNumber || undefined, view), [warehouse.id, page, orderNumber, view]);
+  const { data, error, loading, reload } = useHubResource(load, revision);
+  function changePage(nextPage: number) {
+    setExpandedOrder(undefined);
+    setPage(nextPage);
+  }
+  return <>
+    <ResourceError error={error} reload={reload} />
+    <Space wrap style={{ marginBottom: 12 }}>
+      <Input.Search type="search" aria-label={view ? 'Tìm đơn kho tạm' : 'Tìm đơn kho đích'} placeholder="Nhập mã đơn hàng" maxLength={100} allowClear
+        enterButton="Tìm đơn" onSearch={value => {
+          const code = value.trim();
+          if (code === orderNumber && page === 1) reload();
+          setOrderNumber(code);
+          changePage(1);
+        }} />
+      <Button onClick={reload} disabled={loading}>Tải lại danh sách</Button>
+    </Space>
+    {!view && orderNumber && data?.total === 0 && !loading && !error
+      ? <WarehouseDestinationResult key={orderNumber} warehouse={warehouse} revision={revision}
+        orderNumber={orderNumber} onFindTrip={onFindTrip} />
+      : <Table rowKey="orderNumber" loading={loading} dataSource={data?.items ?? []} scroll={{ x: 540 }}
+        locale={{ emptyText: loading || error ? null : view ? 'Không có đơn lưu tạm phù hợp tại kho này' : 'Chưa có đơn giao về kho này' }}
+        pagination={paging(page, data, changePage)}
+        expandable={{
+          columnWidth: 50,
+          expandRowByClick: true,
+          expandedRowKeys: expandedOrder ? [expandedOrder] : [],
+          onExpand: (expanded, row) => setExpandedOrder(expanded ? row.orderNumber : undefined),
+          expandIcon: ({ expanded, onExpand, record }) => <Button type="text" size="small"
+            icon={expanded ? <DownOutlined /> : <RightOutlined />} aria-expanded={expanded}
+            aria-label={`Kiện của đơn ${record.orderNumber}`} onClick={event => { event.stopPropagation(); onExpand(record, event); }} />,
+          expandedRowRender: (row, _index, _indent, expanded) => expanded &&
+            <WarehouseDestinationResult warehouse={warehouse} revision={revision} orderNumber={row.orderNumber} view={view} onFindTrip={onFindTrip} />,
+        }}
+        columns={[
+          { title: 'Mã đơn', render: (_, row) => <Typography.Text strong style={{ overflowWrap: 'anywhere' }}>{row.orderNumber}</Typography.Text> },
+          { title: 'Kiện có mặt tại kho', render: (_, row) => <Tag color={row.expectedCount > 0 && row.custodyCount === row.expectedCount ? 'green' : undefined}>
+            {row.custodyCount}/{row.expectedCount} kiện
+          </Tag> },
+        ]} />}
+  </>;
+}
 
 function WarehouseInventory({ warehouse, revision, canReceive }: WarehouseResource & { canReceive: boolean }) {
   const [page, setPage] = useState(1);
@@ -65,8 +150,8 @@ function draftContext(draft: Receipt): ReceiptContext {
   return { draft, packages: draft.items.map(i => i.package ?? { id: i.packageId, packageCode: i.packageId }) };
 }
 
-function WarehouseInbound({ warehouse, revision, canReceive, canConfirmPayment, onReceipt, onChanged, manage }: WarehouseResource & {
-  onChanged: () => void; manage: () => void;
+function WarehouseInbound({ warehouse, revision, canReceive, canConfirmPayment, onReceipt, onChanged, manage, openInventory }: WarehouseResource & {
+  onChanged: () => void; manage: () => void; openInventory: () => void;
   canReceive: boolean; canConfirmPayment: boolean; onReceipt: (context: ReceiptContext) => void;
 }) {
   const [page, setPage] = useState(1), [chosen, setChosen] = useState<InboundOrder>(), [keys, setKeys] = useState<React.Key[]>([]);
@@ -110,6 +195,7 @@ function WarehouseInbound({ warehouse, revision, canReceive, canConfirmPayment, 
   return <><ResourceError error={r.error || mutation.error} reload={r.reload} />
     <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 12 }}>
       <Button onClick={manage}>Quản lý phiếu kiểm đếm</Button>
+      <Button onClick={openInventory}>Kiện tại kho</Button>
       <Input.Search aria-label="Tìm mã đơn bàn giao" placeholder="Nhập mã đơn" enterButton="Tìm" allowClear maxLength={100}
         style={{ flex: '1 1 240px', minWidth: 0, maxWidth: 520 }}
         onSearch={value => { setPage(1); setOrderNumber(value.trim()); }} />
@@ -180,6 +266,9 @@ function WarehouseVisitStatus({ stops, formatStopTime }: {
   formatStopTime: (value: string) => string;
 }) {
   const [stop] = stops;
+  if (stops.every(row => row.status === 'COMPLETED' && row.actualDepartureTime)) {
+    return <Tag color="green">Đã hoàn tất bàn giao · Xe đã rời kho</Tag>;
+  }
   if (!['DISPATCHED', 'IN_PROGRESS'].includes(stop.trip.status) || stop.status === 'SKIPPED' || stop.actualDepartureTime) return null;
   if (stop.blockedByPreviousVisit) return <Typography.Text type="secondary">Chờ hoàn tất và rời lượt ghé trước.</Typography.Text>;
   if (stop.visitSize && stop.visitSize !== stops.length) return <Typography.Text type="warning">Chưa hiển thị đủ điểm của lượt ghé.</Typography.Text>;
@@ -252,8 +341,9 @@ function WarehouseVisitTable({ stops, loadsByStop, disabled, columns, onConfirm 
     </Checkbox>)}
   </Space>;
   return <Table<WarehouseStop> rowKey="id" size="small" dataSource={stops} pagination={false} scroll={{ x: 720 }}
+    rowClassName={stop => !stop.actualArrivalTime && stop.status !== 'COMPLETED' ? 'warehouse-stop-awaiting-arrival' : ''}
     columns={columns(renderLoadChecks)}
-    footer={allIds.length ? () => <Space wrap>
+    title={allIds.length ? () => <Space wrap>
       <Checkbox checked={allChecked} indeterminate={selected.length > 0 && !allChecked}
         disabled={disabled} onChange={event => setChecked(event.target.checked ? allIds : [])}>Tích tất cả</Checkbox>
       <Typography.Text type="secondary">Đã tích {selected.length}/{allIds.length} kiện</Typography.Text>
@@ -265,12 +355,13 @@ function WarehouseVisitTable({ stops, loadsByStop, disabled, columns, onConfirm 
   />;
 }
 
-export function WarehouseStops({ warehouse, revision, canReceive, canRelease, canReceiveCancellation, onReceipt }: WarehouseResource & { canReceive: boolean; canRelease: boolean; canReceiveCancellation: boolean; onReceipt: (context: ReceiptContext) => void }) {
+export function WarehouseStops({ warehouse, revision, initialPackageCode = '', canReceive, canRelease, canReceiveCancellation, onReceipt }: WarehouseResource & { initialPackageCode?: string; canReceive: boolean; canRelease: boolean; canReceiveCancellation: boolean; onReceipt: (context: ReceiptContext) => void }) {
   const { message } = App.useApp();
   const { user } = useAuth();
   const [page, setPage] = useState(1);
-  const load = useCallback(() => hubApi.stops(warehouse.id, page), [warehouse.id, page]);
-  const r = useHubResource(load, revision, 15_000), mutation = useHubMutation();
+  const [packageCode, setPackageCode] = useState(initialPackageCode);
+  const load = useCallback(() => hubApi.stops(warehouse.id, page, packageCode || undefined), [warehouse.id, page, packageCode]);
+  const r = useHubResource(load, packageCode ? undefined : revision, packageCode ? undefined : 15_000), mutation = useHubMutation();
   const formatStopTime = (value: string) => new Date(value).toLocaleString('vi-VN', { timeZone: warehouse.timezone ?? 'Asia/Ho_Chi_Minh' });
   const loadPackages = async (stop: WarehouseStop, visit: boolean, checkedTaskIds: string[]) => {
     const result = await mutation.run('warehouse-load', { warehouseId: warehouse.id, stopId: stop.id, version: stop.trip.version, visit, checkedTaskIds },
@@ -355,7 +446,7 @@ export function WarehouseStops({ warehouse, revision, canReceive, canRelease, ca
           </div>)}
         </>;
       } },
-      ...(canReceive || canRelease ? [{ title: 'Thao tác kho', render: (_: unknown, s: WarehouseStop) => <Space wrap>
+      ...(canReceive || canRelease ? [{ title: 'Thao tác kho', render: (_: unknown, s: WarehouseStop) => s.trip.status !== 'COMPLETED' && <Space wrap>
         {renderLoadChecks(s)}
         {canReceiveCancellation && canReceive && s.cancellations?.map(c => <Popconfirm key={c.orderId} title={`Đã dỡ và nhận lại đủ kiện của đơn ${c.orderNumber}?`}
           description={<div><strong>Thứ tự dỡ kiện đã kiểm tra</strong><ol>{c.packageCodes.map(code => <li key={code}>{code}</li>)}</ol></div>}
@@ -383,8 +474,21 @@ export function WarehouseStops({ warehouse, revision, canReceive, canRelease, ca
         })()}
       </Space> }] : []),
   ];
-  return <><ResourceError error={r.error || mutation.error} reload={r.reload} /><Alert type="info" message="Tài xế ghi nhận xe đến và rời kho. Nhân viên kho xác nhận giao nhận kiện sau khi xe đến." /><Button onClick={r.reload}>Tải lại chuyến tại kho</Button>
-    <Table rowKey={row => row.trip.id} loading={r.loading} dataSource={[...trips.values()]} pagination={paging(page, r.data, setPage)} scroll={{ x: 560 }}
+  return <><ResourceError error={r.error || mutation.error} reload={r.reload} /><Alert type="info" message="Tài xế ghi nhận xe đến và rời kho. Nhân viên kho xác nhận giao nhận kiện sau khi xe đến." />
+    {packageCode ? <Space wrap style={{ marginBlock: 12 }}>
+      <Input.Search type="search" aria-label="Tìm chuyến theo mã kiện" placeholder="Nhập mã kiện giao về kho"
+        defaultValue={initialPackageCode} allowClear maxLength={150} enterButton="Tìm chuyến"
+        onSearch={value => {
+          const code = value.trim();
+          if (code === packageCode && page === 1) r.reload();
+          setPackageCode(code);
+          setPage(1);
+        }} />
+      <Button onClick={r.reload}>Tải lại chuyến tại kho</Button>
+    </Space> : <Button onClick={r.reload}>Tải lại chuyến tại kho</Button>}
+    {packageCode && !r.loading && !r.error && r.data?.total === 0
+      ? <Alert showIcon type="info" message="Đơn hàng chưa được lập chuyến giao kiện này về kho" />
+      : <Table rowKey={row => row.trip.id} loading={r.loading} dataSource={[...trips.values()]} pagination={paging(page, r.data, setPage)} scroll={{ x: 560 }}
       locale={{ emptyText: r.loading || r.error ? null : 'Chưa có chuyến tại kho' }}
       expandable={{
         columnWidth: 50,
@@ -421,25 +525,27 @@ export function WarehouseStops({ warehouse, revision, canReceive, canRelease, ca
                 if (tasks.length) loadsByStop.set(stop.id, tasks);
               }
               const loads = [...loadsByStop.values()].flat();
-              const canReview = canReviewWarehouseVisit(stops);
+              const canReview = row.trip.status !== 'COMPLETED' && canReviewWarehouseVisit(stops);
               const receipts = receivingPoints(stops);
               const remaining = stops.some(stop => pendingWarehouseReceipts(stop).length > 0);
               const canConfirm = canReview && receipts.length > 0 && !mutation.saving;
+              const awaitingArrival = stops.some(stop => !stop.actualArrivalTime && stop.status !== 'COMPLETED' && stop.status !== 'SKIPPED');
               return <Card key={id} size="small" style={{ marginBottom: 8 }}
+                className={awaitingArrival ? 'warehouse-visit-awaiting-arrival' : undefined}
                 title={`Lượt ghé · Điểm ${stops[0].sequence ?? 'tại kho'}${stops.length > 1 ? `–${stops[stops.length - 1].sequence ?? ''}` : ''}`}>
                 <Space wrap style={{ marginBottom: 8 }}>
                   <WarehouseVisitStatus stops={stops} formatStopTime={formatStopTime} />
                 </Space>
-                <WarehouseVisitTable key={JSON.stringify([row.trip.version, loads.map(task => task.id)])}
-                  stops={stops} loadsByStop={loadsByStop} disabled={!canLoadNow || mutation.saving || loads.some(task => !task.package)}
-                  columns={renderLoadChecks => stopColumns(canReview, renderLoadChecks)}
-                  onConfirm={async ids => { if (next) await loadPackages(next, stops.length > 1, ids); }} />
-                {canReceive && remaining && <Space wrap style={{ marginTop: 12 }}>
+                {canReceive && row.trip.status !== 'COMPLETED' && remaining && <Space wrap style={{ marginBottom: 12 }}>
                   <Typography.Text type="secondary">Kiểm tra thực tế và sửa các kiện có sai lệch trước khi xác nhận.</Typography.Text>
                   <Button type="primary" disabled={!canConfirm} onClick={() => void confirmVisitReceipts(row.trip.id, id, stops)}>
                     Xác nhận kiểm đếm lượt ghé
                   </Button>
                 </Space>}
+                <WarehouseVisitTable key={JSON.stringify([row.trip.version, loads.map(task => task.id)])}
+                  stops={stops} loadsByStop={loadsByStop} disabled={!canLoadNow || mutation.saving || loads.some(task => !task.package)}
+                  columns={renderLoadChecks => stopColumns(canReview, renderLoadChecks)}
+                  onConfirm={async ids => { if (next) await loadPackages(next, stops.length > 1, ids); }} />
               </Card>;
             })}
           </div>;
@@ -453,7 +559,7 @@ export function WarehouseStops({ warehouse, revision, canReceive, canRelease, ca
           {trip.hubRelayLeg && <Tag color="blue">{trip.hubRelayLeg === 'INBOUND' ? 'Chặng đến kho trung chuyển' : 'Chặng từ kho trung chuyển'}</Tag>}
         </Space> },
         { title: 'Điểm dừng tại kho', render: (_, row) => row.stops.length },
-      ]} />
+      ]} />}
   </>;
 }
 function WarehouseReceipts({ warehouse, revision, orderId, onReceipt, onChanged }: WarehouseResource & {
@@ -578,6 +684,7 @@ function DispatchVehicleReconciliation({ warehouse }: { warehouse: Warehouse }) 
   </Space>;
 }
 function WarehouseOperations({ warehouse, showHeading = true }: { warehouse: Warehouse; showHeading?: boolean }) {
+  const [tripPackageCode, setTripPackageCode] = useState('');
   const { can, user } = useAuth();
   const scope = { branchId: warehouse.managingBranchId, locationId: warehouse.id };
   const canReceive = can('warehouses.receive', scope);
@@ -590,6 +697,7 @@ function WarehouseOperations({ warehouse, showHeading = true }: { warehouse: War
     g.scopeType === 'LOCATION' && g.branchId === warehouse.managingBranchId && g.locationId === warehouse.id && g.permissions.includes('warehouses.release'));
   const [receipt, setReceipt] = useState<ReceiptContext>(), [revision, setRevision] = useState(0), [tab, setTab] = useState('inbound');
   const [receiptQueueOpen, setReceiptQueueOpen] = useState(false);
+  const [inventoryOpen, setInventoryOpen] = useState(false);
   const refresh = () => setRevision(n => n + 1);
   useEffect(() => {
     const socket = getRealtimeSocket();
@@ -609,12 +717,21 @@ function WarehouseOperations({ warehouse, showHeading = true }: { warehouse: War
   }, [warehouse.id]);
   return <Card title={showHeading ? `${warehouse.code} — ${warehouse.name}` : undefined}><Typography.Paragraph>{warehouse.address}</Typography.Paragraph>
     {canSetReceivingStatus && <WarehouseReceivingStatus warehouseId={warehouse.id} revision={revision} />}
-    <Tabs activeKey={tab} onChange={setTab} destroyOnHidden items={[
+    <Tabs activeKey={tab} onChange={nextTab => {
+      if (nextTab !== 'stops') setTripPackageCode('');
+      setTab(nextTab);
+    }} destroyOnHidden items={[
       { key: 'inbound', label: 'Người gửi bàn giao', children:
-        <WarehouseInbound warehouse={warehouse} revision={revision} canReceive={canReceive} canConfirmPayment={canSetReceivingStatus} onReceipt={setReceipt} onChanged={refresh} manage={() => setReceiptQueueOpen(true)} />
+        <WarehouseInbound warehouse={warehouse} revision={revision} canReceive={canReceive} canConfirmPayment={canSetReceivingStatus}
+          onReceipt={setReceipt} onChanged={refresh} manage={() => setReceiptQueueOpen(true)} openInventory={() => setInventoryOpen(true)} />
       },
-      { key: 'packages', label: 'Kiện tại kho', children: <WarehouseInventory warehouse={warehouse} revision={revision} canReceive={canReceive} /> },
-      { key: 'stops', label: 'Chuyến tại kho', children: <WarehouseStops warehouse={warehouse} revision={revision} canReceive={canReceive} canRelease={canRelease} canReceiveCancellation={canReceiveCancellation} onReceipt={setReceipt} /> },
+      { key: 'temporary-orders', label: 'Đơn kho tạm', children: <WarehouseDestinationLookup warehouse={warehouse} revision={revision} view="temporary"
+        onFindTrip={code => { setTripPackageCode(code); setTab('stops'); }} /> },
+      { key: 'destination-order', label: 'Đơn kho đích',
+        children: <WarehouseDestinationLookup warehouse={warehouse} revision={revision}
+          onFindTrip={code => { setTripPackageCode(code); setTab('stops'); }} /> },
+      { key: 'stops', label: 'Chuyến tại kho', children: <WarehouseStops warehouse={warehouse} revision={revision} initialPackageCode={tripPackageCode}
+        canReceive={canReceive} canRelease={canRelease} canReceiveCancellation={canReceiveCancellation} onReceipt={setReceipt} /> },
       ...(canReconcileVehicles ? [{ key: 'parking-reconciliation', label: 'Đối soát vị trí xe',
         children: <DispatchVehicleReconciliation key={revision} warehouse={warehouse} /> }] : []),
       ...(canSetReceivingStatus ? [{ key: 'intake-bills', label: 'Hóa đơn',
@@ -622,6 +739,9 @@ function WarehouseOperations({ warehouse, showHeading = true }: { warehouse: War
     ]} />
     <Modal title="Quản lý phiếu kiểm đếm" open={receiptQueueOpen} destroyOnHidden width={1120} footer={null} onCancel={() => setReceiptQueueOpen(false)}>
       <WarehouseReceipts warehouse={warehouse} revision={revision} onReceipt={canReceive ? setReceipt : undefined} onChanged={refresh} />
+    </Modal>
+    <Modal title="Kiện tại kho" open={inventoryOpen} destroyOnHidden width={1120} footer={null} onCancel={() => setInventoryOpen(false)}>
+      <WarehouseInventory warehouse={warehouse} revision={revision} canReceive={canReceive} />
     </Modal>
     {canReceive && user && <WarehouseReceiptForm key={receipt?.draft?.id ?? receipt?.stop?.id ?? receipt?.packages.map(p => p.id).join(',') ?? 'closed'} locationId={warehouse.id} warehouseName={warehouse.name} operatorId={user.id} context={receipt} onClose={() => setReceipt(undefined)} onSaved={() => {
       refresh();

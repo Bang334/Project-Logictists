@@ -41,7 +41,7 @@ const header = {
   assignments: array(object({ id: str, status: str, role: str, startTime: str, endTime: str, actualEndTime: nullable(str), respondedAt: nullable(str), rejectionReason: nullable(str), startStopId: nullable(str), endStopId: nullable(str), driver: object({ id: str, fullName: str }) })),
 };
 const row = object({ ...header, stopCount: num, completedStopCount: num, packageCount: num, deliveredCount: num, pendingDriverIncidentCount: optional(num), activeReportCount: optional(num), urgentReportCount: optional(num) });
-const page = object({ items: array(row), total: num, page: num, pageSize: num, fetchedAt: str });
+const page = object({ activeReportTotal: optional(num), items: array(row), total: num, page: num, pageSize: num, fetchedAt: str });
 const detail = object({ ...header, fetchedAt: str, routeGeometry: nullable(str),
   executionSource: optional(str),
   hubRelayLeg: optional(nullable(str)),
@@ -88,8 +88,26 @@ const driverProof = optional(nullable(object({ id:str, capturedAt:gpsTime, isCur
   if (typeof v !== 'boolean') throw new Error('Trạng thái ảnh không hợp lệ');
   return v;
 } })));
-const photo = object({ id:str, stopId:str, sequence:num, packageCode:str, action:str, capturedAt:gpsTime });
-const tripReport = object({ id:str, kind:str, continuation:str, note:str, locationNote:nullable(str),
+const photo = object({
+  id:str, stopId:str, sequence:num, packageCode:str, capturedAt:gpsTime, uploadedAt:nullable(gpsTime), driverName:str,
+  action: (v:unknown) => {
+    if (v !== 'LOAD' && v !== 'UNLOAD') throw new Error('Tác vụ ảnh không hợp lệ');
+    return v;
+  },
+  purpose: (v:unknown) => {
+    if (v !== 'HANDOVER' && v !== 'INCIDENT') throw new Error('Loại ảnh không hợp lệ');
+    return v;
+  },
+  isCurrent:(v:unknown) => {
+    if (typeof v !== 'boolean') throw new Error('Trạng thái ảnh không hợp lệ');
+    return v;
+  },
+  incidentEvents:array(object({id:str, note:nullable(str), observedAt:nullable(gpsTime), occurredAt:gpsTime})),
+});
+const tripReport = object({
+  id: str, tripId: str, kind: str, continuation: str, note: str, locationNote: nullable(str),
+  trip: object({ tripNumber: str, managingBranchId: nullable(str), managingBranch: nullable(object({ name: str })) }),
+  acknowledgedAt: nullable(gpsTime), resolvedAt: nullable(gpsTime),
   status:str, version:num, observedAt:gpsTime, receivedAt:gpsTime, latestDriverMessage:nullable(str),
   assignment:object({driver:object({fullName:str})}), vehicle:object({plateNumber:str}) });
 export type TripReport = ReturnType<typeof tripReport>;
@@ -123,14 +141,18 @@ export const monitoringApi = {
   photos: async (id:string, params:Record<string,string|number|undefined>) =>
     object({total:num,items:array(photo)})((await apiClient.get<unknown>(tripPath(id)+'/driver-proofs',{params,timeout:15000})).data),
   photoContent: async (tripId:string, id:string, signal:AbortSignal) => {
-    const {data}=await apiClient.get<Blob>(tripPath(tripId)+'/driver-proofs/'+encodeURIComponent(id)+'/content',
+    const {data}=await apiClient.get<Blob>(tripPath(tripId)+'/driver-proofs/'+encodeURIComponent(id)+'/content?view=HISTORY',
       {responseType:'blob', signal, timeout:15000});
     if (!(data instanceof Blob) || !['image/jpeg','image/png'].includes(data.type)) throw new Error('Ảnh không hợp lệ');
     return data;
   },
-  tripReports: async (id:string, page:number,status?:string) =>
+  reportInbox: async (params: Record<string, string | number | undefined>) =>
+    object({ total: num, items: array(tripReport),
+      counts: object({ open: num, acknowledged: num, resolved: num, urgent: num }),
+    })((await apiClient.get<unknown>('/hub/trip-incidents', { params, timeout: 15000 })).data),
+  tripReports: async (id:string, page:number,status?:string,kind?:string) =>
     object({total:num,items:array(tripReport)})((await apiClient.get<unknown>(tripPath(id)+'/trip-incidents',
-      {params:{page,status,pageSize:5},timeout:15000})).data),
+      {params:{page,status,kind,pageSize:5},timeout:15000})).data),
   respondToReport: async (tripId:string, id:string, body:{action:string;version:number;driverMessage:string}, key:string) =>
     object({id:str,status:str,version:num})((await apiClient.post<unknown>(tripPath(tripId)+'/trip-incidents/'+encodeURIComponent(id)+'/actions',
       body,{headers:{'Idempotency-Key':key},timeout:25000})).data),

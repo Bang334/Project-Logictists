@@ -97,6 +97,15 @@ export class WarehouseVehicleLookupDto {
 export class WarehouseStopsQueryDto extends HubPageDto {
   @IsOptional() @IsIn(['today']) view?: 'today';
   @IsOptional() @IsIn(['trip']) pageBy?: 'trip';
+  @IsOptional() @IsString() @Matches(/\S/) @MaxLength(150) packageCode?: string;
+}
+export class WarehouseDestinationOrderQueryDto {
+  @IsString() @Matches(/\S/) @MaxLength(100) orderNumber!: string;
+  @IsOptional() @IsIn(['temporary']) view?: 'temporary';
+}
+export class WarehouseDestinationOrdersQueryDto extends HubPageDto {
+  @IsOptional() @IsString() @Matches(/\S/) @MaxLength(100) orderNumber?: string;
+  @IsOptional() @IsIn(['temporary']) view?: 'temporary';
 }
 export class WarehouseReceiptsQueryDto extends HubPageDto {
   @IsOptional() @IsString() @MaxLength(80) receiptNumber?: string;

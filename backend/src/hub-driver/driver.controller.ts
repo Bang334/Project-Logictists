@@ -100,6 +100,27 @@ export class HubDriverController {
     return this.driver.photo(req.user, tripId, executionId, body, file.buffer, key);
   }
 
+  @Get('assignments/:tripId/proof-readiness')
+  @Header('Cache-Control', 'private, no-store')
+  readiness(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string) {
+    return this.driver.proofReadiness(req.user, tripId);
+  }
+
+  @Get('assignments/:tripId/proof-history')
+  @Header('Cache-Control', 'private, no-store')
+  proofHistory(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string, @Query() page: DriverPageDto) {
+    return this.driver.proofHistory(req.user, tripId, page);
+  }
+
+  @Get('assignments/:tripId/proof-history/:proofId/content')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async historicalPhoto(@Req() req: AuthRequest, @Param('tripId', ParseUUIDPipe) tripId: string,
+    @Param('proofId', ParseUUIDPipe) id: string) {
+    const { bytes, mime } = await this.driver.readProof(req.user, tripId, null, id);
+    return new StreamableFile(bytes, { type: mime, disposition: 'attachment', length: bytes.length });
+  }
+
   @Get('assignments/:tripId/executions/:executionId/proofs/:proofId')
   @Header('Cache-Control', 'private, no-store')
   @Header('X-Content-Type-Options', 'nosniff')

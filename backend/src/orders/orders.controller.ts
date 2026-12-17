@@ -25,13 +25,13 @@ export class OrdersController {
     @Query('transportMode', new ParseEnumPipe(TransportMode, { optional: true })) transportMode?: TransportMode,
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
-    @Query('dispatchMode', new ParseEnumPipe({ AUTOMATIC: 'AUTOMATIC' }, { optional: true })) dispatchMode?: 'AUTOMATIC',
+    @Query('dispatchMode', new ParseEnumPipe({ AUTOMATIC: 'AUTOMATIC', MANUAL: 'MANUAL' }, { optional: true })) dispatchMode?: 'AUTOMATIC' | 'MANUAL',
   ) {
     const automatic = dispatchMode === 'AUTOMATIC';
     if (automatic && transportMode !== 'HUB_TO_HUB') {
       throw new BadRequestException('Danh sách tối ưu tự động yêu cầu chế độ liên kho.');
     }
-    if (limit === undefined && offset === undefined) {
+    if (dispatchMode !== 'MANUAL' && limit === undefined && offset === undefined) {
       return this.service.getAvailableForDispatch(req.user, branchId, transportMode, automatic);
     }
     const pageSize = limit === undefined ? DEFAULT_DISPATCH_PREVIEW_LIMIT : Number(limit);
@@ -39,6 +39,12 @@ export class OrdersController {
     if ([limit, offset].some(value => value !== undefined && !/^\d+$/.test(value)) ||
       !Number.isSafeInteger(pageOffset) || pageSize < 1 || pageSize > MAX_DISPATCH_PREVIEW_LIMIT) {
       throw new BadRequestException('Tham số phân trang danh sách điều phối không hợp lệ');
+    }
+    if (dispatchMode === 'MANUAL') {
+      if (!branchId || branchId === 'ALL' || transportMode !== 'HUB_TO_HUB') throw new BadRequestException('Chọn chi nhánh lập kế hoạch liên kho.');
+      const page = await this.service.manualDispatchPage(req.user, branchId, pageSize, pageOffset);
+      res.setHeader('X-Total-Count', String(page.totalCount));
+      return page.items;
     }
     const summary = transportMode === TransportMode.HUB_TO_HUB
       ? await this.service.getAvailableHubDispatchPreview(req.user, branchId, pageSize, pageOffset, automatic)

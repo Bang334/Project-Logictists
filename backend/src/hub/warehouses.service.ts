@@ -10,7 +10,7 @@ import { HubCommandService, hubJson } from './hub-command.service';
 import { hubExecutionTripFilter, requireWarehouse, warehouseFilter } from './hub-access';
 import { CreateServiceRouteDto, CreateWarehouseDto, CreateWarehouseReceiptDto, HubCancelDto, HubPageDto, HubRouteQueryDto, HubTimestampDto, HubVehicleDoorDto, IntakeExtraDto, ReceiptPackageDto, UpdateServiceRouteDto, UpdateWarehouseDto, UpdateWarehouseReceiptDto, VehicleCheckInDto, WarehouseVehiclesQueryDto, WarehouseStopsQueryDto, WarehouseReceiptsQueryDto } from './hub.dto';
 import { intakeHold, intakeJson, readIntake, registerExtras, updateIntakeAfterReceipt } from './source-intake';
-import { ConfirmWarehousePaymentDto, WarehouseFreightTariffDto, WarehouseInboundQueryDto, WarehouseInventoryQueryDto, WarehouseQueryDto, WarehouseReceivingDto } from './hub.dto';
+import { ConfirmWarehousePaymentDto, WarehouseDestinationOrdersQueryDto, WarehouseFreightTariffDto, WarehouseInboundQueryDto, WarehouseInventoryQueryDto, WarehouseQueryDto, WarehouseReceivingDto } from './hub.dto';
 import { calculateFreight, networkFreightPolicyId, readFreightSnapshot, referencedOperatingCost } from './freight-tariff';
 import { hasOptionalTopLoadProtection, TOP_LOAD_PROTECTION_CHARGE } from '../orders/top-load-protection';
 import { plainToInstance } from 'class-transformer';
@@ -273,6 +273,76 @@ export class WarehousesService {
         && (order.events.length > 0 || readIntake(order.hubIntakeReview)?.state === 'CANCELLED'),
     }))), page: page.page, pageSize: page.pageSize };
   }
+  private temporaryOrderAt(locationId: string): Prisma.OrderWhereInput {
+    return {
+      stops: { none: { locationId, type: { in: ['PICKUP', 'DELIVERY'] } } },
+      packages: { some: { currentLocationId: locationId, status: { not: 'CANCELLED' } } },
+    };
+  }
+
+  async destinationOrders(user: Principal, locationId: string, page: WarehouseDestinationOrdersQueryDto) {
+    return this.prisma.$transaction(async tx => {
+      await requireWarehouse(tx, user, locationId, 'warehouses.read');
+      const orderNumber = page.orderNumber?.trim();
+      const where: Prisma.OrderWhereInput = {
+        AND: [hubOrderWhere],
+        ...(page.view === 'temporary' ? this.temporaryOrderAt(locationId) :
+          { status: { not: 'CANCELLED' as const }, stops: { some: { type: 'DELIVERY' as const, locationId } } }),
+        ...(orderNumber ? { orderNumber: { equals: orderNumber, mode: 'insensitive' } } : {}),
+      };
+      const activePackage = { status: { not: 'CANCELLED' } } satisfies Prisma.PackageWhereInput;
+      const total = await tx.order.count({ where });
+      const orders = await tx.order.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page.page - 1) * page.pageSize, take: page.pageSize,
+        select: { id: true, orderNumber: true, _count: { select: { packages: { where: activePackage } } } } });
+      const custody = orders.length ? await tx.package.groupBy({ by: ['orderId'], where: {
+        ...activePackage, currentLocationId: locationId, orderId: { in: orders.map(order => order.id) },
+      }, _count: { _all: true } }) : [];
+      const byOrder = new Map(custody.map(row => [row.orderId, row._count._all]));
+      return { total, page: page.page, pageSize: page.pageSize, items: orders.map(order => ({
+        orderNumber: order.orderNumber, expectedCount: order._count.packages, custodyCount: byOrder.get(order.id) ?? 0,
+      })) };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  }
+
+  async destinationOrder(user: Principal, locationId: string, orderNumber: string, view?: 'temporary') {
+    return this.prisma.$transaction(async tx => {
+      await requireWarehouse(tx, user, locationId, 'warehouses.read');
+      const order = await tx.order.findFirst({ where: { AND: [hubOrderWhere], orderNumber: { equals: orderNumber.trim(), mode: 'insensitive' },
+        ...(view === 'temporary' ? this.temporaryOrderAt(locationId) :
+          { OR: [{ hubRelayLocationId: locationId }, { stops: { some: { locationId, type: { in: ['PICKUP', 'DELIVERY'] } } } }] }) },
+      select: { id: true, orderNumber: true, status: true, hubRelayLocationId: true, hubIntakeReview: true, serviceConfirmedAt: true,
+        stops: { where: { type: 'DELIVERY' }, orderBy: { sequence: 'desc' }, take: 1, select: { locationId: true } } } });
+      if (!order) throw new NotFoundException('Không tìm thấy đơn tại kho này.');
+      if (!view && order.stops[0]?.locationId !== locationId) {
+        return { orderNumber: order.orderNumber, role: order.hubRelayLocationId === locationId ? 'RELAY' : 'SOURCE' };
+      }
+      if (!view && order.status === 'CANCELLED') return { orderNumber: order.orderNumber, role: 'DESTINATION', state: 'CANCELLED', packages: [] };
+      const expected = await tx.package.findMany({ where: { orderId: order.id, status: { not: 'CANCELLED' } }, orderBy: { packageCode: 'asc' },
+        select: { id: true, packageCode: true, status: true, currentLocationId: true,
+          _count: { select: { warehouseReceiptItems: { where: { receipt: { locationId, receiptType: 'FROM_TRIP', status: 'DRAFT' } } } } },
+          warehouseReceiptItems: { where: { receipt: { locationId, receiptType: 'FROM_TRIP', status: 'CONFIRMED' } },
+            orderBy: [{ receipt: { receivedAt: { sort: 'desc', nulls: 'last' } } }, { createdAt: 'desc' }, { id: 'desc' }], take: 1,
+            select: { result: true, condition: true, receipt: { select: { receiptNumber: true } } } } } });
+      const review = readIntake(order.hubIntakeReview);
+      const packages = expected.map(pkg => {
+        const receipt = pkg.warehouseReceiptItems[0];
+        const result = receipt?.result ?? 'PENDING';
+        const atWarehouse = pkg.currentLocationId === locationId;
+        return { packageCode: pkg.packageCode, result, atWarehouse, damaged: receipt?.condition === 'DAMAGED',
+          pendingReceipt: pkg._count.warehouseReceiptItems > 0,
+          receiptNumber: receipt?.receipt.receiptNumber ?? null };
+      });
+      const receivedCount = packages.filter(pkg => pkg.result === 'RECEIVED' && pkg.atWarehouse).length;
+      const custodyCount = packages.filter(pkg => pkg.atWarehouse).length;
+      const pendingSource = !order.serviceConfirmedAt || (review && review.state !== 'ACCEPTED') ||
+        expected.some(pkg => pkg.status === 'DRAFT');
+      const state = pendingSource ? 'PENDING_SOURCE' : packages.length > 0 && receivedCount === packages.length ? 'COMPLETE' : 'INCOMPLETE';
+      return { orderNumber: order.orderNumber, role: view === 'temporary' ? 'TEMPORARY' : 'DESTINATION',
+        state, expectedCount: packages.length, receivedCount, custodyCount, packages };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  }
+
   async cancelSourceIntake(user: Principal, locationId: string, orderId: string, dto: HubCancelDto, key?: string) {
     return this.commands.run(user, 'HUB_WAREHOUSE_INTAKE_CANCEL', key, { locationId, orderId, ...dto },
       (tx, current) => this.requireIntakeOperator(tx, current, locationId), async (tx, commandId, current) => {
@@ -649,8 +719,9 @@ export class WarehousesService {
     const today = page.view === 'today';
     const now = new Date();
     const day = today ? { gte: getPlanningEpoch([], warehouse.timezone, now), lt: getNextDayPlanningEpoch([], warehouse.timezone, now) } : null;
+    const packageCode = page.packageCode?.trim();
     const where: Prisma.TripStopWhereInput = {
-      ...executableHubStop, locationId, trip: { ...hubExecutionTripFilter, status: { in: day
+      ...executableHubStop, locationId, trip: { ...hubExecutionTripFilter, status: { in: day || packageCode
         ? ['PLANNED', 'DISPATCHED', 'IN_PROGRESS', 'COMPLETED'] : ['PLANNED', 'DISPATCHED', 'IN_PROGRESS'] } },
       ...(day ? { OR: [
         { plannedArrivalTime: day }, { actualArrivalTime: day }, { actualDepartureTime: day },
@@ -658,6 +729,10 @@ export class WarehousesService {
         { plannedArrivalTime: null, stopType: 'DEPOT_END', trip: { plannedEndTime: day } },
       ] } : {}),
     };
+    const packageMatch = packageCode ? { packageCode: { equals: packageCode, mode: 'insensitive' as const } } : undefined;
+    const matchingStops: Prisma.TripStopWhereInput = packageMatch ? { ...where, tasks: { some: {
+      ...activeHubTask, action: 'UNLOAD', OR: [{ package: packageMatch }, { allocation: { package: packageMatch } }],
+    } } } : where;
     const pagination = { skip: (page.page - 1) * page.pageSize, take: page.pageSize };
     const include = { trip: { select: { id: true, tripNumber: true, status: true, version: true, approvedPlanVersion: true, hubRelayLeg: true,
         plannedStartTime: true, actualStartTime: true, plannedEndTime: today, vehicle: { select: { plateNumber: true, status: today } },
@@ -674,8 +749,8 @@ export class WarehousesService {
           order: { select: { id: true, orderNumber: true, hubCancelUnload: true } } } } } satisfies Prisma.TripStopInclude;
     const [total, items, visitIds] = page.pageBy === 'trip'
       ? await this.prisma.$transaction(async tx => {
-        const total = await tx.trip.count({ where: { stops: { some: where } } });
-        const trips = await tx.tripStop.groupBy({ by: ['tripId'], where, ...pagination,
+        const total = await tx.trip.count({ where: { stops: { some: matchingStops } } });
+        const trips = await tx.tripStop.groupBy({ by: ['tripId'], where: matchingStops, ...pagination,
           orderBy: [{ _min: { plannedArrivalTime: 'asc' } }, { tripId: 'asc' }] });
         const tripIds = trips.map(trip => trip.tripId);
         const stops = await tx.tripStop.findMany({ where: { ...where, tripId: { in: tripIds } }, include,
@@ -706,7 +781,7 @@ export class WarehousesService {
         }
         return [total, tripIds.flatMap(id => byTrip.get(id) ?? []), visits] as const;
       }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
-      : await this.prisma.$transaction([this.prisma.tripStop.count({ where }), this.prisma.tripStop.findMany({ where,
+      : await this.prisma.$transaction([this.prisma.tripStop.count({ where: matchingStops }), this.prisma.tripStop.findMany({ where: matchingStops,
         orderBy: [{ plannedArrivalTime: 'asc' }, { id: 'asc' }], ...pagination, include })]);
     return { total, items: hubJson(items.map(({ tasks, hubIncidents, ...stop }) => {
       const { plannedStartTime, actualStartTime, plannedEndTime, assignments, ...trip } = stop.trip;

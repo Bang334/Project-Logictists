@@ -749,10 +749,21 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
           return delivery;
         };
         const ready = (warehouse, token) => call('/orders/available-for-dispatch?transportMode=HUB_TO_HUB&branchId=' + warehouse.managingBranchId, token, undefined, 200, undefined, 'GET');
+        const temporary = (warehouse, token, detail = false, status = 200) => call(
+          `/warehouses/${warehouse.id}/destination-order${detail ? '' : 's'}?view=temporary&orderNumber=${encodeURIComponent(order.orderNumber)}`,
+          token, undefined, status, undefined, 'GET');
+        assert.equal((await temporary(source, sourceToken)).total, 0);
+        assert.equal((await temporary(destination, destToken)).total, 0);
+        await temporary(destination, sourceToken, true, 404);
         assert.equal((await ready(destination, outsideDispatcher)).some(row => row.id === order.id), false);
         const good = pkg => ({ packageId: pkg.id, result: 'RECEIVED', condition: 'GOOD' });
         const relayStop = await release(first, lead, dispatcher, source, sourceToken, destination, destToken,
           [...packages.slice(0, 2).map(good), { packageId: packages[2].id, result: 'MISSING', discrepancyReason: 'Fixture relay gap' }]);
+        const temporaryList = await temporary(destination, destToken);
+        assert.deepEqual(temporaryList.items, [{ orderNumber: order.orderNumber, expectedCount: 3, custodyCount: 2 }]);
+        const temporaryDetail = await temporary(destination, destToken, true);
+        assert.equal(temporaryDetail.role, 'TEMPORARY');
+        assert.equal(temporaryDetail.packages.filter(pkg => pkg.atWarehouse).length, 2);
         const offered = (await ready(destination, outsideDispatcher)).find(row => row.id === order.id);
         assert.equal(offered.hubRelayLeg, 'OUTBOUND');
         assert.deepEqual(new Set(offered.packages.map(p => p.id)), new Set(packages.slice(0, 2).map(p => p.id)));
@@ -765,6 +776,8 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         assert.equal(second.stops.find(s => s.stopType === 'DELIVERY').locationId, relayFinal.id);
         assert.equal(await db.allocation.count({ where: { tripId: second.id, legNumber: 2 } }), 2);
         await release(second, secondLead, outsideDispatcher, destination, destToken, relayFinal, finalToken, packages.slice(0, 2).map(good));
+        assert.equal((await temporary(destination, destToken)).total, 0);
+        assert.equal((await temporary(relayFinal, finalToken)).total, 0);
         assert.equal((await db.order.findUniqueOrThrow({ where: { id: order.id } })).status, 'IN_TRANSIT');
         assert.equal(await db.package.count({ where: { orderId: order.id, status: 'DELIVERED', currentLocationId: relayFinal.id } }), 2);
         assert.equal((await db.package.findUniqueOrThrow({ where: { id: packages[2].id } })).currentTripId, first.id);
@@ -1154,6 +1167,32 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         await call(receiptPath, driverToken, receiptBody, 403);
         const receipt = await call(receiptPath, destToken, receiptBody, 201);
         await call(receiptPath, destToken, receiptBody, 409);
+        const lookupOrder = location => `/warehouses/${location.id}/destination-order?orderNumber=${encodeURIComponent(order.orderNumber)}`;
+        const destinationList = (location, token, status = 200) => call(
+          `/warehouses/${location.id}/destination-orders?pageSize=1&orderNumber=${encodeURIComponent(order.orderNumber.toLowerCase())}`,
+          token, undefined, status, undefined, 'GET');
+        const destinationLookup = () => call(lookupOrder(destination), destToken, undefined, 200, undefined, 'GET');
+        const packageCode = (await db.package.findUniqueOrThrow({ where: { id: packages[0].id } })).packageCode;
+        const tripSearch = (location, code, token) => call(
+          `/warehouses/${location.id}/stops?pageBy=trip&pageSize=1&packageCode=${encodeURIComponent(code)}`, token, undefined, 200, undefined, 'GET');
+        const draftLookup = await destinationLookup();
+        assert.equal(draftLookup.role, 'DESTINATION');
+        assert.equal(draftLookup.state, 'INCOMPLETE');
+        assert.equal(draftLookup.expectedCount, packages.length);
+        assert.equal(draftLookup.receivedCount, 0);
+        assert.ok(draftLookup.packages.every(pkg => pkg.result === 'PENDING' && pkg.pendingReceipt));
+        assert.deepEqual(await destinationList(destination, destToken), { total: 1, page: 1, pageSize: 1,
+          items: [{ orderNumber: order.orderNumber, expectedCount: packages.length, custodyCount: 0 }] });
+        assert.equal((await destinationList(source, sourceToken)).total, 0);
+        await destinationList(destination, sourceToken, 404);
+        assert.deepEqual(await call(lookupOrder(source), sourceToken, undefined, 200, undefined, 'GET'),
+          { role: 'SOURCE', orderNumber: order.orderNumber });
+        await call(lookupOrder(destination), sourceToken, undefined, 404, undefined, 'GET');
+        const foundTrip = await tripSearch(destination, packageCode, destToken);
+        assert.equal(foundTrip.total, 1);
+        assert.ok(foundTrip.items.some(stop => stop.id === delivery.id));
+        assert.equal((await tripSearch(source, packageCode, sourceToken)).total, 0);
+        assert.equal((await tripSearch(destination, packageCode + '-UNKNOWN', destToken)).total, 0);
         const readDelivery = async () => {
           const page = await call('/warehouses/' + destination.id + '/stops?pageBy=trip', destToken, undefined, 200, undefined, 'GET');
           return page.items.find(stop => stop.id === delivery.id);
@@ -1164,6 +1203,12 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         assert.ok(waiting.tasks.some(task => task.package?.order?.orderNumber === order.orderNumber));
         assert.equal((await readFinish()).finishReadiness.canFinish, false);
         await call(receiptPath + '/' + receipt.id + '/confirm', destToken, { version: receipt.version }, 201);
+        const destinationOrder = await destinationLookup();
+        assert.equal(destinationOrder.state, 'COMPLETE');
+        assert.equal(destinationOrder.receivedCount, packages.length);
+        assert.equal(destinationOrder.custodyCount, packages.length);
+        assert.ok(destinationOrder.packages.every(pkg => pkg.result === 'RECEIVED' && pkg.receiptNumber === receipt.receiptNumber));
+        assert.equal((await destinationList(destination, destToken)).items[0].custodyCount, packages.length);
         const receivedStop = await readDelivery();
         assert.equal(receivedStop.receiptDraft, null);
         assert.equal(receivedStop.status, 'COMPLETED');
@@ -1178,6 +1223,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         await call(milestone(destination, delivery, 'depart'), destToken, { version: received.version, visit: true }, 404);
         const finished = await call(tripPath + '/finish', driverToken, { version: received.version }, 201);
         assert.equal(finished.status, 'COMPLETED');
+        assert.equal((await tripSearch(destination, packageCode, destToken)).total, 1);
         const completed = await readFinish();
         assert.equal(completed.trip.status, 'COMPLETED');
         assert.equal(completed.finishReadiness.reasonCode, 'TRIP_ALREADY_COMPLETED');
@@ -1539,6 +1585,13 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       await complete(destToken, current.version, 403);
       if (mode !== 'foreign-branch-end') await complete(dispatcher, current.version, 409);
       if (mode === 'spatial') {
+        const lookup = await get(`/warehouses/${destination.id}/destination-order?orderNumber=${encodeURIComponent(order.orderNumber)}`, destToken);
+        assert.equal(lookup.state, 'INCOMPLETE');
+        assert.deepEqual([lookup.receivedCount, lookup.custodyCount, lookup.expectedCount], [2, 2, 3]);
+        const byCode = new Map(lookup.packages.map(pkg => [pkg.packageCode, pkg]));
+        assert.equal(byCode.get(cargo[1].packageCode).result, 'MISSING');
+        assert.equal(byCode.get(cargo[1].packageCode).atWarehouse, false);
+        assert.equal(byCode.get(cargo[2].packageCode).damaged, true);
         await visit(delivery, 'depart', current.version, 409);
         await visit(endStop, 'arrive', current.version, 409);
         assert.equal(await db.resourceReservation.count({ where: { tripId: trip.id, status: 'ACTIVE' } }), 2);

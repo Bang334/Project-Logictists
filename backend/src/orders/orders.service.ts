@@ -65,11 +65,46 @@ export class OrdersService {
     return { AND: [newDispatchOrderWhere, automaticHubOrderScope(pickupBranchId)] };
   }
 
+  async manualDispatchPage(user: Principal, branchId: string, limit: number, offset: number) {
+    const branch = requireBranch(user, 'trips.plan', branchId);
+    branchFilter(user, 'orders.read', branch);
+    return this.prisma.$transaction(async tx => {
+      const routes = await hubDispatchRouteFilters(tx, new Date());
+      const scope = withOperationalOrders(await hubDemoCohort(tx, routes.direct));
+      const groups: { where: Prisma.OrderWhereInput; packages?: Prisma.PackageWhereInput; kind: 'origin' | 'relay' | 'recovery' }[] = [
+        { kind: 'origin', where: { AND: [newDispatchOrderWhere, hubOrderWhere, routes.fromOrigin, scope,
+          { OR: [{ hubRelayLocationId: null }, { hubRelayLocationId: { not: null }, branchId: branch }] }] } },
+        { kind: 'relay', where: { AND: [relayOrdersReady(branch), routes.fromRelay, scope] }, packages: relayPackageReady },
+        { kind: 'recovery', where: { AND: [recoveryOrdersReady(branch), routes.direct, scope] }, packages: recoveryPackageReady },
+      ];
+      const sizes = await Promise.all(groups.map(group => tx.order.count({ where: group.where })));
+      const items: ReturnType<typeof serializeHubReadyOrder>[] = [];
+      let skip = offset;
+      for (const [index, group] of groups.entries()) {
+        if (items.length === limit) break;
+        if (skip >= sizes[index]) { skip -= sizes[index]; continue; }
+        const select = group.packages ? { ...hubReadyOrderSelect, items: { ...hubReadyOrderSelect.items,
+          select: { ...hubReadyOrderSelect.items.select, packages: { ...hubReadyOrderSelect.items.select.packages, where: group.packages } },
+        } } : hubReadyOrderSelect;
+        const rows = await tx.order.findMany({ where: group.where, select, skip, take: limit - items.length,
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+        items.push(...rows.map(row => serializeHubReadyOrder(row, group.kind === 'relay', group.kind === 'recovery')));
+        skip = 0;
+      }
+      return { items, totalCount: sizes.reduce((a, b) => a + b, 0) };
+    }, READ_REPEATABLE_TX_OPTIONS);
+  }
+
   async getAvailableForDispatch(user: Principal, branchId?: string, transportMode?: 'HUB_TO_HUB', automatic = false) {
     const orderBranch = branchFilter(user, 'orders.read', branchId);
     const orderBy: Prisma.OrderOrderByWithRelationInput[] = [{ createdAt: 'asc' }, { id: 'asc' }];
     const relayBranch = typeof orderBranch.equals === 'string' ? orderBranch.equals
       : Array.isArray(orderBranch.in) && orderBranch.in.length === 1 ? orderBranch.in[0] : undefined;
+    if (!automatic && transportMode && relayBranch && hasPermission(user, 'trips.plan', relayBranch)) {
+      const page = await this.manualDispatchPage(user, relayBranch, 500, 0);
+      if (page.totalCount > 500) throw new BadRequestException('Có hơn 500 đơn/chặng chờ lập chuyến.');
+      return page.items;
+    }
     const hubScope: Prisma.OrderWhereInput = automatic ? this.automaticDispatchWhere(user, branchId) : {
       AND: [newDispatchOrderWhere, hubOrderWhere, {
         ...(hasPermission(user, 'trips.plan', branchId) ? {} : { branchId: orderBranch }),
@@ -85,21 +120,6 @@ export class OrdersService {
           automatic ? configuredAutomaticDemoOrders() ?? cohort ?? {} : manualScope] },
         select: hubReadyOrderSelect, orderBy, take: 501,
       });
-      if (!automatic && transportMode && relayBranch && hasPermission(user, 'trips.plan', relayBranch)) {
-        const selectSubset = (where: Prisma.OrderWhereInput, packages: Prisma.PackageWhereInput) => tx.order.findMany({
-          where, orderBy, take: 501,
-          select: { ...hubReadyOrderSelect, items: { ...hubReadyOrderSelect.items, select: { ...hubReadyOrderSelect.items.select,
-            packages: { ...hubReadyOrderSelect.items.select.packages, where: packages },
-          } } },
-        });
-        const [inbound, outbound, recovery] = await Promise.all([hubOrders,
-          selectSubset({ AND: [relayOrdersReady(relayBranch), routes.fromRelay, manualScope] }, relayPackageReady),
-          selectSubset({ AND: [recoveryOrdersReady(relayBranch), routes.direct, manualScope] }, recoveryPackageReady),
-        ]);
-        if (inbound.length + outbound.length + recovery.length > 500) throw new BadRequestException('Có hơn 500 đơn/chặng chờ lập chuyến.');
-        return [...inbound.map(row => serializeHubReadyOrder(row)), ...outbound.map(row => serializeHubReadyOrder(row, true)),
-          ...recovery.map(row => serializeHubReadyOrder(row, false, true))];
-      }
       const [hubRows, legacyRows] = await Promise.all([hubOrders, transportMode || automatic ? [] : tx.order.findMany({
         where: { AND: [newDispatchOrderWhere, { NOT: hubOrderWhere, branchId: orderBranch }] },
         include: orderInclude, orderBy, take: 501,

@@ -41,6 +41,7 @@ Tiền tố chung theo cấu hình hiện tại của server. `page` mặc đị
 |---|---|
 | `GET /hub/orders` | Danh sách yêu cầu trong phạm vi sửa/xem gốc hoặc khách sở hữu |
 | `GET /hub/orders/ready` | Hàng đợi liên kho READY toàn mạng, có phân trang, cần `trips.plan`. Chỉ hiện đơn có tuyến còn hiệu lực ở chặng xuất phát từ kho nguồn. |
+| `GET /orders/available-for-dispatch?transportMode=HUB_TO_HUB&dispatchMode=MANUAL&branchId=…&limit=250&offset=0` | Cần quyền đọc đơn và lập chuyến tại chi nhánh cụ thể. Trả mảng theo thứ tự đơn từ kho nguồn toàn mạng, chặng trung chuyển và phần hàng cần lập lại theo quyền chi nhánh. Header `X-Total-Count` đếm toàn hàng đợi. Web tải lại khi tổng thay đổi hoặc trùng mã định danh giữa các trang theo thao tác Thử lại. |
 | `GET /orders/available-for-dispatch?transportMode=HUB_TO_HUB&dispatchMode=AUTOMATIC&branchId=…` | Danh sách xem trước và số tổng của điều phối tự động. Lọc theo tuyến đang hiệu lực và kho lấy hàng của chi nhánh đã chọn. `branchId=ALL` cần quyền tối ưu toàn công ty. Bàn lập chuyến thủ công kiểm tra tuyến riêng cho từng chặng trung chuyển. |
 | `GET /drivers/available?transportMode=HUB_TO_HUB&at=…` | Danh sách ứng viên có ca và không nghỉ phép đã duyệt tại thời điểm bắt đầu, gửi giờ có múi giờ. Nếu thiếu `at` dùng thời điểm hiện tại. Khi lập hoặc phát hành chuyến, API tiếp tục kiểm tra toàn bộ khoảng lịch thực hiện. |
 | `POST /hub/orders` | Tạo yêu cầu nháp |

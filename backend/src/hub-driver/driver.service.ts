@@ -17,6 +17,7 @@ import { driverIdentity, hubTripWhere, primary, singleOwner } from './driver.sco
 import { releaseRejectedDriverReservation } from './driver-reservation';
 import { driverGpsFreshnessMs, driverTimestampFutureToleranceMs, GpsBatchDto, GpsSample, normalizeGpsBatch } from './gps.boundary';
 import { incidentPage, IncidentPage, incidentTime, ReportTripIncident } from './trip-incidents';
+import { checkProofAction, proofPermissions } from './package-proof-policy';
 import { verifyPhoto } from './photo-validation';
 import { PrivateDriverProofStorage } from './private-proof-storage';
 import { readDriverPublishedPlan } from './published-plan';
@@ -434,6 +435,8 @@ export class HubDriverService {
 
   async photo(actor: Principal, tripId: string, executionId: string, dto: DriverPackagePhotoDto, bytes: Buffer, key?: string) {
     const claim = verifyPhoto(bytes, dto, maxDriverPhotoBytes);
+    const purpose = dto.purpose ?? 'HANDOVER';
+    if (purpose === 'INCIDENT' && dto.replacesId) throw new BadRequestException({ code: 'INCIDENT_REPLACEMENT_FORBIDDEN' });
     const capturedAt = new Date(dto.capturedAt);
     const kind = 'HUB_DRIVER_PACKAGE_PHOTO';
     const proofId = randomUUID();
@@ -446,22 +449,16 @@ export class HubDriverService {
       }, async (tx, commandId, current) => {
         const { data, lease, now } = await this.activeLease(tx, current, tripId, executionId);
         this.verifyVersions(data, lease.assignmentId, dto);
-        const target = await this.packageTarget(tx, tripId, dto);
+        await this.packageTarget(tx, tripId, dto);
         if (capturedAt < lease.startedAt || capturedAt > now || !Number.isFinite(+capturedAt)) {
           throw new BadRequestException({ code: 'INVALID_PHOTO_TIME' });
         }
-        if (target.tripStop.actualDepartureTime || (target.action === 'UNLOAD' && await tx.warehouseReceiptItem.count({ where: {
-          packageId: dto.packageId, receipt: { tripStopId: dto.stopId, receiptType: 'FROM_TRIP', status: 'CONFIRMED' },
-        } }))) throw new ConflictException({ code: 'PACKAGE_HANDOVER_ALREADY_RECORDED' });
-        const scopedProof = { stopTaskId: dto.taskId, packageId: dto.packageId, allocationId: dto.allocationId };
-        const active = await tx.driverPackageProof.findMany({ where: { ...scopedProof, uploadStatus: 'UPLOADED', replacement: null }, take: 2,
-          select: { id: true, executionSession: { select: { assignmentId: true, authSession: { select: { userId: true } } } } },
-        });
-        if (active.length > 1 || active[0]?.id !== (dto.replacesId ?? undefined)) {
+        const allowed = await checkProofAction(tx, tripId, current.id, lease.assignmentId, dto, purpose === 'INCIDENT');
+        if (!allowed.arrivedAt || capturedAt < allowed.arrivedAt) throw new BadRequestException({ code: 'INVALID_PHOTO_TIME' });
+        if (purpose === 'HANDOVER' && allowed.handoverProofId !== (dto.replacesId ?? null)) {
           throw new ConflictException({ code: 'ACTIVE_PROOF_CHANGED' });
         }
-        if (active[0] && (active[0].executionSession.assignmentId !== lease.assignmentId ||
-          active[0].executionSession.authSession.userId !== current.id)) throw new NotFoundException({ code: 'DRIVER_PROOF_NOT_FOUND' });
+        const scopedProof = { stopTaskId: dto.taskId, packageId: dto.packageId, allocationId: dto.allocationId, purpose };
         await this.storage.write(storageKey, bytes);
         writing = true;
         if (lease.expiresAt <= await this.clock(tx)) throw new ForbiddenException({ code: 'TRACKING_SCOPE_DENIED' });
@@ -488,23 +485,58 @@ export class HubDriverService {
     }
   }
 
-  async readProof(actor: Principal, tripId: string, executionId: string, proofId: string) {
+  private async photoOwner(tx: Prisma.TransactionClient, actor: Principal, tripId: string) {
+    const data = await this.scope(tx, actor, tripId);
+    if (!['ACCEPTED', 'COMPLETED'].includes(data.assignment.status)) throw new NotFoundException({ code: 'ASSIGNMENT_NOT_FOUND' });
+    return data;
+  }
+
+  async proofReadiness(actor: Principal, tripId: string) {
     return this.prisma.$transaction(async tx => {
-      const { lease } = await this.activeLease(tx, actor, tripId, executionId);
+      const data = await this.photoOwner(tx, actor, tripId);
+      const tracking = await this.tracking(tx, actor, data);
+      const locked = data.trip.status === 'COMPLETED' ? 'TRIP_ALREADY_COMPLETED' : tracking.session ? null : 'TRACKING_SCOPE_DENIED';
+      return { tripVersion: data.trip.version, assignmentVersion: data.assignment.version,
+        items: await proofPermissions(tx, tripId, actor.id, data.assignment.id, locked) };
+    }, snapshot);
+  }
+
+  async proofHistory(actor: Principal, tripId: string, page: DriverPageDto) {
+    return this.prisma.$transaction(async tx => {
+      const { assignment } = await this.photoOwner(tx, actor, tripId);
+      const where = { uploadStatus: 'UPLOADED', executionSession: { tripId, assignmentId: assignment.id,
+        authSession: { userId: actor.id } } } satisfies Prisma.DriverPackageProofWhereInput;
+      const rows = await tx.driverPackageProof.findMany({ where, orderBy: [{ uploadedAt: 'desc' }, { id: 'desc' }],
+        skip: page.offset, take: page.limit, select: { id: true, purpose: true, stopTaskId: true, packageId: true,
+          allocationId: true, capturedAt: true, uploadedAt: true, supersedesId: true, replacement: { select: { id: true } },
+          stopTask: { select: { tripStopId: true, action: true } },
+          incidentEvents: { select: { id: true, incidentId: true, occurredAt: true }, orderBy: { occurredAt: 'asc' } },
+        } });
+      return { ...page, total: await tx.driverPackageProof.count({ where }),
+        items: rows.map(({ replacement, stopTask, ...row }) => ({ ...row, stopId: stopTask.tripStopId,
+          action: stopTask.action, isCurrent: !replacement })) };
+    }, snapshot);
+  }
+
+  async readProof(actor: Principal, tripId: string, executionId: string | null, proofId: string) {
+    const result = await this.prisma.$transaction(async tx => {
+      const assignmentId = executionId ? (await this.activeLease(tx, actor, tripId, executionId)).lease.assignmentId
+        : (await this.photoOwner(tx, actor, tripId)).assignment.id;
       const result = await tx.driverPackageProof.findFirst({ where: { id: proofId, uploadStatus: 'UPLOADED',
-        executionSession: { tripId, assignmentId: lease.assignmentId, authSession: { userId: actor.id } },
+        executionSession: { tripId, assignmentId, authSession: { userId: actor.id } },
       } });
       if (!result) throw new NotFoundException({ code: 'DRIVER_PROOF_NOT_FOUND' });
-      const bytes = await this.storage.read(result.storageKey);
-      verifyPhoto(bytes, { size: result.sizeBytes, mime: result.mediaType, sha256: result.sha256 }, maxDriverPhotoBytes);
-      return { bytes, mime: result.mediaType };
-    });
+      return result;
+    }, snapshot);
+    const bytes = await this.storage.read(result.storageKey);
+    verifyPhoto(bytes, { size: result.sizeBytes, mime: result.mediaType, sha256: result.sha256 }, maxDriverPhotoBytes);
+    return { bytes, mime: result.mediaType };
   }
 
   async listProofs(actor: Principal, tripId: string, executionId: string) {
     return this.prisma.$transaction(async tx => {
       const { lease } = await this.activeLease(tx, actor, tripId, executionId);
-      return tx.driverPackageProof.findMany({ where: { uploadStatus: 'UPLOADED', replacement: null,
+      return tx.driverPackageProof.findMany({ where: { purpose: 'HANDOVER', uploadStatus: 'UPLOADED', replacement: null,
         executionSession: { tripId, assignmentId: lease.assignmentId, authSession: { userId: actor.id } },
       }, orderBy: [{ uploadedAt: 'asc' }, { id: 'asc' }],
       select: { id: true, stopTaskId: true, packageId: true, allocationId: true, uploadedAt: true } });
@@ -530,10 +562,22 @@ export class HubDriverService {
             observedAt.getTime() > now.getTime() + driverTimestampFutureToleranceMs) {
           throw new BadRequestException({ code: 'INVALID_INCIDENT_TIME' });
         }
-        if (dto.proofId && !await tx.driverPackageProof.findFirst({ where: { id: dto.proofId, stopTaskId: dto.taskId,
-          packageId: dto.packageId, allocationId: dto.allocationId, uploadStatus: 'UPLOADED',
-          executionSession: { assignmentId: lease.assignmentId, tripId, authSession: { userId: current.id } },
-        }, select: { id: true } })) throw new NotFoundException({ code: 'DRIVER_PROOF_NOT_FOUND' });
+        const allowed = await checkProofAction(tx, tripId, current.id, lease.assignmentId, dto, true);
+        if (!allowed.arrivedAt || observedAt < allowed.arrivedAt) throw new BadRequestException({ code: 'INVALID_INCIDENT_TIME' });
+        if (dto.proofId) {
+          const proof = await tx.driverPackageProof.findFirst({ where: { id: dto.proofId, stopTaskId: dto.taskId,
+            packageId: dto.packageId, allocationId: dto.allocationId, uploadStatus: 'UPLOADED',
+            executionSession: { assignmentId: lease.assignmentId, tripId, authSession: { userId: current.id } },
+          }, select: { purpose: true, executionSessionId: true, incidentEvents: { take: 1, select: { id: true } } } });
+          // v23 may reference the current handover photo while the handover is still open.
+          if (!proof || proof.executionSessionId !== executionId ||
+            (proof.purpose === 'HANDOVER' && (allowed.handoverLockedReason || allowed.handoverProofId !== dto.proofId))) {
+            throw new NotFoundException({ code: 'DRIVER_PROOF_NOT_FOUND' });
+          }
+          if (proof.purpose === 'INCIDENT' && proof.incidentEvents.length) {
+            throw new ConflictException({ code: 'INCIDENT_PROOF_ALREADY_USED' });
+          }
+        }
         const identity = { stopId: dto.stopId, packageId: dto.packageId };
         const existing = await tx.hubIncident.findUnique({ where: { stopId_packageId: identity } });
         if ((existing?.version ?? 0) !== dto.expectedIncidentVersion) throw new ConflictException({ code: 'VERSION_CONFLICT' });

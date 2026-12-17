@@ -24,6 +24,8 @@ class Page {
   @Type(() => Number) @IsInt() @Min(1) @Max(100) pageSize = 20;
 }
 export class ProofQuery extends Page {
+  @IsOptional() @IsIn(['HISTORY']) view?: 'HISTORY';
+  @IsOptional() @IsIn(['HANDOVER','INCIDENT']) purpose?: 'HANDOVER' | 'INCIDENT';
   @IsOptional() @IsUUID() stopId?: string;
   @IsOptional() @IsUUID() taskId?: string;
   @IsOptional() @IsUUID() packageId?: string;
@@ -35,6 +37,12 @@ export class IncidentPage extends Page {
   @IsOptional() @IsIn(kinds) kind?: string;
 }
 
+export class ReportInboxQuery extends IncidentPage {
+  @IsOptional() @IsUUID() branchId?: string;
+  @IsOptional() @IsIn(['ACTIVE', 'URGENT']) priority?: 'ACTIVE' | 'URGENT';
+  @IsOptional() @IsString() @MaxLength(100) search?: string;
+}
+
 export async function incidentPage(tx: Prisma.TransactionClient, scope: Prisma.TripIncidentWhereInput, q: IncidentPage, web = false) {
   const where = { ...scope, status: q.status, kind: q.kind };
   const total = await tx.tripIncident.count({ where });
@@ -43,7 +51,7 @@ export async function incidentPage(tx: Prisma.TransactionClient, scope: Prisma.T
     select: { id:true, tripId:true, kind:true, continuation:true, note:true, locationNote:true, observedAt:true,
       receivedAt:true, status:true, version:true, acknowledgedAt:true, resolvedAt:true,
       ...(web ? { vehicle:{ select:{ plateNumber:true } }, assignment:{ select:{ driver:{select:{fullName:true}} } },
-        trip:{ select:{tripNumber:true} } } : {}),
+        trip:{ select:{tripNumber:true, managingBranchId:true, managingBranch:{select:{name:true}}} } } : {}),
       events:{ orderBy:{ version:'desc' }, take:1, select:{ driverMessage:true } } } });
   return { page:q.page, pageSize:q.pageSize, total, items: rows.map(({events,...row}) =>
     ({...row, latestDriverMessage: events[0]?.driverMessage ?? null})) };

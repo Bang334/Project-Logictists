@@ -2376,6 +2376,7 @@ model TripIncidentEvent {
 }
 
 model DriverPackageProof {
+  purpose            String @default("HANDOVER")
   id                 String   @id @default(uuid())
   executionSessionId String
   executionSession   DriverExecutionSession @relation(fields: [executionSessionId], references: [id], onDelete: Restrict)

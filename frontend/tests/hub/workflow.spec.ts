@@ -265,7 +265,7 @@ test('warehouse cancels declined freight and records the physical return', async
   await declined.getByRole('button', { name: cancelAction }).click();
   await page.getByRole('button', { name: 'Hủy đơn', exact: true }).click();
   await expect(declined).toHaveCount(0);
-  await page.getByRole('tab', { name: 'Kiện tại kho' }).click();
+  await page.getByRole('button', { name: 'Kiện tại kho', exact: true }).click();
   const held = page.getByRole('row').filter({ hasText: 'PKG-DECLINED' });
   await expect(held.getByText('Chờ trả khách')).toBeVisible();
   await held.getByRole('button', { name: 'Trả kiện cho khách' }).click();
@@ -1729,7 +1729,7 @@ test('warehouse web workflow with mock API: measurements, failed confirmation/re
   expect(state.confirmations[0].key).toMatch(/^[0-9a-f-]{36}$/);
   expect(state.writes.find(w => w.path.endsWith('/receipts'))?.body).toMatchObject({ receiptType: 'FROM_SHIPPER', handedOverByName: 'Người giao thực tế' });
   expect(state.writes.find(w => w.path.endsWith('/receipts'))?.body.items).toEqual([{ packageId, result: 'RECEIVED', condition: 'GOOD' }]);
-  await page.reload(); await page.getByRole('tab', { name: 'Kiện tại kho' }).click();
+  await page.reload(); await page.getByRole('button', { name: 'Kiện tại kho', exact: true }).click();
   await expect(page.getByText('PKG-TEST', { exact: true })).toBeVisible(); await expect(page.getByText('READY', { exact: true })).toBeVisible();
   const searchRequest = page.waitForRequest(request => {
     const url = new URL(request.url());

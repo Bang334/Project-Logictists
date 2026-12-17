@@ -10,6 +10,8 @@ const { expireDriverGps, cleanOrphanDriverPhotos } = require('../scripts/hub-dri
 
 test('TV3 Driver authority, GPS, private PHOTO and package incident on shared PostgreSQL', { timeout: 90_000 }, async () => {
   configure();
+  process.env.DRIVER_PROOF_SUPABASE_URL = '';
+  process.env.DRIVER_PROOF_SUPABASE_KEY = '';
   process.env.DRIVER_PROOF_STORAGE_ROOT = await mkdtemp(join(tmpdir(), 'tv3-proof-qa-'));
   const db = new PrismaClient();
   let app;
@@ -137,6 +139,20 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
     const list = await request(reports,200,dispatcher);
     assert.equal(list.total,1);
     assert.equal(list.items[0].continuation,'STOP_REQUIRED');
+    const inbox = '/hub/trip-incidents';
+    const urgent = await request(inbox+'?priority=URGENT&pageSize=1',200,dispatcher);
+    assert.equal(urgent.counts.open,1);
+    const filtered = await request('/trip-monitoring?search=unrelated-search',200,dispatcher);
+    assert.equal(filtered.total,0);
+    assert.equal(filtered.activeReportTotal,1);
+    assert.equal((await request('/trip-monitoring',200,otherBranch)).activeReportTotal,0);
+    assert.equal(urgent.counts.urgent,1);
+    assert.equal(urgent.items[0].trip.managingBranchId,branch.id);
+    assert.equal(urgent.items[0].id,created.id);
+    assert.equal((await request(inbox,200,otherBranch)).total,0);
+    await request(inbox+'?branchId='+branch.id,403,otherBranch);
+    await request(inbox,403,owner.token);
+    assert.equal((await request(inbox+'?kind=ACCIDENT',200,dispatcher)).total,0);
     const actions = reports + '/' + created.id + '/actions';
     const ack = {action:'ACKNOWLEDGE',version:1,driverMessage:'Received'};
     await request(actions,409,dispatcher,{...ack,action:'RESOLVE'});
@@ -145,6 +161,11 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
     assert.equal(race.filter(r=>r.code==='VERSION_CONFLICT').length,1);
     const resolved = await request(actions,201,dispatcher,{action:'RESOLVE',version:2,driverMessage:'Repaired'});
     assert.equal(resolved.version,3);
+    const closed = await request(inbox+'?priority=ACTIVE',200,dispatcher);
+    assert.equal(closed.total,0);
+    assert.equal(closed.counts.urgent,0);
+    assert.equal(closed.counts.resolved,1);
+    assert.equal((await request(inbox+'?status=RESOLVED&search='+trip.tripNumber,200,dispatcher)).total,1);
     const feedback = (await request(route+'/trip-incidents',200,owner.token)).items[0];
     assert.equal(feedback.latestDriverMessage,'Repaired');
     assert.equal(feedback.status,'RESOLVED');
@@ -200,6 +221,12 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
     };
     const proofs = active + '/proofs';
     assert.equal((await request(proofs, 400, owner.token, photoForm({ sha256: '0'.repeat(64) }))).code, 'PHOTO_HASH_MISMATCH');
+    const readiness = async id => (await request(route+'/proof-readiness',200,owner.token)).items.find(r=>r.taskId===id);
+    assert.equal((await readiness(target.taskId)).handoverLockedReason,'HUB_VISIT_ARRIVAL_REQUIRED');
+    await request(proofs,409,owner.token,photoForm());
+    await db.package.updateMany({where:{id:{in:[target.packageId,another.packageId]}},data:{status:'ALLOCATED',currentLocationId:origin.id}});
+    await db.tripStop.update({where:{id:stop.id},data:{actualArrivalTime: new Date(execution.startedAt),status:'ARRIVED'}});
+    assert.equal((await readiness(target.taskId)).canUploadHandoverPhoto,true);
     const photoKey = randomUUID(), racingPhotoKey = randomUUID();
     const [photo, photoConflict] = await Promise.all([
       request(proofs, [201, 409], owner.token, photoForm(), photoKey),
@@ -269,6 +296,44 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
     await utimes(orphan, yesterday, yesterday);
     assert.equal(await cleanOrphanDriverPhotos(db, process.env.DRIVER_PROOF_STORAGE_ROOT), 1);
     assert.equal((await readdir(process.env.DRIVER_PROOF_STORAGE_ROOT)).length, 3);
+    const unloadStop = await db.tripStop.create({data:{...at(destination),sequence:2,tripId:trip.id,stopType:'DELIVERY'}});
+    const unload = await db.stopTask.create({data:{tripStopId:unloadStop.id,orderId:order.id,allocationId:target.allocationId,
+      packageId:target.packageId,action:'UNLOAD',plannedQuantity:1}});
+    const unloadTarget={...target,stopId:unloadStop.id,taskId:unload.id};
+    await request(proofs,409,owner.token,photoForm(unloadTarget));
+    await db.package.update({where:{id:target.packageId},data:{currentLocationId:null,currentTripId:trip.id,status:'LOADED'}});
+    await db.stopTask.update({where:{id:target.taskId},data:{actualQuantity:1}});
+    await db.tripStop.update({where:{id:stop.id},data:{status:'COMPLETED'}});
+    assert.equal((await readiness(target.taskId)).canReplaceHandoverPhoto,true);
+    await db.tripStop.update({where:{id:stop.id},data:{actualDepartureTime:new Date()}});
+    assert.equal((await request(proofs,409,owner.token,photoForm({replacesId:third.evidenceId}))).code,'PACKAGE_HANDOVER_ALREADY_RECORDED');
+    assert.deepEqual(await request(proofs,201,owner.token,photoForm(),photo.evidenceId ? photoKey : racingPhotoKey),initial);
+    assert.equal((await readiness(target.taskId)).canReportDamage,true);
+    await request(proofs,400,owner.token,photoForm({purpose:'INCIDENT',replacesId:third.evidenceId}));
+    const incidentPhotoKey=randomUUID(), damage={purpose:'INCIDENT',capturedAt:new Date().toISOString()};
+    const evidence=await request(proofs,201,owner.token,photoForm(damage),incidentPhotoKey);
+    assert.equal(evidence.purpose,'INCIDENT');
+    assert.deepEqual(await request(proofs,201,owner.token,photoForm(damage),incidentPhotoKey),evidence);
+    assert.equal((await request(proofs,200,owner.token))[0].id,third.evidenceId);
+    assert.equal((await request(web,200,dispatcher)).total,1);
+    const damaged={...report,proofId:evidence.evidenceId,expectedIncidentVersion:append.version,observedAt:new Date().toISOString()};
+    const recorded=await request(incidentRoute,201,owner.token,damaged);
+    assert.equal((await request(incidentRoute,409,owner.token,{...damaged,expectedIncidentVersion:recorded.version})).code,'INCIDENT_PROOF_ALREADY_USED');
+    await request(incidentRoute,201,owner.token,{...damaged,expectedIncidentVersion:recorded.version,proofId:undefined});
+    const linked=await request(web+'?purpose=INCIDENT',200,dispatcher);
+    assert.equal(linked.total,1);
+    assert.equal(linked.items[0].incidentEvents[0].id,recorded.eventId);
+    assert.equal((await request(web+'?view=HISTORY',200,dispatcher)).total,4);
+    assert.deepEqual(await request(image+'?view=HISTORY',200,dispatcher),pixels);
+    await request(image+'?view=HISTORY',404,otherBranch);
+    await db.tripStop.update({where:{id:unloadStop.id},data:{actualArrivalTime:new Date(),status:'ARRIVED'}});
+    assert.equal((await readiness(target.taskId)).canReportDamage,false);
+    assert.equal((await readiness(unload.id)).canUploadHandoverPhoto,true);
+    const drop=await request(proofs,201,owner.token,photoForm({...unloadTarget,capturedAt:new Date().toISOString()}));
+    await db.stopTask.update({where:{id:unload.id},data:{actualQuantity:1}});
+    await db.package.update({where:{id:target.packageId},data:{currentTripId:null,currentLocationId:destination.id,status:'DELIVERED'}});
+    await request(proofs,409,owner.token,photoForm({...unloadTarget,replacesId:drop.evidenceId}));
+    assert.equal((await readiness(unload.id)).canReportDamage,false);
     const oldReceivedAt = new Date(Date.now() - 31 * 86_400_000);
     await db.gpsEvent.updateMany({ where: { executionSessionId: execution.id, sequence: 1n }, data: { receivedAt: oldReceivedAt } });
     assert.ok(await expireDriverGps(db, 30) >= 1);
@@ -293,6 +358,12 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
     assert.notEqual(next.execution.id, execution.id);
     assert.ok((await db.driverExecutionSession.findUniqueOrThrow({ where: { id: execution.id } })).revokedAt);
     assert.equal(await db.gpsEvent.count({ where: { executionSessionId: next.execution.id } }), 0);
+    await db.trip.update({where:{id:trip.id},data:{status:'COMPLETED',actualStartTime:from,actualEndTime:new Date()}});
+    assert.equal((await request(route+'/proof-history',200,fresh)).total,5);
+    await request(route+'/proof-history',404,other.token);
+    assert.deepEqual(await request(route+'/proof-history/'+evidence.evidenceId+'/content',200,fresh),pixels);
+    await request(route+'/proof-history/'+evidence.evidenceId+'/content',404,other.token);
+    await request(startRoute,409,fresh,acceptedVersion);
   } finally {
     if (app) await app.close();
     await db.$disconnect();

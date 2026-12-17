@@ -57,6 +57,7 @@ export class DriverPackageTargetDto extends DriverVersionDto {
 }
 
 export class DriverPackagePhotoDto extends DriverPackageTargetDto {
+  @IsOptional() @IsIn(['HANDOVER', 'INCIDENT']) purpose?: 'HANDOVER' | 'INCIDENT';
   @Type(() => Number) @IsInt() @Min(1) @Max(2147483647) declare expectedTripVersion: number;
   @Type(() => Number) @IsInt() @Min(1) @Max(2147483647) declare expectedAssignmentVersion: number;
   @IsIn(['image/jpeg', 'image/png']) mime!: string;

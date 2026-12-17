@@ -147,7 +147,18 @@ export default function HubOrdersPage() {
         : o.stops.map(s => <div key={s.id}>{s.type === 'PICKUP' ? 'Lấy' : 'Giao'}: {s.address}{' '}
           {o.fullWarehouseStops?.includes(s.id) && <Tag color="gold">Kho đầy</Tag>}
         </div>) },
-      { title: 'Xử lý', render: (_, o) => 'packages' in o ? <Tag color="green">READY</Tag> : <><Tag>{o.status}</Tag>{o.packageDataStatus === 'INTAKE_REVIEW' && <Tag color="orange">Chờ đối soát kiện</Tag>}{o.hubCancellationPending && <Tag color="orange">Chờ kho nhận lại kiện</Tag>}<Tag color={o.reviewStatus === 'APPROVED' ? 'green' : 'orange'}>{o.reviewStatus ? reviewLabels[o.reviewStatus] : 'Bản nháp'}</Tag>{o.hubIntakeReview && <Tag color="gold">{intakeLabels[o.hubIntakeReview.state]}</Tag>}{o.reviewNote && <div>{o.reviewNote}</div>}</> },
+      { title: 'Xử lý', render: (_, o) => {
+        if ('packages' in o) return <Tag color="green">READY</Tag>;
+        const cancelled = o.status === 'CANCELLED';
+        return <>
+          {cancelled ? <Tag color="red">Đã hủy</Tag> : <Tag>{o.status}</Tag>}
+          {!cancelled && o.packageDataStatus === 'INTAKE_REVIEW' && <Tag color="orange">Chờ đối soát kiện</Tag>}
+          {o.hubCancellationPending && <Tag color="orange">Chờ kho nhận lại kiện</Tag>}
+          {!cancelled && <Tag color={o.reviewStatus === 'APPROVED' ? 'green' : 'orange'}>{o.reviewStatus ? reviewLabels[o.reviewStatus] : 'Bản nháp'}</Tag>}
+          {!cancelled && o.hubIntakeReview && <Tag color="gold">{intakeLabels[o.hubIntakeReview.state]}</Tag>}
+          {o.reviewNote && <div>{o.reviewNote}</div>}
+        </>;
+      } },
       { title: 'Kiện', render: (_, o) => <>{o.totalPackages} kiện · {o.totalWeightKg} kg</> },
       ...(!ready ? [{ title: 'Thanh toán', render: (_: unknown, order: HubOrder | HubReadyOrder) =>
         'packages' in order || order.hubEstimatedAmountVnd == null ? '—' : order.hubPaidAt

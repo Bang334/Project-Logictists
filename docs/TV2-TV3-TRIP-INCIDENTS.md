@@ -79,9 +79,16 @@ Trường `code` có thể vắng với lỗi chuẩn Nest. Khi timeout sau gử
 
 ## Ảnh kiện và báo hư
 
+Driver v24 dùng [contract ảnh và báo hư theo kiện](TV2-TV3-DRIVER-V24.md) để chọn đúng mục đích ảnh và tác vụ trên đường.
+
 Giữ nguyên POST multipart `.../executions/{executionId}/proofs` và POST JSON `.../executions/{executionId}/package-incidents`. Gửi `proofId` bằng `evidenceId` của ảnh đã xác minh mà tài xế chọn trên đúng tác vụ, kiện, phân bổ. Bỏ trường này khi không đính kèm. Dùng hai khóa khác nhau. Không chuyển thông tin Storage xuống app.
 
 ## Web
+
+Trong **Giám sát chuyến → Sự cố trong chuyến** (`/trips?view=incidents`), chọn **Ưu tiên** để tìm các vụ tai nạn và báo cáo phải dừng chưa đóng. Bấm mã chuyến để xem chi tiết và ảnh kiện. Điều phối viên gửi hướng xử lý khi tiếp nhận và gửi kết quả khi đóng. Admin và trưởng chi nhánh chỉ xem theo phạm vi được cấp.
+
+- `GET /hub/trip-incidents` yêu cầu trips.read. Hỗ trợ page, pageSize, branchId, search (mã chuyến, biển số, tên tài xế), kind, status và priority (ACTIVE hoặc URGENT). Phản hồi có page, pageSize, items, total và counts gồm open, acknowledged, resolved, urgent. Số đếm theo phạm vi, tìm kiếm và loại sự cố trước khi lọc trạng thái hoặc ưu tiên. Mỗi dòng Web có trip.tripNumber, trip.managingBranchId và trip.managingBranch.name khi có chi nhánh.
+- `GET /trip-monitoring` trả thêm activeReportTotal cho toàn phạm vi chi nhánh đã chọn, độc lập với phân trang và các bộ lọc chuyến. Các API Driver giữ nguyên.
 
 - `GET /hub/trips/{tripId}/driver-proofs` lọc page, pageSize, stopId, taskId, packageId, packageCode, action (LOAD/UNLOAD). Ảnh hiện hành. Lịch sử báo hư trả `driverProof: {id, capturedAt, isCurrent} | null` theo sự kiện.
 - `GET /hub/trips/{tripId}/driver-proofs/{proofId}/content` trả nhị phân ảnh đã xác minh, kể cả ảnh cũ gắn sự kiện.
