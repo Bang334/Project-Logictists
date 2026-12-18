@@ -115,6 +115,7 @@ enum PaymentStatus {
 }
 
 model User {
+  gpsAlertEvents GpsAlertEvent[]
   reportedTripIncidents TripIncident[]
   tripIncidentEvents TripIncidentEvent[]
   hubPaymentsConfirmed Order[] @relation("HubPaymentConfirmer")
@@ -219,6 +220,7 @@ model Branch {
 }
 
 model Vehicle {
+  gpsAlerts GpsAlert[]
   tripIncidents TripIncident[]
   hubUseApprovals                       HubVehicleUseApproval[]
   id                                    String        @id @default(uuid())
@@ -492,6 +494,7 @@ model OrderItem {
 }
 
 model Trip {
+  gpsAlerts GpsAlert[]
   tripIncidents TripIncident[]
   hubVehicleUseApproval HubVehicleUseApproval?
   driverExecutionSessions DriverExecutionSession[]
@@ -647,6 +650,7 @@ model StopTask {
 }
 
 model DriverAssignment {
+  gpsAlerts GpsAlert[]
   tripIncidents TripIncident[]
   executionSessions DriverExecutionSession[]
   actualEndTime DateTime? @db.Timestamptz(3)
@@ -2403,4 +2407,42 @@ model DriverPackageProof {
   @@index([stopTaskId, packageId])
   @@index([allocationId])
   @@map("driver_package_proofs")
+}
+
+model GpsAlert {
+  id String @id @default(uuid())
+  tripId String
+  trip Trip @relation(fields:[tripId],references:[id],onDelete:Restrict)
+  assignmentId String
+  assignment DriverAssignment @relation(fields:[assignmentId],references:[id],onDelete:Restrict)
+  vehicleId String
+  vehicle Vehicle @relation(fields:[vehicleId],references:[id],onDelete:Restrict)
+  legStartedAt DateTime @db.Timestamptz(3)
+  openedAt DateTime @db.Timestamptz(3)
+  level String
+  reason String
+  version Int @default(1)
+  lastReminderAt DateTime @db.Timestamptz(3)
+  driverSeenAt DateTime? @db.Timestamptz(3)
+  dispatcherAckAt DateTime? @db.Timestamptz(3)
+  closedAt DateTime? @db.Timestamptz(3)
+  closeReason String?
+  events GpsAlertEvent[]
+  @@index([tripId, openedAt])
+  @@map("gps_alerts")
+}
+
+model GpsAlertEvent {
+  id String @id @default(uuid())
+  alertId String
+  alert GpsAlert @relation(fields:[alertId],references:[id],onDelete:Restrict)
+  version Int
+  action String
+  level String
+  reason String
+  occurredAt DateTime @db.Timestamptz(3)
+  actorId String?
+  actor User? @relation(fields:[actorId],references:[id],onDelete:Restrict)
+  @@unique([alertId,version])
+  @@map("gps_alert_events")
 }
