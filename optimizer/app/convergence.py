@@ -400,6 +400,26 @@ class ConvergenceMonitor:
             self.state.initial_operating_cost_vnd = bounds[0] if bounds else None
             self.state.lowest_operating_cost_vnd = bounds[1] if bounds else None
 
+    def record_score_history(self, now: Optional[float] = None) -> None:
+        if self.state.best_score is None:
+            return
+        history = self.state.score_history
+        metrics = {
+            "best_score": self.state.best_score,
+            "operating_cost_vnd": self.state.best_operating_cost_vnd,
+            "served_count": self.state.served_count,
+        }
+        if history and all(history[-1].get(key) == value for key, value in metrics.items()):
+            return
+        recorded_at = self._clock() if now is None else now
+        history.append({
+            "cycle": history[-1]["cycle"] + 1 if history else 1,
+            "elapsed_sec": round(max(0.0, recorded_at - self.started_at), 2),
+            **metrics,
+        })
+        if len(history) > MAX_SCORE_HISTORY_POINTS:
+            del history[:-MAX_SCORE_HISTORY_POINTS]
+
     def _evaluate_improvement(
         self,
         *,
@@ -565,16 +585,7 @@ class ConvergenceMonitor:
             cost_with_lateness=cost_with_lateness,
         )
         if record_history and improved_best:
-            point = {
-                "cycle": len(self.state.score_history) + 1,
-                "elapsed_sec": round(max(0.0, now - self.started_at), 2),
-                "best_score": self.state.best_score,
-                "operating_cost_vnd": self.state.best_operating_cost_vnd,
-                "served_count": self.state.served_count,
-            }
-            self.state.score_history.append(point)
-            if len(self.state.score_history) > MAX_SCORE_HISTORY_POINTS:
-                self.state.score_history = self.state.score_history[-MAX_SCORE_HISTORY_POINTS:]
+            self.record_score_history(now)
         return improved_best, significant
 
     def evaluate_single_pass_tick(self) -> Literal["CONTINUE", "STOP_CONVERGED", "STOP_SAFETY_LIMIT"]:
@@ -707,6 +718,8 @@ def snapshot_progress_from_batch(
         monitor.state.best_cost_with_lateness = None
         monitor.state.lowest_operating_cost_vnd = None
         monitor.state.initial_operating_cost_vnd = None
+    else:
+        monitor.record_score_history()
     monitor.mark_stop_reason(stop_reason)
     payload = monitor.state.to_payload()
     payload["candidate_count"] = len(candidates)

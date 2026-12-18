@@ -78,6 +78,7 @@ export function OptimizationJobProgressCard({
           stagnantSec={details.stagnantSec}
           patienceSec={details.stopMode === 'FIXED_CEILING' ? undefined : details.patienceSec}
           activeRoutes={details.activeRoutes} cost={details.bestCostWithLateness?.totalVnd}
+          servedCount={details.servedCount} orderCount={details.orderCount}
           includesLateness hasVerifiedSolution={hasVerified}
         />
       )}

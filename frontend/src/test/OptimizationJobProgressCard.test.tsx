@@ -176,6 +176,19 @@ describe('OptimizationJobProgressCard', () => {
     expect(screen.queryByText('150.000 đ')).not.toBeInTheDocument();
   });
 
+  it('đặt số đơn của cùng phương án ngay dưới chi phí khi độ phủ tăng', () => {
+    const sample = (servedCount: number, totalVnd: number) => searching({
+      phase: 'ALNS', hasVerifiedSolution: true, servedCount, orderCount: 244,
+      bestCostWithLateness: { totalVnd, latePenaltyVnd: 0, operationalLatePenaltyVnd: 0 },
+    });
+    const { rerender } = render(<OptimizationJobProgressCard job={sample(238, 456_067_104)} />);
+    const cost = screen.getByText('456.067.104 đ').parentElement;
+    expect(cost).toHaveTextContent('238 / 244 đơn đã xếp');
+    rerender(<OptimizationJobProgressCard job={sample(244, 513_373_156)} />);
+    expect(screen.getByText('513.373.156 đ').parentElement).toHaveTextContent('244 / 244 đơn đã xếp');
+    expect(screen.queryByText('238 / 244 đơn đã xếp')).not.toBeInTheDocument();
+  });
+
   it('bỏ nhãn chi phí vận hành khi dữ liệu cũ không ghi cơ sở tính', () => {
     render(<OptimizationJobProgressCard job={searching({
       phase: 'ALNS', hasVerifiedSolution: true, servedCount: 200, bestOperatingCostVnd: 123_000,

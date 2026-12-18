@@ -10,6 +10,8 @@ interface Metrics {
   stagnantSec?: number;
   patienceSec?: number;
   activeRoutes?: number;
+  servedCount?: number;
+  orderCount?: number;
   cost?: number | null;
   includesLateness?: boolean;
   lastImprovedSecAgo?: number | null;
@@ -19,7 +21,7 @@ interface Metrics {
 
 export function ConvergenceTelemetryBox({
   nowMs, searchRunning, phase, elapsedSec, stagnantSec, patienceSec,
-  activeRoutes, cost, includesLateness, lastImprovedSecAgo, hasVerifiedSolution, stopReason,
+  activeRoutes, servedCount, orderCount, cost, includesLateness, lastImprovedSecAgo, hasVerifiedSolution, stopReason,
 }: Metrics) {
   const hasClock = phase !== 'P1_CONSTRUCT' && phase !== 'CONSTRUCTION_HANDOFF'
     && stagnantSec != null && Number.isFinite(stagnantSec) && stagnantSec >= 0
@@ -33,6 +35,10 @@ export function ConvergenceTelemetryBox({
   const hasCost = hasVerifiedSolution && cost != null && Number.isFinite(cost);
   const trips = hasVerifiedSolution && activeRoutes != null && Number.isSafeInteger(activeRoutes) && activeRoutes > 0
     ? activeRoutes : null;
+  const served = hasVerifiedSolution && servedCount != null && Number.isSafeInteger(servedCount) && servedCount > 0
+    ? servedCount : null;
+  const total = served != null && orderCount != null && Number.isSafeInteger(orderCount) && orderCount >= served
+    ? orderCount : null;
 
   return (
     <dl className="run-metrics">
@@ -44,6 +50,11 @@ export function ConvergenceTelemetryBox({
             : includesLateness ? 'Chưa có tổng chi phí gồm phạt trễ' : 'Chưa có chi phí vận hành'}
         </dd>
         {hasCost && <dd className="run-metric__hint">{includesLateness ? 'Chi phí gồm phạt trễ' : 'Chi phí vận hành'}</dd>}
+        {served != null && (
+          <dd className="run-metric__hint">
+            {served.toLocaleString('vi-VN')}{total != null && ` / ${total.toLocaleString('vi-VN')}`} đơn đã xếp
+          </dd>
+        )}
       </div>
       <div className="run-metric run-metric--trips">
         <dt><TruckOutlined aria-hidden="true" />Số chuyến</dt>
