@@ -1147,6 +1147,33 @@ def test_convergence_monitor_freeze_preserves_last_improved_and_history():
     assert monitor.state.best_score == 503_639_882
 
 
+def test_completed_progress_records_final_plan_without_restarting_search_clock():
+    from app.convergence import snapshot_progress_from_batch
+
+    now = 156.78
+    policy = resolve_convergence_policy(order_count=244, item_count=1217, physical_vehicle_count=30)
+    monitor = ConvergenceMonitor(policy, clock=lambda: now, started_at=0.0, rolling_cost_only=True)
+    monitor.observe_live_best(
+        tier_key=(0, 0), score=484_950_628, operating_cost_vnd=474_453_010,
+        served_count=244, active_routes=28,
+    )
+    now = 236.82
+    monitor.freeze_stagnation()
+    now = 275.12
+    monitor.state.best_score = 448_342_826
+    monitor.record_operating_cost(244, 438_342_826, leader=True)
+    candidate = FleetOptimizationCandidate.model_construct()
+
+    progress = snapshot_progress_from_batch(monitor=monitor, candidates=[candidate], stop_reason="CONVERGED")
+
+    assert progress["stagnant_sec"] == 80.04
+    assert progress["last_improved_at"] == 156.78
+    assert [point["operating_cost_vnd"] for point in progress["score_history"]] == [474_453_010, 438_342_826]
+    assert progress["score_history"][-1]["elapsed_sec"] == 275.12
+    repeated = snapshot_progress_from_batch(monitor=monitor, candidates=[candidate], stop_reason="CONVERGED")
+    assert repeated["score_history"] == progress["score_history"]
+
+
 def test_staged_convergence_keeps_finding_phase_until_first_verified_then_activates_alns_patience(monkeypatch):
     import queue as queue_mod
     from concurrent.futures import Future

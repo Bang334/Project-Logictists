@@ -5691,6 +5691,7 @@ class HybridALNSSolver:
         audited_signatures = set()
         last_live_audit_at = 0.0
         live_audit_interval_sec = 12.0 if len(self.orders) >= 120 else (3.0 if len(self.orders) >= 40 else 0.8)
+        deferred_live_best: Optional[Tuple[List[List[ScheduledStop]], List[str]]] = None
         auto_convergence = (
             None
             if (self.is_rolling or self.early_stop_patience or self.stop_event is not None or self.time_limit_sec is None)
@@ -5763,6 +5764,7 @@ class HybridALNSSolver:
             force_live_audit: bool = False,
         ) -> bool:
             nonlocal audited_incumbent, audited_key, unchanged, last_live_audit_at
+            nonlocal deferred_live_best
             run_patience = bool(self.early_stop_patience)
             run_live = bool(self.audit_on_improvement and not run_patience)
             if not run_patience and not run_live:
@@ -5772,6 +5774,11 @@ class HybridALNSSolver:
                 return False
             if self._is_stopped():
                 return False
+            if run_live and not force_live_audit and deferred_live_best is not None:
+                if (now_obs - last_live_audit_at) < live_audit_interval_sec:
+                    return False
+                candidate_routes, candidate_unassigned = deferred_live_best
+                deferred_live_best = None
             if candidate_unassigned:
                 if not (run_live and self.is_rolling):
                     return False
@@ -5809,7 +5816,12 @@ class HybridALNSSolver:
                         or (aud_econ > 0 and cand_econ <= aud_econ * gain_ratio)
                     )
                     if not big_gain:
+                        # Audit this incumbent when the window opens, even if subsequent
+                        # iterations only find weaker alternatives.
+                        deferred_live_best = candidate_routes, candidate_unassigned
                         return False
+            if run_live and force_live_audit:
+                deferred_live_best = None
             if signature not in audited_signatures:
                 solution = self._build_solution(candidate_routes, candidate_unassigned, "Hybrid ALNS (audit trong lúc tìm kiếm)")
                 remaining = (alns_deadline - time.perf_counter()) if alns_deadline is not None else 4.0
