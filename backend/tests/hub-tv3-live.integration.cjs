@@ -337,6 +337,44 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
       for (const [seconds,level] of [[320,'WARNING'],[620,'HIGH']]) {
         await db.gpsEvent.updateMany({where:{executionSessionId:execution.id},data:{measuredAt:new Date(Date.now()-seconds*1000)}});
         assert.deepEqual(await healthLevels(), [level,level,level]);
+        if (level==='WARNING') {
+          const other = new PrismaClient();
+          try {
+            // Start already owns this row. Scanner must skip it without opening an alert.
+            await other.$transaction(async tx=>{
+              await tx.$queryRaw`SELECT id FROM trips WHERE id=${trip.id} FOR UPDATE`;
+              await scanGpsAlerts(db);
+              assert.equal(await tx.gpsAlert.count({where:{tripId:trip.id}}),0);
+            });
+            // Stop the client between SQL calls immediately after acquiring FOR SHARE.
+            let stalled=false;
+            const orphan = {
+              trip: db.trip,
+              $transaction: (fn,opts)=>db.$transaction(tx=>fn(new Proxy(tx,{
+                get(target,key) {
+                  if(key!=='$queryRaw') return target[key];
+                  return async (...args)=>{
+                    const rows=await target.$queryRaw(...args);
+                    if(args[0].join('').includes('FOR SHARE') && rows.some(r=>r.id===trip.id)){
+                      stalled=true;
+                      await sleep(6200);
+                      await other.$transaction(async cmd=>{
+                        await cmd.$queryRaw`SELECT id FROM trips WHERE id=${trip.id} FOR UPDATE NOWAIT`;
+                        const [free]=await cmd.$queryRaw`SELECT pg_try_advisory_xact_lock(4278,0) AS ok`;
+                        assert.equal(free.ok,true);
+                      });
+                      console.log('QA idle scanner released trip row and worker lock');
+                      throw new Error('QA_CLIENT_PAUSED');
+                    }
+                    return rows;
+                  };
+                }
+              })),opts)
+            };
+            await assert.rejects(scanGpsAlerts(orphan),/QA_CLIENT_PAUSED/);
+            assert.equal(stalled,true);
+          } finally {await other.$disconnect();}
+        }
         await Promise.all([scanGpsAlerts(db),scanGpsAlerts(db)]);
         assert.equal((await request(reminder,200,owner.token)).alert.level,level);
         assert.equal((await request('/trip-monitoring?gpsLevel='+level,200,dispatcher)).items[0].id,trip.id);

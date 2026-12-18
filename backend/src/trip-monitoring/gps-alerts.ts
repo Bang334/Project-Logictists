@@ -31,12 +31,21 @@ export async function scanGpsAlerts(prisma:PrismaService) {
     {status:'IN_PROGRESS',AND:[hubExecutionTripFilter]}, {gpsAlerts:{some:{closedAt:null}}},
   ]},select:{id:true},orderBy:{id:'asc'} });
   for (let i=0;i<candidates.length;i+=40) {
-    const ids = candidates.slice(i,i+40).map(t=>t.id);
+    const batch = candidates.slice(i,i+40).map(t=>t.id);
     await prisma.$transaction(async db=>{
+      // Bound orphaned worker transactions at PostgreSQL, even if the client disappears.
+      await db.$executeRaw`SET LOCAL idle_in_transaction_session_timeout = '5s'`;
+      await db.$executeRaw`SET LOCAL lock_timeout = '750ms'`;
+      await db.$executeRaw`SET LOCAL statement_timeout = '5s'`;
       const [guard] = await db.$queryRaw<{ok:boolean}[]>`SELECT pg_try_advisory_xact_lock(4278,0) AS ok`;
       if (!guard.ok) return;
-      await db.$executeRaw`SELECT pg_advisory_xact_lock(4278,hashtext(id)) FROM trips WHERE id IN (${Prisma.join(ids)}) ORDER BY id`;
-      await db.$queryRaw`SELECT id FROM trips WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR SHARE`;
+      // Give operational commands priority. Never process skipped trips as missing or closed.
+      const locked = await db.$queryRaw<{id:string}[]>`
+        SELECT id FROM trips WHERE id IN (${Prisma.join(batch)})
+          AND pg_try_advisory_xact_lock(4278,hashtext(id))
+        ORDER BY id FOR SHARE SKIP LOCKED`;
+      if (!locked.length) return;
+      const ids = locked.map(t=>t.id);
       const trips = await db.trip.findMany({where:{id:{in:ids}},select});
       const eligible = await db.trip.findMany({where:{id:{in:ids},AND:[hubExecutionTripFilter]},select:{id:true}});
       const states = await gpsReadings(db,trips.filter(t=>eligible.some(e=>e.id===t.id)));
