@@ -1,4 +1,6 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { gpsHealthFor } from '../trip-monitoring/gps-health';
+import { EventsGateway } from '../events/events.gateway';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, Optional, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { DriverExecutionSession, Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { assertPermission, hasPermission, Principal } from '../auth/access';
@@ -54,7 +56,7 @@ export class HubDriverService {
 
   constructor(private readonly prisma: PrismaService, private readonly commands: HubCommandService,
     private readonly auth: AuthService, private readonly storage: PrivateDriverProofStorage, private readonly outbox: OutboxService,
-    private readonly hubExecution: HubExecutionService) {}
+    private readonly hubExecution: HubExecutionService, @Optional() private readonly events?: EventsGateway) {}
 
   private async presenceDriver(tx: Prisma.TransactionClient, actor: Principal) {
     const driver = await driverIdentity(tx, actor, 'driver.profile.read');
@@ -147,6 +149,7 @@ export class HubDriverService {
         driverId: scoped.driver.id,
       });
       return {
+        gpsHealth: (await gpsHealthFor(tx, [{ ...scoped.trip, assignments: [{ ...scoped.assignment, driver: scoped.driver }] }])).get(tripId),
         ...scoped, stops: stops.map(stop => projectStop(stop, tripId, scoped.trip.version)),
         finishReadiness: readiness,
         ...visitReadiness,
@@ -376,7 +379,7 @@ export class HubDriverService {
   }
 
   async ingest(actor: Principal, tripId: string, executionId: string, batch: GpsBatchDto) {
-    return this.prisma.$transaction(async tx => {
+    const result = await this.prisma.$transaction(async tx => {
       const { data, lease, now } = await this.activeLease(tx, actor, tripId, executionId);
       const { vehicleId } = await tx.trip.findUniqueOrThrow({ where: { id: tripId }, select: { vehicleId: true } });
       const scope = { ownerId: actor.id, sessionId: actor.sessionId, assignmentId: data.assignment.id, tripId, executionId };
@@ -409,6 +412,12 @@ export class HubDriverService {
       return { executionId, samples: samples.map(sample => ({ sequence: sample.sequence.toString(),
         outcome: bySequence.has(sample.sequence) ? 'DUPLICATE' : 'STORED', receivedAt: bySequence.get(sample.sequence)?.receivedAt ?? now })) };
     });
+    // Notify only after commit. Clients also refresh the scoped snapshot across servers.
+    if (result.samples.some(sample => sample.outcome === 'STORED')) {
+      void this.events?.emitTripUpdate({ id: tripId }, 'trip:gps')
+        .catch(() => this.logger.warn('GPS notification failed'));
+    }
+    return result;
   }
 
   async latestPosition(actor: Principal, tripId: string, executionId: string) {

@@ -1,3 +1,5 @@
+import { gpsTrail } from './gps-trail';
+import { gpsHealthFor } from './gps-health';
 import { hubOrderModeSelect, isHubOrder } from '../orders/hub-order-mode';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { PodFile, Prisma } from '@prisma/client';
@@ -23,6 +25,44 @@ const headerSelect = {
     driver: { select: { id: true, fullName: true } },
   } },
 } satisfies Prisma.TripSelect;
+type Header = Prisma.TripGetPayload<{ select: typeof headerSelect }>;
+type Fix = { measuredAt: Date; revokedAt: Date | null; expiresAt: Date };
+
+function currentDriver(trip: Header) {
+  const active = trip.assignments.filter(a => a.role === 'PRIMARY' && a.status === 'ACCEPTED' && !a.actualEndTime);
+  return active.length === 1 ? active[0] : undefined;
+}
+
+function gpsStatus(trip: Header, fix: Fix | undefined, now: number) {
+  if (trip.status !== 'IN_PROGRESS') return null;
+  if (!fix) return trip.actualStartTime && now - trip.actualStartTime.getTime() < driverGpsFreshnessMs ? 'WAITING' : 'MISSING';
+  return !fix.revokedAt && fix.expiresAt.getTime() > now && now - fix.measuredAt.getTime() <= driverGpsFreshnessMs
+    ? 'FRESH' : 'STALE';
+}
+
+// One indexed lookup per running trip on the authorized page. No coordinates in list responses.
+async function pageFixes(db: Prisma.TransactionClient, trips: Header[]) {
+  const targets = trips.flatMap(t => {
+    const a = currentDriver(t);
+    return t.status === 'IN_PROGRESS' && a
+      ? [Prisma.sql`(${t.id}::text, ${a.id}::text, ${a.driver.id}::text, ${t.vehicle.id}::text)`] : [];
+  });
+  const fixes = new Map<string, Fix>();
+  if (targets.length) {
+    const rows = await db.$queryRaw<(Fix & { id: string })[]>`
+      SELECT t.id, latest.* FROM (VALUES ${Prisma.join(targets)}) AS t(id, assignment, driver, vehicle)
+      CROSS JOIN LATERAL (
+        SELECT g."measuredAt", s."revokedAt", s."expiresAt"
+        FROM gps_events g JOIN driver_execution_sessions s ON s.id = g."executionSessionId"
+        WHERE g."measuredAt" <= ${new Date()} AND g."tripId" = t.id AND s."tripId" = t.id AND s."assignmentId" = t.assignment
+          AND g."vehicleId" = t.vehicle AND g."driverId" = t.driver
+        ORDER BY g."measuredAt" DESC, g."receivedAt" DESC, g.id DESC LIMIT 1
+      ) latest`;
+    for (const row of rows) fixes.set(row.id, row);
+  }
+  return fixes;
+}
+
 const eventSelect = { id: true, eventType: true, tripStopId: true, stopTaskId: true, occurredAt: true, receivedAt: true, sourceSnapshotId: true } satisfies Prisma.ExecutionEventSelect;
 const podSelect = { id: true, uploadStatus: true, mediaType: true, sizeBytes: true, capturedAt: true, uploadedAt: true, discardedAt: true } satisfies Prisma.PodFileSelect;
 const podLinks = { tripStopId: true, assignment: { select: { tripId: true } }, sourceSnapshot: { select: { tripId: true } } } satisfies Prisma.PodFileSelect;
@@ -43,19 +83,21 @@ export class MonitoringService {
     return this.prisma.$transaction(async db => {
       const trip = await this.trip(db, user, id);
       if (trip.status !== 'IN_PROGRESS') return { position: null };
-      const assignments = trip.assignments.filter(row => row.role === 'PRIMARY' && row.status === 'ACCEPTED' && !row.actualEndTime);
-      if (assignments.length !== 1) return { position: null };
-      const [assignment] = assignments;
+      const gpsHealth = (await gpsHealthFor(db, [trip])).get(id);
+      const assignment = currentDriver(trip);
+      if (!assignment) return { position: null, gpsHealth, gpsStatus: gpsStatus(trip, undefined, Date.now()) };
       const gps = await db.gpsEvent.findFirst({
-        where: { tripId: id, driverId: assignment.driver.id, vehicleId: trip.vehicle.id, executionSession: { tripId: id, assignmentId: assignment.id } },
+        where: { tripId: id, measuredAt: { lte: new Date() }, driverId: assignment.driver.id, vehicleId: trip.vehicle.id, executionSession: { tripId: id, assignmentId: assignment.id } },
         orderBy: [{ measuredAt: 'desc' }, { receivedAt: 'desc' }, { id: 'desc' }],
-        select: { latitude: true, longitude: true, measuredAt: true, receivedAt: true, executionSession: { select: { revokedAt: true, expiresAt: true } } },
+        select: { latitude: true, longitude: true, accuracyM: true, measuredAt: true, receivedAt: true, executionSession: { select: { revokedAt: true, expiresAt: true } } },
       });
-      if (!gps) return { position: null };
-      const now = Date.now();
-      const fresh = gps.executionSession && !gps.executionSession.revokedAt && gps.executionSession.expiresAt.getTime() > now && now - gps.measuredAt.getTime() <= driverGpsFreshnessMs;
-      return { position: { latitude: Number(gps.latitude), longitude: Number(gps.longitude),
-        measuredAt: gps.measuredAt, receivedAt: gps.receivedAt, freshness: fresh ? 'FRESH' : 'STALE',
+      if (!gps?.executionSession) return { position: null, gpsHealth, gpsStatus: gpsStatus(trip, undefined, Date.now()) };
+      const freshness = gpsStatus(trip, { measuredAt: gps.measuredAt, ...gps.executionSession }, Date.now());
+      const trail = trip.actualStartTime ? await gpsTrail(db, {
+        tripId: id, driverId: assignment.driver.id, vehicleId: trip.vehicle.id, assignmentId: assignment.id,
+      }, trip.actualStartTime, gps.measuredAt) : [];
+      return { gpsHealth, gpsStatus: freshness, trail, position: { accuracyM: gps.accuracyM?.toNumber() ?? null, latitude: Number(gps.latitude), longitude: Number(gps.longitude),
+        measuredAt: gps.measuredAt, receivedAt: gps.receivedAt, freshness,
       } };
     }, READ_REPEATABLE_TX_OPTIONS);
   }
@@ -78,8 +120,17 @@ export class MonitoringService {
       ...(search ? { OR: [{ tripNumber: { contains: search, mode: 'insensitive' } }, { vehicle: { plateNumber: { contains: search, mode: 'insensitive' } } }, { assignments: { some: { driver: { fullName: { contains: search, mode: 'insensitive' } } } } }] } : {}),
     }] };
     return this.prisma.$transaction(async db => {
-      const total = await db.trip.count({ where });
-      const trips = await db.trip.findMany({ where, select: headerSelect, orderBy: [{ plannedStartTime: 'desc' }, { id: 'desc' }], skip: (q.page - 1) * q.pageSize, take: q.pageSize });
+      const orderBy: Prisma.TripOrderByWithRelationInput[] = [{plannedStartTime:'desc'},{id:'desc'}];
+      const moving = await db.trip.findMany({where:{AND:[where,hubExecutionTripFilter,{status:'IN_PROGRESS'}]},select:headerSelect,orderBy});
+      const levels = await gpsHealthFor(db,moving);
+      const high = moving.filter(t=>levels.get(t.id)?.level==='HIGH');
+      const warning = moving.filter(t=>levels.get(t.id)?.level==='WARNING');
+      const attention = [...high,...warning];
+      const skip = (q.page-1)*q.pageSize;
+      const filtered = q.gpsLevel==='HIGH'?high:q.gpsLevel==='WARNING'?warning:q.gpsAttention==='true'?attention:null;
+      const total = filtered ? filtered.length : await db.trip.count({where});
+      const trips = filtered ? filtered.slice(skip,skip+q.pageSize) :
+        await db.trip.findMany({where,select:headerSelect,orderBy,skip,take:q.pageSize});
       const ids = trips.map(t => t.id);
       const stops = await db.tripStop.findMany({ where: { tripId: { in: ids } }, select: { tripId: true, status: true,
         _count: { select: { hubIncidents: { where: { status: 'OPEN', events: { some: { action: 'DRIVER_REPORTED' } } } } } },
@@ -88,6 +139,7 @@ export class MonitoringService {
         where:{tripId:{in:ids},status:{in:['OPEN','ACKNOWLEDGED']}}, _count:true });
       const hubIds = ids.filter(id => stops.some(s => s.tripId === id && s.tasks.some(t => isHubOrder(t.order))));
       if (stops.some(s => hubIds.includes(s.tripId) && s.tasks.some(t => !isHubOrder(t.order)))) throw new ConflictException({ code: 'MONITORING_LINK_CONFLICT', message: 'Chuyến trộn nhiệm vụ liên kho và nhiệm vụ cũ.' });
+
       const legacyIds = ids.filter(id => !hubIds.includes(id));
       const received = await hubDeliveredPackages(db, hubIds);
       // Only aggregate identifiers, never event payloads or POD bytes for the list.
@@ -100,11 +152,13 @@ export class MonitoringService {
         status: { in: ['OPEN','ACKNOWLEDGED'] },
         trip: { AND: [this.scope(user, q.branchId), hubExecutionTripFilter] },
       } });
-      return { activeReportTotal, items: trips.map(t => {
+      const fixes = await pageFixes(db, trips);
+      const now = Date.now();
+      return { gpsHighTotal: high.length, gpsWarningTotal: warning.length, activeReportTotal, items: trips.map(t => {
         const own = stops.filter(s => s.tripId === t.id);
         const packages = new Set(own.flatMap(s => s.tasks.flatMap(task => task.packageId || task.allocation?.packageId ? [task.packageId || task.allocation?.packageId] : [])));
         const deliveredCount = hubIds.includes(t.id) ? new Set(received.filter(r => r.tripId === t.id).map(r => r.packageId)).size : new Set(delivered.filter(r => r.stopTask.tripStop.tripId === t.id && r.deliveryAttempt.tripStopId === r.stopTask.tripStop.id && r.packageId === (r.stopTask.packageId || r.stopTask.allocation?.packageId)).map(r => r.packageId)).size;
-        return { ...t, stopCount: own.length, completedStopCount: own.filter(s => s.status === 'COMPLETED').length, packageCount: packages.size, deliveredCount,
+        return { ...t, gpsHealth: levels.get(t.id), gpsStatus: gpsStatus(t, fixes.get(t.id), now), stopCount: own.length, completedStopCount: own.filter(s => s.status === 'COMPLETED').length, packageCount: packages.size, deliveredCount,
           activeReportCount: reports.filter(r=>r.tripId===t.id).reduce((n,r)=>n+r._count,0),
           urgentReportCount: reports.filter(r=>r.tripId===t.id && (r.kind==='ACCIDENT'||r.continuation==='STOP_REQUIRED')).reduce((n,r)=>n+r._count,0),
           pendingDriverIncidentCount: own.reduce((sum, stop) => sum + stop._count.hubIncidents, 0) };
@@ -118,10 +172,13 @@ export class MonitoringService {
       if (await isHubTrip(db, id)) {
         const fetchedAt = new Date();
         return { ...trip, ...await hubMonitoringDetail(db, id, trip.status, fetchedAt), fetchedAt,
+          gpsHistory: await db.gpsAlertEvent.findMany({where:{alert:{tripId:id}},
+            select:{id:true,occurredAt:true,action:true,level:true,reason:true},
+            orderBy:[{occurredAt:'desc'},{version:'desc'}],take:20}),
           liveEta: gpsWarehouseDepartureEnabled() ? await readShopLiveTrips(db, null, fetchedAt, id) : undefined };
       }
       const stops = await db.tripStop.findMany({ where: { tripId: id }, orderBy: { sequence: 'asc' }, select: {
-        id: true, sequence: true, stopType: true, address: true, status: true,
+        id: true, sequence: true, stopType: true, address: true, status: true, latitude:true, longitude:true,
         plannedArrivalTime: true, plannedDepartureTime: true, actualArrivalTime: true, actualDepartureTime: true,
         tasks: { orderBy: { id: 'asc' }, select: {
           id: true, action: true, plannedQuantity: true, actualQuantity: true,

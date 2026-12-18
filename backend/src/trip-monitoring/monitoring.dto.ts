@@ -7,6 +7,8 @@ export class MonitoringPageQuery {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(50) pageSize = 20;
 }
 export class MonitoringQuery extends MonitoringPageQuery {
+  @IsOptional() @IsIn(['WARNING','HIGH']) gpsLevel?: 'WARNING'|'HIGH';
+  @IsOptional() @IsIn(['true','false']) gpsAttention?: 'true'|'false';
   @IsOptional() @IsIn(['plannedStartTime', 'actualStartTime', 'actualEndTime']) timeBasis?: 'plannedStartTime' | 'actualStartTime' | 'actualEndTime';
   @IsOptional() @IsString() @MaxLength(100) search?: string;
   @IsOptional() @IsEnum(TripStatus) status?: TripStatus;

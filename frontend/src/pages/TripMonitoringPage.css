@@ -217,6 +217,19 @@
   margin-inline: 16px;
 }
 
+.trip-monitor-warning {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  color: #b42318;
+  font-weight: 600;
+  font-size: 13px;
+}
+.trip-monitor-warning .ant-badge-status-dot {
+  width: 9px;
+  height: 9px;
+  background: #dc2626;
+}
 .trip-monitor-cell {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -444,3 +457,21 @@
     margin-inline-start: 0;
   }
 }
+
+.gps-map-tools, .gps-progress > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.gps-progress {
+  background: #f4f9fe;
+  padding: 12px 16px 6px;
+  border-radius: 10px;
+  color: #17456c;
+}
+.gps-progress strong:last-child { color: #05734f; }
+.gps-key { display: inline-flex; align-items: center; gap: 7px; color: #43566c; }
+.gps-key::before { content: ''; width: 24px; height: 4px; border-radius: 4px; background: #2563eb; }
+.gps-key-trail::before { background: #059669; }
