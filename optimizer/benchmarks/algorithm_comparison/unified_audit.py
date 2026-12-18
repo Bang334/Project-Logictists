@@ -325,6 +325,8 @@ class PlanAuditor:
             cost_view = FleetOptimizationResponse(job_id=self.request.job_id,
                 status="PARTIAL", routes=costed_routes, total_cost_vnd=audited_cost)
             objective = apply_planning_objective(self.request, cost_view)
+            # Per-order fees are allocated only after reconstructing all trips.
+            audited_cost = cost_view.total_cost_vnd
         reported_cost = result.real_economic_cost_vnd if is_raw_hybrid else result.total_cost_vnd
         days_used = sorted({route.service_day_index for route in costed_routes})
         return {

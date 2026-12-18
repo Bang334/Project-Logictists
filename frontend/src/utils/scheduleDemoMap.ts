@@ -327,7 +327,7 @@ export function buildShiftMarkers(
     const platePrefix = includeVehicleInTitle && shift.vehicle_plate
       ? `${shift.vehicle_plate}${driverName ? ` (${driverName})` : ''} · `
       : '';
-    const labelSuffix = stopLabels?.[index] ? ` ${stopLabels[index]}` : '';
+    const labelSuffix = stop.splitPart ? ` · Đơn tách · Phần ${stop.splitPart.index}/${stop.splitPart.total}` : stopLabels?.[index] ? ` ${stopLabels[index]}` : '';
     markers.push({
       id: `${prefix}-stop-${index}-${stop.order_id}-${stop.stop_type}`,
       longitude,
@@ -336,9 +336,9 @@ export function buildShiftMarkers(
       subtitle: `${formatDayClock(stop.at_sec)} · ${shortLocation(stop.location_name)} (${stop.package_count} kiện)${transferNote ? ` · ${transferNote}` : ''}${isA1 ? ' · Điểm A1 giữ nguyên' : isHighlighted ? ' · Khác biệt' : ''}`,
       type: stop.stop_type,
       sequence: index + 1,
-      stopLabel: stopLabels?.[index],
+      stopLabel: stop.splitPart ? `T${stop.splitPart.index}/${stop.splitPart.total}` : stopLabels?.[index],
       routeIndex,
-      color: isHighlighted ? highlightColor : transferColor,
+      color: isHighlighted ? highlightColor : stop.splitPart ? '#7c3aed' : transferColor,
       plateNumber: shift.vehicle_plate,
       driverName,
     });
@@ -426,6 +426,7 @@ export function shiftToOptimizedRoute(
       ...(shift.cost_breakdown?.overnight_allowance_vnd !== undefined ? { overnight_allowance_vnd: shift.cost_breakdown.overnight_allowance_vnd } : {}),
       ...(shift.cost_breakdown?.weight_balance_penalty_vnd !== undefined ? { weight_balance_penalty_vnd: shift.cost_breakdown.weight_balance_penalty_vnd } : {}),
       ...(shift.cost_breakdown?.transfer_fee_vnd !== undefined ? { transfer_fee_vnd: shift.cost_breakdown.transfer_fee_vnd } : {}),
+      ...(shift.cost_breakdown?.split_fee_vnd !== undefined ? { split_fee_vnd: shift.cost_breakdown.split_fee_vnd } : {}),
     },
     spatial_validation: {
       is_valid: true,

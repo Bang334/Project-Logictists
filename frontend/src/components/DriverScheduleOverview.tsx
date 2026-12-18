@@ -1,3 +1,4 @@
+import { buildSplitOrderSummaries, indexSplitStopsByRouteStop, type SplitOrderMetaInput } from '../utils/splitOrderSummary';
 import { useEffect, useId, useMemo, useRef, useState, type MouseEvent, type FocusEvent } from 'react';
 import { Button, Empty, Modal, Popover } from 'antd';
 import { ScheduleOutlined } from '@ant-design/icons';
@@ -50,10 +51,12 @@ type ActivityPreview = {
 type DriverRow = {
   name: string;
   plates: Set<string>;
+  splitLabels: Set<string>;
   tracks: { end: number; items: TimelineItem[] }[];
 };
 
-function makeDriverRows(routes: OptimizedRouteUI[], handoffs: readonly DemoTransferHandoffUI[]) {
+function makeDriverRows(routes: OptimizedRouteUI[], handoffs: readonly DemoTransferHandoffUI[], orders: readonly SplitOrderMetaInput[] = []) {
+  const splitStops = indexSplitStopsByRouteStop(buildSplitOrderSummaries(routes, orders, handoffs));
   const transferStops = indexTransferStops(handoffs);
   const rows = new Map<string, DriverRow>();
   for (const route of [...routes].sort((a, b) => a.start_time_sec - b.start_time_sec)) {
@@ -61,7 +64,7 @@ function makeDriverRows(routes: OptimizedRouteUI[], handoffs: readonly DemoTrans
     const key = route.driver_id ? `driver:${route.driver_id}` : `route:${route.route_id}`;
     let row = rows.get(key);
     if (!row) {
-      row = { name: route.driver_name || (route.driver_id ? 'Tài xế chưa có tên' : 'Chưa có tài xế'), plates: new Set(), tracks: [] };
+      row = { name: route.driver_name || (route.driver_id ? 'Tài xế chưa có tên' : 'Chưa có tài xế'), plates: new Set(), splitLabels: new Set(), tracks: [] };
       rows.set(key, row);
     }
     row.plates.add(route.plate_number);
@@ -75,12 +78,15 @@ function makeDriverRows(routes: OptimizedRouteUI[], handoffs: readonly DemoTrans
       const activity = event
         ? ACTIVITIES.TRANSFER
         : item.type === 'STOP' ? ACTIVITIES[item.actionType ?? 'DELIVERY'] : ACTIVITIES[item.type];
+      const part = splitStops.get(`${route.route_id}:${item.stopIndex}`);
+      const label = part && `Tách ${part.summary.orderNumber} · ${part.part.partIndex}/${part.part.partTotal}`;
+      if (label) row.splitLabels.add(label);
       const scheduledItem = event ? {
         ...item,
         title: `Trung chuyển · ${deliveryActions[event.action]}`,
         orderNumber: event.handoff.order_id,
         notes: `${event.handoff.package_ids.length} kiện`,
-      } : item;
+      } : label ? { ...item, title: `${item.title} · ${label}` } : item;
       items.push({ key: `${route.route_id}:${item.id}`, item: scheduledItem, route, activity });
     }
 
@@ -167,13 +173,13 @@ function ActivityDetails({ preview, formatTime }: { preview: ActivityPreview; fo
 
 const noHandoffs: readonly DemoTransferHandoffUI[] = [];
 
-function ScheduleChart({ routes, planningEpochIso, handoffs = noHandoffs }: Omit<OverviewProps, 'planLabel'>) {
+function ScheduleChart({ routes, orders, planningEpochIso, handoffs = noHandoffs }: Omit<OverviewProps, 'planLabel'>) {
   const [preview, setPreview] = useState<ActivityPreview | null>(null);
   const [pinned, setPinned] = useState(false);
   const chart = useRef<HTMLDivElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const detailId = useId();
-  const rows = useMemo(() => makeDriverRows(routes, handoffs), [routes, handoffs]);
+  const rows = useMemo(() => makeDriverRows(routes, handoffs, orders), [routes, handoffs, orders]);
   useEffect(() => () => clearTimeout(timer.current), []);
   const epoch = Date.parse(planningEpochIso ?? '') / 1000;
   const axis = makeTimeAxis(routes, epoch);
@@ -259,6 +265,7 @@ function ScheduleChart({ routes, planningEpochIso, handoffs = noHandoffs }: Omit
               <div className="driver-overview-name">
                 <strong>{row.name}</strong>
                 <small>{Array.from(row.plates).join(' · ')}</small>
+                {Array.from(row.splitLabels, label => <small key={label} style={{ color: '#6025aa', fontWeight: 700 }}>{label}</small>)}
               </div>
               <div className="driver-overview-tracks">
                 {axis.ticks.map(({ time, midnight }) => (
@@ -318,13 +325,14 @@ function ScheduleChart({ routes, planningEpochIso, handoffs = noHandoffs }: Omit
 }
 
 interface OverviewProps {
+  orders?: readonly SplitOrderMetaInput[];
   routes: OptimizedRouteUI[];
   planningEpochIso?: string | null;
   planLabel: string;
   handoffs?: readonly DemoTransferHandoffUI[];
 }
 
-export function DriverScheduleOverview({ routes, planningEpochIso, planLabel, handoffs }: OverviewProps) {
+export function DriverScheduleOverview({ routes, orders, planningEpochIso, planLabel, handoffs }: OverviewProps) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -339,7 +347,7 @@ export function DriverScheduleOverview({ routes, planningEpochIso, planLabel, ha
         width={1200}
         destroyOnHidden
       >
-        <ScheduleChart routes={routes} planningEpochIso={planningEpochIso} handoffs={handoffs} />
+        <ScheduleChart routes={routes} orders={orders} planningEpochIso={planningEpochIso} handoffs={handoffs} />
       </Modal>
     </>
   );

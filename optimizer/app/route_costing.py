@@ -236,7 +236,7 @@ def allocate_order_late_penalties(
     final_deliveries: Dict[str, Tuple[int, int, OrderPair]] = {}
     for route_index, route in enumerate(plan.routes):
         for stop in route.stops:
-            order = orders.get(stop.allocation_id or stop.order_id or '')
+            order = orders.get(stop.allocation_id or '') or orders.get(stop.order_id or '')
             if stop.stop_type != 'DELIVERY' or order is None:
                 continue
             source_id = order.source_order_id or order.id
@@ -251,6 +251,70 @@ def allocate_order_late_penalties(
             continue
         delta = fee - route.cost.late_delivery_penalty_vnd
         route.cost.late_delivery_penalty_vnd = fee
+        route.cost.total_cost_vnd += delta
+        plan.total_cost_vnd += delta
+
+
+def allocate_order_split_fees(
+    request: FleetOptimizationRequest,
+    plan: FleetOptimizationResponse,
+) -> None:
+    """Charge ``split_fee_per_extra_part_vnd`` once per extra delivery part (>1) of each order.
+
+    Sequential warehouse hub transfers (``::transfer:in`` drop-offs at warehouse) belong to a
+    single customer delivery chain and already pay ``transfer_fee_vnd``, so they are excluded.
+    """
+    fee_per_extra = int(getattr(request.policy, "split_fee_per_extra_part_vnd", 50_000) or 0)
+    inbound_transfer_allocs = {
+        handoff.inbound_allocation_id
+        for handoff in plan.transfer_handoffs
+        if handoff.inbound_allocation_id
+    }
+    orders = {order.id: order for order in request.orders}
+
+    # source_order_id -> list of (arrival_time_sec, route_index, sequence, alloc_key)
+    deliveries_by_source: Dict[str, List[Tuple[int, int, int, str]]] = {}
+    seen_allocs_per_source: Dict[str, set] = {}
+
+    for route_index, route in enumerate(plan.routes):
+        for stop in route.stops:
+            if stop.stop_type != "DELIVERY":
+                continue
+            alloc_id = stop.allocation_id or stop.order_id or ""
+            if alloc_id in inbound_transfer_allocs or (
+                stop.hub_location_id and "::transfer:in" in alloc_id
+            ):
+                continue
+            matched = orders.get(alloc_id) or orders.get(stop.order_id or "")
+            if matched is not None:
+                source_id = matched.source_order_id or matched.id
+            else:
+                source_id = stop.order_id or alloc_id.split("::split:", 1)[0]
+            if not source_id:
+                continue
+            part_key = f"{route_index}::{alloc_id or source_id}"
+            seen = seen_allocs_per_source.setdefault(source_id, set())
+            if part_key in seen:
+                continue
+            seen.add(part_key)
+            deliveries_by_source.setdefault(source_id, []).append(
+                (stop.arrival_time_sec, route_index, stop.sequence, part_key)
+            )
+
+    fees_by_route = [0] * len(plan.routes)
+    if fee_per_extra > 0:
+        for entries in deliveries_by_source.values():
+            if len(entries) <= 1:
+                continue
+            ordered = sorted(entries)
+            for _, route_index, _, _ in ordered[1:]:
+                fees_by_route[route_index] += fee_per_extra
+
+    for route, fee in zip(plan.routes, fees_by_route):
+        if route.cost is None:
+            continue
+        delta = fee - int(getattr(route.cost, "split_fee_vnd", 0) or 0)
+        route.cost.split_fee_vnd = fee
         route.cost.total_cost_vnd += delta
         plan.total_cost_vnd += delta
 

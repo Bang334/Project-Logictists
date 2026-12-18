@@ -226,6 +226,7 @@ class CostPolicy(StrictContractModel):
     max_lateral_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
     max_longitudinal_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
     out_of_region_order_penalty_vnd: int = Field(default=250_000, ge=0)
+    split_fee_per_extra_part_vnd: int = Field(default=50_000, ge=0)
 
 
 class CargoItem(StrictContractModel):
@@ -756,6 +757,7 @@ class RouteCostBreakdown(StrictContractModel):
     overnight_allowance_vnd: int = 0
     weight_balance_penalty_vnd: int = 0
     transfer_fee_vnd: int = 0
+    split_fee_vnd: int = 0
     total_cost_vnd: int
 
 

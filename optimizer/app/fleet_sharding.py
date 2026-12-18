@@ -39,7 +39,11 @@ from .models import (
     materialize_road_matrix,
 )
 from .planning_objective import apply_planning_objective
-from .demo_workload import keep_balanced_demo_plan
+from .residual_order_split import (
+    assign_residual_orders_dynamically,
+    build_expanded_request_for_plan,
+)
+from .demo_workload import annotate_batch_candidates, keep_balanced_demo_plan
 from .rolling_candidate_selector import DEFAULT_HUB_RADIUS_SEC, group_locations_into_hubs
 from .search_policy import derive_search_seconds_from_ceiling, effective_safety_limit_seconds
 from .search_strategies import DEFAULT_SEARCH_STRATEGY, SearchStrategy
@@ -936,19 +940,64 @@ def solve_sharded_fleet(
         DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
     )
 
+    base_req = getattr(optimizer, "raw_pruned_request", request)
+    holdouts: Set[str] = set(getattr(optimizer, "holdout_order_ids", ()))
+
     if request.rolling_next_dispatch_sec is not None:
         checked_plans: List[FleetOptimizationResponse] = []
         seen_sigs: Set[Tuple] = set()
         for routes in merged_route_sets:
             raw = _build_merged_response(request.job_id, routes, request.orders)
-            valid = _rolling_plan(request, raw)
+            valid = _rolling_plan(base_req, raw)
             if valid is not None:
                 sig = _plan_signature(valid)
                 if sig not in seen_sigs:
                     seen_sigs.add(sig)
                     checked_plans.append(valid)
+
+        p2_deadline = (
+            min(ceiling_deadline - 0.5, time.perf_counter() + 18.0)
+            if ceiling_deadline is not None
+            else (time.perf_counter() + 18.0)
+        )
+        if not optimizer._is_cancelled() and (p2_deadline - time.perf_counter()) >= 0.8:
+            needs_p2_roll = bool(holdouts) or any(
+                any(
+                    len(o.items) > 1
+                    and (o.source_order_id or o.id) not in {
+                        st.order_id or (st.allocation_id or "").split("::split:", 1)[0]
+                        for r in p.routes
+                        for st in r.stops
+                        if st.stop_type == "DELIVERY"
+                    }
+                    for o in base_req.orders
+                )
+                for p in checked_plans[:1]
+            )
+            if needs_p2_roll:
+                base_roll_list = checked_plans[:2] if checked_plans else [
+                    FleetOptimizationResponse(job_id=request.job_id, status="PARTIAL", routes=[])
+                ]
+                for base_p in base_roll_list:
+                    if time.perf_counter() >= p2_deadline:
+                        break
+                    dyn_plan, dyn_req, _ = assign_residual_orders_dynamically(
+                        base_req,
+                        base_p,
+                        holdout_order_ids=holdouts,
+                        allow_non_oversized_unassigned=True,
+                        deadline=p2_deadline,
+                        rolling=True,
+                    )
+                    valid_dyn = _rolling_plan(dyn_req, dyn_plan)
+                    if valid_dyn is not None:
+                        sig = _plan_signature(valid_dyn)
+                        if sig not in seen_sigs:
+                            seen_sigs.add(sig)
+                            checked_plans.append(valid_dyn)
+
         for plan in checked_plans:
-            apply_planning_objective(request, plan)
+            apply_planning_objective(build_expanded_request_for_plan(base_req, plan), plan)
         checked_plans.sort(key=_rolling_key)
         if not checked_plans:
             return FleetOptimizationBatchResponse(
@@ -956,17 +1005,17 @@ def solve_sharded_fleet(
                 solver_run_count=len(shards),
                 fully_served_candidate_count=0,
                 candidates=[],
-                no_plan_status="TIMEOUT" if time.perf_counter() >= ceiling_deadline - 0.5 else "NO_COMPLETE_PLAN",
+                no_plan_status="TIMEOUT" if (ceiling_deadline is not None and time.perf_counter() >= ceiling_deadline - 0.5) else "NO_COMPLETE_PLAN",
                 diagnostics=[shard_diag, *shard_errors[:2]],
             )
         candidates: List[FleetOptimizationCandidate] = []
         indexes = (
-            keep_balanced_demo_plan(request, checked_plans, max_candidates)
+            keep_balanced_demo_plan(base_req, checked_plans, max_candidates)
             if optimizer.preserve_demo_balance else range(min(len(checked_plans), max_candidates))
         )
         for rank, index in enumerate(indexes, start=1):
             plan = checked_plans[index]
-            obj = apply_planning_objective(request, plan)
+            obj = apply_planning_objective(build_expanded_request_for_plan(base_req, plan), plan)
             plan.diagnostics = [shard_diag, *plan.diagnostics]
             candidates.append(FleetOptimizationCandidate(
                 rank=rank,
@@ -975,9 +1024,10 @@ def solve_sharded_fleet(
                 solver_objective=obj.selection_score_vnd,
                 result=plan,
             ))
+        candidates = annotate_batch_candidates(base_req, candidates)
         shard_stop_reason = (
             "USER_STOP" if getattr(optimizer, "_is_stop_requested", lambda: False)()
-            else ("SAFETY_LIMIT" if time.perf_counter() >= ceiling_deadline - 0.5 else "CONVERGED")
+            else ("SAFETY_LIMIT" if (ceiling_deadline is not None and time.perf_counter() >= ceiling_deadline - 0.5) else "CONVERGED")
         )
         return FleetOptimizationBatchResponse(
             job_id=request.job_id,
@@ -989,8 +1039,8 @@ def solve_sharded_fleet(
         )
 
     # Non-rolling mode: require full service across all orders & items
-    all_order_ids = {o.id for o in request.orders}
-    expected_items = {o.id: {it.id for it in o.items} for o in request.orders}
+    all_order_ids = {o.id for o in base_req.orders}
+    expected_items = {o.id: {it.id for it in o.items} for o in base_req.orders}
     veh_map = {v.id: v for v in request.vehicles}
     drv_map = {d.id: d for d in request.drivers}
     rest_gap, max_weekly = resolve_rest_policy_limits(
@@ -1004,6 +1054,32 @@ def solve_sharded_fleet(
         raw.diagnostics = [shard_diag, *raw.diagnostics]
         evaluated_runs.append((sharded_strategy, raw, obj.selection_score_vnd))
 
+    p2_deadline = (
+        min(ceiling_deadline - 0.5, time.perf_counter() + 18.0)
+        if ceiling_deadline is not None
+        else (time.perf_counter() + 18.0)
+    )
+    if not optimizer._is_cancelled() and (p2_deadline - time.perf_counter()) >= 0.8:
+        for _, base_p, _ in evaluated_runs[:2]:
+            if time.perf_counter() >= p2_deadline:
+                break
+            if not holdouts and not base_p.unassigned_orders:
+                continue
+            dyn_plan, _, _ = assign_residual_orders_dynamically(
+                base_req,
+                base_p,
+                holdout_order_ids=holdouts,
+                allow_non_oversized_unassigned=True,
+                deadline=p2_deadline,
+                rolling=False,
+            )
+            dyn_score = (
+                int(dyn_plan.planning_objective.selection_score_vnd)
+                if dyn_plan.planning_objective is not None
+                else int(dyn_plan.total_cost_vnd)
+            )
+            evaluated_runs.append((sharded_strategy, dyn_plan, dyn_score))
+
     candidates, fully_served_count, rank_diags = select_ranked_candidates(
         evaluated_runs,
         all_order_ids,
@@ -1015,10 +1091,14 @@ def solve_sharded_fleet(
         min_inter_trip_rest_sec=rest_gap,
         max_weekly_driving_sec=max_weekly,
         driver_by_id=drv_map,
+        base_request=base_req if (holdouts or any("::split:" in (st.allocation_id or "") for _, p, _ in evaluated_runs for r in p.routes for st in r.stops)) else None,
     )
+    if candidates:
+        candidates = annotate_batch_candidates(base_req, candidates)
     if candidates and getattr(optimizer, "_include_benchmarks", True):
         optimizer._solve_ceiling_deadline = ceiling_deadline
-        calculator, direct_metric = optimizer._direct_benchmark()
+        bench_req = build_expanded_request_for_plan(base_req, candidates[0].result)
+        calculator, direct_metric = optimizer._direct_benchmark_for(bench_req)
         if calculator is not None and direct_metric is not None:
             for cand in candidates:
                 plan = cand.result
@@ -1030,7 +1110,7 @@ def solve_sharded_fleet(
                     ortools_is_feasible=(plan.status == "SUCCESS"),
                     direct_metric=direct_metric,
                 )
-    timed_out = not candidates and time.perf_counter() >= ceiling_deadline - 0.5
+    timed_out = not candidates and (ceiling_deadline is not None and time.perf_counter() >= ceiling_deadline - 0.5)
     shard_stop_reason = (
         "USER_STOP" if getattr(optimizer, "_is_stop_requested", lambda: False)()
         else ("SAFETY_LIMIT" if timed_out else ("CONVERGED" if candidates else "INFEASIBLE"))

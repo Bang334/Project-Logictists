@@ -2,7 +2,7 @@
 
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .interprovincial import (
     align_arrival_with_warehouse_hours,
@@ -207,6 +207,15 @@ def _cargo_fits_vehicle(
         and (vehicle.door_width_cm is None or width <= vehicle.door_width_cm + _GEOMETRY_TOLERANCE)
         for length, width in orientations
     )
+
+
+def cargo_fits_vehicle_spec(
+    cargo: CargoItem,
+    vehicle: FleetVehicle,
+    demo_stacking: Optional[object] = None,
+) -> bool:
+    """Return whether a single package physically fits into a vehicle body and door."""
+    return _cargo_fits_vehicle(cargo, vehicle, demo_stacking)
 
 
 def _minimum_bin_count_for_total(required: float, capacities: List[float]) -> int:
@@ -603,6 +612,106 @@ class OrderSplitOutcome:
     unchecked_order_count: int
 
 
+def expand_request_for_split_orders(
+    request: FleetOptimizationRequest,
+    new_orders: Sequence[OrderPair],
+    order_origin_indices: Sequence[int],
+) -> FleetOptimizationRequest:
+    """Build a request replacing split orders while cloning exact matrix rows/cols."""
+    vehicle_count = len(request.vehicles)
+    base_expected = vehicle_count + 2 * len(request.orders)
+    expanded_node_indices: List[int] = list(range(vehicle_count))
+    for origin_idx in order_origin_indices:
+        expanded_node_indices.append(vehicle_count + 2 * origin_idx)
+        expanded_node_indices.append(vehicle_count + 2 * origin_idx + 1)
+    expanded_node_indices.extend(range(base_expected, len(request.distance_matrix_meters)))
+
+    payload = request.model_dump()
+    payload.update(
+        orders=[o.model_dump() for o in new_orders],
+        **request.matrix_payload_for_nodes(expanded_node_indices),
+    )
+    return FleetOptimizationRequest(**payload)
+
+
+def build_split_order_parts(
+    order: OrderPair,
+    parts: Sequence[Tuple[Optional[FleetVehicle], Sequence[CargoItem]]],
+    *,
+    allowed_source_ids_per_part: Optional[Sequence[Optional[List[str]]]] = None,
+    candidate_vehicles: Sequence[FleetVehicle] = (),
+    cargo_set_fits_fn: Optional[Callable[[List[CargoItem], FleetVehicle], Optional[bool]]] = None,
+) -> List[OrderPair]:
+    """Create canonical ``<order.id>::split:<n>`` allocations from ordered item subsets."""
+    total_items = max(1, len(order.items))
+    part_count = len(parts)
+    source_order_id = order.source_order_id or order.id
+    source_order_number = order.source_order_number or order.order_number
+    split_group_id = order.split_group_id or source_order_id
+    base_pickup_id = (
+        order.pickup_location.source_location_id or order.pickup_location.id
+    )
+    base_delivery_id = (
+        order.delivery_location.source_location_id or order.delivery_location.id
+    )
+
+    built_parts: List[OrderPair] = []
+    for part_idx, (bin_vehicle, bin_items) in enumerate(parts, start=1):
+        explicit_allowed = (
+            allowed_source_ids_per_part[part_idx - 1]
+            if allowed_source_ids_per_part is not None
+            else None
+        )
+        if explicit_allowed is not None:
+            compatible_source_ids: Optional[List[str]] = list(explicit_allowed)
+        elif bin_vehicle is not None:
+            primary_source_id = bin_vehicle.source_vehicle_id or bin_vehicle.id
+            compatible_source_ids = [primary_source_id]
+            geometry_fit_cache: Dict[Tuple[object, ...], bool] = {
+                _vehicle_geometry_key(bin_vehicle): True
+            }
+            for veh in candidate_vehicles:
+                vid = veh.source_vehicle_id or veh.id
+                if vid in compatible_source_ids:
+                    continue
+                g_key = _vehicle_geometry_key(veh)
+                fits_geom = geometry_fit_cache.get(g_key)
+                if fits_geom is None and cargo_set_fits_fn is not None:
+                    fits_geom = bool(cargo_set_fits_fn(list(bin_items), veh))
+                    geometry_fit_cache[g_key] = fits_geom
+                if fits_geom:
+                    compatible_source_ids.append(vid)
+        else:
+            compatible_source_ids = order.allowed_source_vehicle_ids
+
+        share = len(bin_items) / total_items
+        part_payload = order.model_dump()
+        part_payload.update(
+            id=f"{order.id}::split:{part_idx}",
+            source_order_id=source_order_id,
+            source_order_number=source_order_number,
+            split_group_id=split_group_id,
+            allowed_source_vehicle_ids=compatible_source_ids,
+            order_number=f"{order.order_number} ({part_idx}/{part_count})",
+            pickup_location=order.pickup_location.model_copy(
+                update={
+                    "id": f"{order.pickup_location.id}::split:{part_idx}",
+                    "source_location_id": base_pickup_id,
+                }
+            ).model_dump(),
+            delivery_location=order.delivery_location.model_copy(
+                update={
+                    "id": f"{order.delivery_location.id}::split:{part_idx}",
+                    "source_location_id": base_delivery_id,
+                }
+            ).model_dump(),
+            items=[item.model_dump() for item in bin_items],
+            order_value_vnd=round(order.order_value_vnd * share),
+        )
+        built_parts.append(OrderPair(**part_payload))
+    return built_parts
+
+
 def split_infeasible_orders_across_fleet(
     request: FleetOptimizationRequest,
     force_split_order_ids: Optional[Set[str]] = None,
@@ -618,18 +727,7 @@ def split_infeasible_orders_across_fleet(
     return outcome.request, outcome.split_order_count
 
 
-def split_orders_within_deadline(
-    request: FleetOptimizationRequest,
-    force_split_order_ids: Optional[Set[str]] = None,
-    deadline: Optional[float] = None,
-) -> OrderSplitOutcome:
-    """Same reduction as ``split_infeasible_orders_across_fleet`` with a time cap.
-
-    ``deadline`` is a ``time.perf_counter()`` instant. Once it passes, the
-    remaining orders are kept unsplit (feasibility unknown) instead of being
-    validated, because each layout check can cost hundreds of milliseconds and
-    must not consume the whole optimization budget.
-    """
+def _sorted_physical_vehicles(request: FleetOptimizationRequest) -> List[FleetVehicle]:
     physical_by_source: Dict[str, FleetVehicle] = {}
     for vehicle in request.vehicles:
         key = vehicle.source_vehicle_id or vehicle.id
@@ -637,34 +735,44 @@ def split_orders_within_deadline(
             physical_by_source[key] = vehicle
     # Largest floors first: the first fitting vehicle ends the any() check, so
     # orders that fit somewhere need a single layout validation in most cases.
-    all_physical_vehicles = sorted(
+    return sorted(
         physical_by_source.values(),
         key=lambda v: (
             -effective_floor_capacity_cm2(v, request.demo_stacking),
             -v.payload_limit_kg,
         ),
     )
-    if len(all_physical_vehicles) <= 1:
-        return OrderSplitOutcome(request, 0, 0)
 
-    fit_cache: Dict[Tuple[object, ...], Optional[bool]] = {}
-    stacking_cache_tag = (
-        request.demo_stacking.model_dump_json() if request.demo_stacking else None
-    )
-    enforce_weight_balance, _, _ = resolve_weight_balance_thresholds(
-        request.demo_stacking, request.policy
-    )
-    owner_matters = bool(
-        request.demo_stacking is not None
-        and getattr(request.demo_stacking, "owner_mode", "ANY_CUSTOMER") != "ANY_CUSTOMER"
-    )
-    is_deadline_hit_for_order = False
 
-    def remaining_seconds() -> Optional[float]:
-        return None if deadline is None else deadline - time.perf_counter()
+class _CargoFitProbe:
+    """Cached single-vehicle spatial fit probe shared by pre-split and holdout detection."""
 
-    def _normalized_owner_tags(items: List[CargoItem]) -> List[int]:
-        if not owner_matters:
+    def __init__(
+        self,
+        request: FleetOptimizationRequest,
+        *,
+        deadline: Optional[float] = None,
+    ) -> None:
+        self.request = request
+        self.deadline = deadline
+        self.fit_cache: Dict[Tuple[object, ...], Optional[bool]] = {}
+        self.stacking_cache_tag = (
+            request.demo_stacking.model_dump_json() if request.demo_stacking else None
+        )
+        self.enforce_weight_balance, _, _ = resolve_weight_balance_thresholds(
+            request.demo_stacking, request.policy
+        )
+        self.owner_matters = bool(
+            request.demo_stacking is not None
+            and getattr(request.demo_stacking, "owner_mode", "ANY_CUSTOMER") != "ANY_CUSTOMER"
+        )
+        self.is_deadline_hit_for_order = False
+
+    def remaining_seconds(self) -> Optional[float]:
+        return None if self.deadline is None else self.deadline - time.perf_counter()
+
+    def _normalized_owner_tags(self, items: List[CargoItem]) -> List[int]:
+        if not self.owner_matters:
             return [0] * len(items)
         seen_owners: Dict[object, int] = {}
         tags: List[int] = []
@@ -677,11 +785,14 @@ def split_orders_within_deadline(
             tags.append(tag)
         return tags
 
-    def cargo_set_fits_vehicle(items: List[CargoItem], vehicle: FleetVehicle) -> Optional[bool]:
-        nonlocal is_deadline_hit_for_order
+    def cargo_set_fits_vehicle(
+        self,
+        items: List[CargoItem],
+        vehicle: FleetVehicle,
+    ) -> Optional[bool]:
         if not items:
             return True
-        if not all(_cargo_fits_vehicle(item, vehicle, request.demo_stacking) for item in items):
+        if not all(_cargo_fits_vehicle(item, vehicle, self.request.demo_stacking) for item in items):
             return False
         total_weight = sum(item.weight_kg for item in items)
         if total_weight > vehicle.payload_limit_kg + _GEOMETRY_TOLERANCE:
@@ -689,13 +800,13 @@ def split_orders_within_deadline(
         total_area = sum(item.length_cm * item.width_cm for item in items)
         if (
             total_area
-            > effective_floor_capacity_cm2(vehicle, request.demo_stacking) + _GEOMETRY_TOLERANCE
+            > effective_floor_capacity_cm2(vehicle, self.request.demo_stacking) + _GEOMETRY_TOLERANCE
         ):
             return False
         if len(items) == 1:
             return True
 
-        owner_tags = _normalized_owner_tags(items)
+        owner_tags = self._normalized_owner_tags(items)
         cache_key = (
             _vehicle_geometry_key(vehicle),
             tuple(
@@ -706,25 +817,26 @@ def split_orders_within_deadline(
                         round(it.height_cm, 2),
                         round(it.weight_kg, 2),
                         it.can_rotate,
-                        tuple(it.allowed_orientations) if it.allowed_orientations is not None else None,
+                        # Keep optional fields sortable without changing the actual packing rules.
+                        (it.allowed_orientations is not None, tuple(it.allowed_orientations or ())),
                         it.cargo_kind,
                         it.allow_upper_tier,
                         it.no_top_load_requested,
-                        it.max_top_load_g,
+                        (it.max_top_load_g is not None, it.max_top_load_g),
                         owner_tag,
                     )
                     for it, owner_tag in zip(items, owner_tags)
                 )
             ),
-            stacking_cache_tag,
+            self.stacking_cache_tag,
         )
-        if cache_key in fit_cache:
-            return fit_cache[cache_key]
-        remaining = remaining_seconds()
+        if cache_key in self.fit_cache:
+            return self.fit_cache[cache_key]
+        remaining = self.remaining_seconds()
         if remaining is not None and remaining <= _MIN_LAYOUT_CHECK_SECONDS:
             # Unknown because of the time cap; never cached so it cannot be
             # mistaken for a geometric result.
-            is_deadline_hit_for_order = True
+            self.is_deadline_hit_for_order = True
             return None
 
         stops = [
@@ -750,9 +862,9 @@ def split_orders_within_deadline(
             ),
         ]
         result = enforce_spatial_weight_balance_if_needed(
-            request.demo_stacking,
+            self.request.demo_stacking,
             validate_stop_actions(
-                request.demo_stacking,
+                self.request.demo_stacking,
                 vehicle,
                 stops,
                 max_search_nodes=2_500,
@@ -762,23 +874,126 @@ def split_orders_within_deadline(
                     else min(_MAX_LAYOUT_CHECK_SECONDS, remaining)
                 ),
             ),
-            cost_policy=request.policy,
+            cost_policy=self.request.policy,
         )
         # A search limit leaves feasibility unknown. It must neither force an
         # extra order trip nor count as a verified packing for a split bin.
         fit = None if result.violation_code == "PLACEMENT_SEARCH_LIMIT_REACHED" else result.is_valid
-        fit_cache[cache_key] = fit
+        self.fit_cache[cache_key] = fit
         return fit
 
+    def fits_any_single_vehicle(
+        self,
+        order: OrderPair,
+        all_physical_vehicles: Sequence[FleetVehicle],
+    ) -> bool:
+        checked_geometries: Set[Tuple[object, ...]] = set()
+        for veh in all_physical_vehicles:
+            g_key = _vehicle_geometry_key(veh)
+            if g_key in checked_geometries:
+                continue
+            if not is_order_compatible_with_vehicle_and_warehouses(order, veh):
+                continue
+            checked_geometries.add(g_key)
+            if not self.enforce_weight_balance and _quick_single_tier_shelf_fits(
+                order.items, veh, self.request.demo_stacking
+            ):
+                return True
+            if self.cargo_set_fits_vehicle(order.items, veh) is not False:
+                return True
+        return False
+
+    def compatible_unique_geometries(
+        self,
+        order: OrderPair,
+        all_physical_vehicles: Sequence[FleetVehicle],
+    ) -> Tuple[List[FleetVehicle], List[FleetVehicle]]:
+        candidate_vehicles = [
+            v
+            for v in all_physical_vehicles
+            if is_order_compatible_with_vehicle_and_warehouses(order, v)
+        ]
+        unique_geometry_vehicles: List[FleetVehicle] = []
+        seen_geometries: Set[Tuple[object, ...]] = set()
+        for veh in candidate_vehicles:
+            g_key = _vehicle_geometry_key(veh)
+            if g_key not in seen_geometries:
+                seen_geometries.add(g_key)
+                unique_geometry_vehicles.append(veh)
+        return candidate_vehicles, unique_geometry_vehicles
+
+    def each_item_fits_some_vehicle(
+        self,
+        order: OrderPair,
+        unique_geometry_vehicles: Sequence[FleetVehicle],
+    ) -> bool:
+        return all(
+            any(_cargo_fits_vehicle(item, vehicle, self.request.demo_stacking) for vehicle in unique_geometry_vehicles)
+            for item in order.items
+        )
+
+
+def find_oversized_splittable_order_ids(
+    request: FleetOptimizationRequest,
+    *,
+    deadline: Optional[float] = None,
+) -> Tuple[Set[str], int]:
+    """Identify multi-package orders that cannot fit any single compatible vehicle.
+
+    Returns ``(holdout_order_ids, unchecked_order_count)`` where ``holdout_order_ids``
+    contains orders eligible for Phase 2 dynamic residual splitting.
+    """
+    all_physical_vehicles = _sorted_physical_vehicles(request)
+    if len(all_physical_vehicles) <= 1:
+        return set(), 0
+
+    probe = _CargoFitProbe(request, deadline=deadline)
+    oversized_ids: Set[str] = set()
+    unchecked_count = 0
+    for order in request.orders:
+        if probe.is_deadline_hit_for_order:
+            unchecked_count += 1
+            probe.is_deadline_hit_for_order = False
+        if len(order.items) <= 1 or "::split:" in order.id:
+            continue
+        if probe.fits_any_single_vehicle(order, all_physical_vehicles):
+            continue
+        _, unique_geoms = probe.compatible_unique_geometries(order, all_physical_vehicles)
+        if not unique_geoms or not probe.each_item_fits_some_vehicle(order, unique_geoms):
+            continue
+        oversized_ids.add(order.id)
+
+    if probe.is_deadline_hit_for_order:
+        unchecked_count += 1
+    return oversized_ids, unchecked_count
+
+
+def split_orders_within_deadline(
+    request: FleetOptimizationRequest,
+    force_split_order_ids: Optional[Set[str]] = None,
+    deadline: Optional[float] = None,
+) -> OrderSplitOutcome:
+    """Same reduction as ``split_infeasible_orders_across_fleet`` with a time cap.
+
+    ``deadline`` is a ``time.perf_counter()`` instant. Once it passes, the
+    remaining orders are kept unsplit (feasibility unknown) instead of being
+    validated, because each layout check can cost hundreds of milliseconds and
+    must not consume the whole optimization budget.
+    """
+    all_physical_vehicles = _sorted_physical_vehicles(request)
+    if len(all_physical_vehicles) <= 1:
+        return OrderSplitOutcome(request, 0, 0)
+
+    probe = _CargoFitProbe(request, deadline=deadline)
     new_orders: List[OrderPair] = []
     order_origin_indices: List[int] = []
     split_count = 0
     unchecked_order_count = 0
 
     for order_idx, order in enumerate(request.orders):
-        if is_deadline_hit_for_order:
+        if probe.is_deadline_hit_for_order:
             unchecked_order_count += 1
-            is_deadline_hit_for_order = False
+            probe.is_deadline_hit_for_order = False
         if len(order.items) <= 1 or "::split:" in order.id:
             new_orders.append(order)
             order_origin_indices.append(order_idx)
@@ -794,47 +1009,15 @@ def split_orders_within_deadline(
 
         # Fast lazy probe: stop at the first compatible vehicle that fits the whole order
         # (avoids checking compatibility against every physical vehicle in large fleets).
-        if not force_split:
-            fits_single_vehicle = False
-            checked_geometries: Set[Tuple[object, ...]] = set()
-            for veh in all_physical_vehicles:
-                g_key = _vehicle_geometry_key(veh)
-                if g_key in checked_geometries:
-                    continue
-                if not is_order_compatible_with_vehicle_and_warehouses(order, veh):
-                    continue
-                checked_geometries.add(g_key)
-                if not enforce_weight_balance and _quick_single_tier_shelf_fits(
-                    order.items, veh, request.demo_stacking
-                ):
-                    fits_single_vehicle = True
-                    break
-                if cargo_set_fits_vehicle(order.items, veh) is not False:
-                    fits_single_vehicle = True
-                    break
-            if fits_single_vehicle:
-                new_orders.append(order)
-                order_origin_indices.append(order_idx)
-                continue
+        if not force_split and probe.fits_any_single_vehicle(order, all_physical_vehicles):
+            new_orders.append(order)
+            order_origin_indices.append(order_idx)
+            continue
 
-        candidate_vehicles = [
-            v
-            for v in all_physical_vehicles
-            if is_order_compatible_with_vehicle_and_warehouses(order, v)
-        ]
-        # Deduplicate by box geometry for individual-item feasibility checks.
-        unique_geometry_vehicles: List[FleetVehicle] = []
-        seen_geometries: Set[Tuple[object, ...]] = set()
-        for veh in candidate_vehicles:
-            g_key = _vehicle_geometry_key(veh)
-            if g_key not in seen_geometries:
-                seen_geometries.add(g_key)
-                unique_geometry_vehicles.append(veh)
-
-        if any(
-            not any(_cargo_fits_vehicle(item, vehicle, request.demo_stacking) for vehicle in unique_geometry_vehicles)
-            for item in order.items
-        ):
+        candidate_vehicles, unique_geometry_vehicles = probe.compatible_unique_geometries(
+            order, all_physical_vehicles
+        )
+        if not probe.each_item_fits_some_vehicle(order, unique_geometry_vehicles):
             new_orders.append(order)
             order_origin_indices.append(order_idx)
             continue
@@ -842,7 +1025,7 @@ def split_orders_within_deadline(
         used_bins = _allocate_cargo_to_vehicles(
             order.items,
             candidate_vehicles,
-            lambda items, vehicle: cargo_set_fits_vehicle(items, vehicle) is True,
+            lambda items, vehicle: probe.cargo_set_fits_vehicle(items, vehicle) is True,
             min_bins_override=2 if force_split else 1,
             demo_stacking=request.demo_stacking,
         )
@@ -852,80 +1035,23 @@ def split_orders_within_deadline(
             continue
 
         split_count += 1
-        source_order_id = order.source_order_id or order.id
-        source_order_number = order.source_order_number or order.order_number
-        split_group_id = order.split_group_id or source_order_id
-        base_pickup_id = (
-            order.pickup_location.source_location_id or order.pickup_location.id
+        built_parts = build_split_order_parts(
+            order,
+            [(bin_vehicle, bin_items) for bin_vehicle, bin_items in used_bins],
+            candidate_vehicles=candidate_vehicles,
+            cargo_set_fits_fn=probe.cargo_set_fits_vehicle,
         )
-        base_delivery_id = (
-            order.delivery_location.source_location_id or order.delivery_location.id
-        )
+        new_orders.extend(built_parts)
+        order_origin_indices.extend([order_idx] * len(built_parts))
 
-        for part_idx, (bin_vehicle, bin_items) in enumerate(used_bins, start=1):
-            primary_source_id = bin_vehicle.source_vehicle_id or bin_vehicle.id
-            compatible_source_ids = [primary_source_id]
-            geometry_fit_cache: Dict[Tuple[object, ...], bool] = {
-                _vehicle_geometry_key(bin_vehicle): True
-            }
-            for veh in candidate_vehicles:
-                vid = veh.source_vehicle_id or veh.id
-                if vid in compatible_source_ids:
-                    continue
-                g_key = _vehicle_geometry_key(veh)
-                fits_geom = geometry_fit_cache.get(g_key)
-                if fits_geom is None:
-                    fits_geom = bool(cargo_set_fits_vehicle(bin_items, veh))
-                    geometry_fit_cache[g_key] = fits_geom
-                if fits_geom:
-                    compatible_source_ids.append(vid)
-
-            share = len(bin_items) / len(order.items)
-            part_payload = order.model_dump()
-            part_payload.update(
-                id=f"{order.id}::split:{part_idx}",
-                source_order_id=source_order_id,
-                source_order_number=source_order_number,
-                split_group_id=split_group_id,
-                allowed_source_vehicle_ids=compatible_source_ids,
-                order_number=f"{order.order_number} ({part_idx}/{len(used_bins)})",
-                pickup_location=order.pickup_location.model_copy(
-                    update={
-                        "id": f"{order.pickup_location.id}::split:{part_idx}",
-                        "source_location_id": base_pickup_id,
-                    }
-                ).model_dump(),
-                delivery_location=order.delivery_location.model_copy(
-                    update={
-                        "id": f"{order.delivery_location.id}::split:{part_idx}",
-                        "source_location_id": base_delivery_id,
-                    }
-                ).model_dump(),
-                items=[item.model_dump() for item in bin_items],
-                order_value_vnd=round(order.order_value_vnd * share),
-            )
-            new_orders.append(OrderPair(**part_payload))
-            order_origin_indices.append(order_idx)
-
-    if is_deadline_hit_for_order:
+    if probe.is_deadline_hit_for_order:
         unchecked_order_count += 1
 
     if split_count == 0:
         return OrderSplitOutcome(request, 0, unchecked_order_count)
 
-    vehicle_count = len(request.vehicles)
-    base_expected = vehicle_count + 2 * len(request.orders)
-    expanded_node_indices: List[int] = list(range(vehicle_count))
-    for origin_idx in order_origin_indices:
-        expanded_node_indices.append(vehicle_count + 2 * origin_idx)
-        expanded_node_indices.append(vehicle_count + 2 * origin_idx + 1)
-    expanded_node_indices.extend(range(base_expected, len(request.distance_matrix_meters)))
-
-    payload = request.model_dump()
-    payload.update(
-        orders=[o.model_dump() for o in new_orders],
-        **request.matrix_payload_for_nodes(expanded_node_indices),
-    )
     return OrderSplitOutcome(
-        FleetOptimizationRequest(**payload), split_count, unchecked_order_count
+        expand_request_for_split_orders(request, new_orders, order_origin_indices),
+        split_count,
+        unchecked_order_count,
     )

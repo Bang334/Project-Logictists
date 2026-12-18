@@ -157,6 +157,7 @@ export type OptimizedRouteResult = {
     overnight_allowance_vnd?: number;
     weight_balance_penalty_vnd?: number;
     transfer_fee_vnd?: number;
+    split_fee_vnd?: number;
     total_cost_vnd: number;
   };
   route_geometry?: { type: string; coordinates: number[][] };
@@ -202,6 +203,7 @@ export type CandidateCostBreakdown = {
   overnightAllowanceVnd?: number;
   weightBalancePenaltyVnd?: number;
   transferFeeVnd?: number;
+  splitFeeVnd?: number;
 };
 
 export type TransferHandoffResult = {
@@ -399,6 +401,7 @@ export function parseCandidateCostBreakdown(
   const overnight = raw.overnightAllowanceVnd ?? raw.overnight_allowance_vnd;
   const weightBalance = raw.weightBalancePenaltyVnd ?? raw.weight_balance_penalty_vnd;
   const transferFee = raw.transferFeeVnd ?? raw.transfer_fee_vnd;
+  const splitFee = raw.splitFeeVnd ?? raw.split_fee_vnd;
   return {
     fuelCostVnd: fuel,
     vehicleFixedCostVnd: fixed,
@@ -409,6 +412,7 @@ export function parseCandidateCostBreakdown(
     ...(isFiniteNumber(overnight) ? { overnightAllowanceVnd: overnight } : {}),
     ...(isFiniteNumber(weightBalance) ? { weightBalancePenaltyVnd: weightBalance } : {}),
     ...(isFiniteNumber(transferFee) && transferFee > 0 ? { transferFeeVnd: transferFee } : {}),
+    ...(isFiniteNumber(splitFee) && splitFee > 0 ? { splitFeeVnd: splitFee } : {}),
   };
 }
 
@@ -427,6 +431,7 @@ export function extractCandidateCostBreakdown(
       let overnightAllowanceVnd = 0;
       let weightBalancePenaltyVnd = 0;
       let transferFeeVnd = 0;
+      let splitFeeVnd = 0;
       let hasRouteCost = false;
       for (const route of result.routes) {
         if (!route?.cost || typeof route.cost !== 'object') continue;
@@ -435,6 +440,7 @@ export function extractCandidateCostBreakdown(
         overnightAllowanceVnd += Number(route.cost.overnight_allowance_vnd ?? 0);
         weightBalancePenaltyVnd += Number(route.cost.weight_balance_penalty_vnd ?? 0);
         transferFeeVnd += Number(route.cost.transfer_fee_vnd ?? 0);
+        splitFeeVnd += Number(route.cost.split_fee_vnd ?? 0);
       }
       if (hasRouteCost) {
         return {
@@ -443,6 +449,7 @@ export function extractCandidateCostBreakdown(
           overnightAllowanceVnd: fromBenchmark.overnightAllowanceVnd ?? overnightAllowanceVnd,
           weightBalancePenaltyVnd: fromBenchmark.weightBalancePenaltyVnd ?? weightBalancePenaltyVnd,
           ...(transferFeeVnd > 0 || fromBenchmark.transferFeeVnd ? { transferFeeVnd: fromBenchmark.transferFeeVnd ?? transferFeeVnd } : {}),
+          ...(splitFeeVnd > 0 || fromBenchmark.splitFeeVnd ? { splitFeeVnd: fromBenchmark.splitFeeVnd ?? splitFeeVnd } : {}),
         };
       }
     }
@@ -460,6 +467,7 @@ export function extractCandidateCostBreakdown(
   let overnightAllowanceVnd = 0;
   let weightBalancePenaltyVnd = 0;
   let transferFeeVnd = 0;
+  let splitFeeVnd = 0;
   let hasAnyRouteCost = false;
   for (const route of result.routes) {
     if (!route?.cost || typeof route.cost !== 'object') continue;
@@ -474,6 +482,7 @@ export function extractCandidateCostBreakdown(
       overnight_allowance_vnd: overnight,
       weight_balance_penalty_vnd: weightBalance,
       transfer_fee_vnd: transferFee,
+      split_fee_vnd: splitFee,
     } = route.cost;
     if (!isFiniteNumber(fuel) || !isFiniteNumber(fixed)) continue;
     hasAnyRouteCost = true;
@@ -488,6 +497,7 @@ export function extractCandidateCostBreakdown(
     overnightAllowanceVnd += isFiniteNumber(overnight) ? overnight : 0;
     weightBalancePenaltyVnd += isFiniteNumber(weightBalance) ? weightBalance : 0;
     transferFeeVnd += isFiniteNumber(transferFee) ? transferFee : 0;
+    splitFeeVnd += isFiniteNumber(splitFee) ? splitFee : 0;
   }
   if (!hasAnyRouteCost) return undefined;
   return {
@@ -500,6 +510,7 @@ export function extractCandidateCostBreakdown(
     overnightAllowanceVnd,
     weightBalancePenaltyVnd,
     ...(transferFeeVnd > 0 ? { transferFeeVnd } : {}),
+    ...(splitFeeVnd > 0 ? { splitFeeVnd } : {}),
   };
 }
 
@@ -948,6 +959,7 @@ export function assertFleetOptimizationResult(
       'overnight_allowance_vnd',
       'weight_balance_penalty_vnd',
       'transfer_fee_vnd',
+      'split_fee_vnd',
     ]) {
       const optVal = route.cost[optionalCostField];
       if (optVal !== undefined && (typeof optVal !== 'number' || !Number.isFinite(optVal) || optVal < 0)) {

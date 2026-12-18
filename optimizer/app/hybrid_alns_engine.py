@@ -2013,6 +2013,10 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         routes = self._routes_from_audited_response(plan)
         if routes is None or plan.unassigned_orders or plan.transfer_handoffs:
             return []
+        # Phase 2 can introduce split allocations absent from the phase-1
+        # matrix. Keep the audited plan instead of moving an unknown part.
+        if any(stop.order_id not in self.order_node_indices for route in routes for stop in route):
+            return []
         self._matched_driver_index_by_vehicle = dict(self._matched_vehicle_driver_indices())
         now = time.perf_counter()
         _, _, splits = self._rebalance_fleet_span(

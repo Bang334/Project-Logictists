@@ -100,6 +100,11 @@ def test_split_long_route_to_use_idle_vehicle_today():
     assert all(route.spatial_validation.is_valid for route in alternatives[0].routes)
     assert len(baseline.routes) == 1
 
+    # A phase-2 allocation cannot be rebalanced against the original matrix.
+    for stop in baseline.routes[0].stops:
+        stop.allocation_id = f"{stop.order_id}::split:2"
+    assert engine.departure_day_alternatives(baseline, time.perf_counter() + 3) == []
+
 
 def test_weekly_exhaustion_rest_and_other_days_can_cancel_the_premium():
     from app.models import DrivingRestPolicy, UnassignedOrder

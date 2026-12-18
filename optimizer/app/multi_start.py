@@ -13,7 +13,7 @@ import os
 import queue
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 _POST_STOP_READY_GRACE_SEC = 20.0
 _POST_STOP_HARD_GRACE_SEC = 60.0
@@ -53,9 +53,16 @@ from .models import (
 )
 from .routing_solver import FleetRoutingSolver
 from .request_preprocessor import (
+    find_oversized_splittable_order_ids,
     prune_unserviceable_virtual_resources,
     request_with_vehicle_slots,
     split_orders_within_deadline,
+)
+from .residual_order_split import (
+    assign_residual_orders_dynamically,
+    build_expanded_request_for_plan,
+    partition_phase1_request,
+    remove_split_source,
 )
 from .search_policy import (
     AdaptiveSearchPolicy,
@@ -396,7 +403,7 @@ def _make_worker_queue_callback(
                 {
                     "kind": "BEST",
                     "worker": worker_label,
-                    "total_orders": int(total_orders),
+                    "total_orders": int(payload.get("total_orders", total_orders)),
                     "missing_required_count": int(payload.get("missing_required_count", 0)),
                     "unassigned_count": int(payload.get("unassigned_count", 0)),
                     "served_count": int(
@@ -413,12 +420,52 @@ def _make_worker_queue_callback(
                     "balance_peak_sec": payload.get("balance_peak_sec"),
                     "phase": str(payload.get("phase") or "ALNS"),
                     "verified": payload.get("verified") is True,
+                    "joint": bool(payload.get("joint")),
                 }
             )
         except Exception:
             pass
 
     return _cb
+
+
+def _joint_split_seed(
+    full: FleetOptimizationRequest, plan: FleetOptimizationResponse,
+    holdouts: Set[str], seed: int, deadline: float, should_stop: Optional[Callable[[], bool]],
+) -> Optional[Tuple[FleetOptimizationRequest, FleetOptimizationResponse]]:
+    """Repair the Savings seed before ALNS. Each restart can repartition the same packages."""
+    if plan.transfer_handoffs or not plan.routes:
+        return None
+    existing = sorted({s.order_id for r in plan.routes for s in r.stops
+                       if s.order_id and "::split:" in (s.allocation_id or "")})
+    previous = None
+    if existing:
+        previous = (build_expanded_request_for_plan(full, plan), plan)
+        if seed % 2 == 0:
+            return previous
+        source = existing[(seed // 2) % len(existing)]
+        reduced = remove_split_source(previous[0], plan, source, deadline)
+        if reduced is None:
+            return previous
+        plan = reduced
+    repaired, expanded, summary = assign_residual_orders_dynamically(
+        full, plan, holdout_order_ids=holdouts, allow_non_oversized_unassigned=False,
+        rolling=full.rolling_next_dispatch_sec is not None, deadline=deadline,
+        partition_variant=seed % 3 + 1, should_stop=should_stop,
+    )
+    if not summary.split_order_ids or (previous and summary.rolled_back_order_ids):
+        return previous
+    # Keep unplaced oversize sources for the final rescue, never feed impossible
+    # whole loads back to the native search or count an unserved fragment.
+    remaining = {o.id for o in expanded.orders if o.id in holdouts
+                 and (o.source_order_id or o.id) in summary.rolled_back_order_ids}
+    search, _ = partition_phase1_request(expanded, remaining)
+    if search is None:
+        return None
+    if remaining:
+        repaired.unassigned_orders = [u for u in repaired.unassigned_orders if u.order_id not in remaining]
+        repaired.status = "PARTIAL" if repaired.unassigned_orders else "SUCCESS"
+    return search, repaired
 
 
 def _solve_hybrid_worker_bundle(
@@ -432,11 +479,19 @@ def _solve_hybrid_worker_bundle(
     progress_queue: Optional[Any] = None,
     construction_only: bool = False,
     small_neighborhood: bool = False,
+    joint_holdouts: Optional[Set[str]] = None,
 ) -> Tuple[int, Optional[dict], Optional[dict], List[dict], Optional[str]]:
     """Run Hybrid ALNS worker and return winner plus distinct audited alternative routes."""
     try:
         request = FleetOptimizationRequest(**request_dict)
         objective_request = FleetOptimizationRequest(**objective_request_dict)
+        raw_source_ids = {o.source_order_id or o.id for o in objective_request.orders}
+        raw_required_source_ids = {
+            (o.source_order_id or o.id)
+            for o in objective_request.orders
+            if (o.source_order_id or o.id)
+            in set(getattr(objective_request, "rolling_required_order_ids", ()) or ())
+        }
         live_cb = _make_worker_queue_callback(
             f"hybrid-seed-{seed}", len(request.orders), progress_queue
         )
@@ -449,12 +504,52 @@ def _solve_hybrid_worker_bundle(
             remaining_wall = max(0.25, float(parent_deadline_epoch) - time.time() - 0.45)
             cap_dl = time.perf_counter() + remaining_wall
             worker_deadline = cap_dl if worker_deadline is None else min(worker_deadline, cap_dl)
-        expected_items = {order.id: {item.id for item in order.items} for order in request.orders}
         initial_plan = (
             FleetOptimizationResponse.model_validate(warm_plan)
             if warm_plan is not None and not construction_only
             else None
         )
+        joint_start = None
+        if joint_holdouts and initial_plan is not None:
+            now = time.perf_counter()
+            split_deadline = now + min(16.0, (worker_deadline - now) * 0.4) if worker_deadline else now + 16.0
+            joint = _joint_split_seed(
+                objective_request, initial_plan, joint_holdouts, seed, split_deadline,
+                stop_event_proxy.is_set if stop_event_proxy is not None else None,
+            )
+            if joint is not None:
+                request, initial_plan = joint
+                objective_request = request
+                joint_start = initial_plan
+                # Allocation counts differ from source counts, so remap fully placed
+                # verified updates onto the source-order count before reporting progress.
+                joint_source_ids = {o.source_order_id or o.id for o in request.orders}
+                raw_source_count = len(raw_source_ids)
+                joint_source_count = len(joint_source_ids)
+                missing_sources = max(0, raw_source_count - joint_source_count)
+                missing_required_sources = len(raw_required_source_ids - joint_source_ids)
+                base_live_cb = live_cb
+
+                def _joint_live_cb(payload: Dict[str, Any]) -> None:
+                    if base_live_cb is None or payload.get("verified") is not True:
+                        return
+                    if int(payload.get("unassigned_count", 0)) > 0:
+                        return
+                    base_live_cb(
+                        {
+                            **payload,
+                            "total_orders": raw_source_count,
+                            "missing_required_count": missing_required_sources,
+                            "unassigned_count": missing_sources,
+                            "served_count": joint_source_count,
+                            "joint": True,
+                        }
+                    )
+
+                live_cb = _joint_live_cb if base_live_cb is not None else None
+            else:
+                objective_request = request
+        expected_items = {order.id: {item.id for item in order.items} for order in request.orders}
         distinct_days = sorted({v.service_day_index for v in request.vehicles})
         compare_horizons = len(distinct_days) > 1
         has_multi_day_horizon = compare_horizons or (
@@ -677,6 +772,11 @@ def _solve_hybrid_worker_bundle(
         else:
             hybrid_hard_deadline = None
         plan = hybrid.solve(hard_deadline=hybrid_hard_deadline)
+        if joint_start is not None:
+            if not plan.routes:
+                plan = joint_start
+            elif plan is not joint_start:
+                object.__setattr__(plan, "_audited_alternatives", [joint_start, *getattr(plan, "_audited_alternatives", ())])
         if not plan.routes and compact_fallback_plan is not None:
             plan = compact_fallback_plan
         if not plan.routes:
@@ -732,6 +832,7 @@ def _run_hybrid_pool_worker(
     progress_queue: Optional[Any] = None,
     construction_only: bool = False,
     small_neighborhood: bool = False,
+    joint_holdouts: Optional[Set[str]] = None,
 ) -> Tuple[int, Optional[dict], Optional[dict], List[dict], Optional[str]]:
     """Pool worker wrapper carrying deduplicated audited alternative routes across IPC."""
     extra_kw: Dict[str, Any] = {}
@@ -741,6 +842,8 @@ def _run_hybrid_pool_worker(
         extra_kw["progress_queue"] = progress_queue
     if construction_only:
         extra_kw["construction_only"] = True
+    if joint_holdouts:
+        extra_kw["joint_holdouts"] = joint_holdouts
     if small_neighborhood:
         extra_kw["small_neighborhood"] = True
     return _solve_hybrid_worker_bundle(
@@ -966,6 +1069,41 @@ def _candidate_selection_key(
     return grouping, objective, operating, routes, vehicles
 
 
+def _handoff_allocations(plan: FleetOptimizationResponse) -> Optional[Dict[str, str]]:
+    """Allow reloading a package only across a complete, named warehouse handoff."""
+    allocations: Dict[str, str] = {}
+    for h in plan.transfer_handoffs:
+        inbound, outbound = h.inbound_allocation_id, h.outbound_allocation_id
+        if (not inbound or not outbound or inbound == outbound or inbound in allocations
+                or outbound in allocations or h.inbound_route_id == h.outbound_route_id):
+            return None
+        allocations[inbound] = allocations[outbound] = h.order_id
+        legs = []
+        for aid, rid, driver in ((inbound, h.inbound_route_id, h.inbound_driver_id),
+                                 (outbound, h.outbound_route_id, h.outbound_driver_id)):
+            pair = [(r, s) for r in plan.routes for s in r.stops if s.allocation_id == aid]
+            if len(pair) != 2 or any(r.route_id != rid or r.driver_id != driver or s.order_id != h.order_id
+                                     for r, s in pair):
+                return None
+            pickup, delivery = pair[0][1], pair[1][1]
+            if (pickup.stop_type != "PICKUP" or delivery.stop_type != "DELIVERY"
+                    or pickup.items_unloaded or delivery.items_loaded
+                    or len(pickup.items_loaded) != h.package_count
+                    or len(set(pickup.items_loaded)) != h.package_count
+                    or sorted(pickup.items_loaded) != sorted(delivery.items_unloaded)):
+                return None
+            legs.append((pickup, delivery))
+        (start, deposit), (reload, end) = legs
+        if (deposit.hub_location_id != h.warehouse_id or reload.hub_location_id != h.warehouse_id
+                or sorted(start.items_loaded) != sorted(reload.items_loaded)
+                or (h.package_ids and sorted(h.package_ids) != sorted(start.items_loaded))
+                or not (deposit.departure_time_sec == h.received_sec <= h.ready_sec
+                        <= h.outbound_pickup_sec == reload.arrival_time_sec)
+                or end.departure_time_sec != h.delivered_sec):
+            return None
+    return allocations
+
+
 def is_fully_served(
     plan: FleetOptimizationResponse,
     all_order_ids: Set[str],
@@ -988,6 +1126,10 @@ def is_fully_served(
     ):
         return False
 
+    transfers = _handoff_allocations(plan)
+    if transfers is None:
+        return False
+    reloads = {h.outbound_allocation_id for h in plan.transfer_handoffs}
     served_order_ids: Set[str] = set()
     global_loaded_items: Set[str] = set()
     for route in plan.routes:
@@ -1011,7 +1153,8 @@ def is_fully_served(
                 ):
                     return False
             previous_departure_sec = stop.departure_time_sec
-            allocation_id = stop.allocation_id or stop.order_id
+            raw_id = stop.allocation_id or stop.order_id
+            allocation_id = transfers.get(raw_id, raw_id)
             if allocation_id and stop.stop_type == "DELIVERY":
                 served_order_ids.add(allocation_id)
             if expected_items is not None:
@@ -1020,10 +1163,11 @@ def is_fully_served(
                     return False
             if stop.stop_type == "PICKUP":
                 for item_id in stop.items_loaded:
-                    if item_id in global_loaded_items or item_id in route_loaded_items:
+                    if item_id in route_loaded_items or (raw_id not in reloads and item_id in global_loaded_items):
                         return False
                     route_loaded_items.add(item_id)
-                    global_loaded_items.add(item_id)
+                    if raw_id not in reloads:
+                        global_loaded_items.add(item_id)
             elif stop.stop_type == "DELIVERY":
                 for item_id in stop.items_unloaded:
                     if item_id not in route_loaded_items or item_id in route_unloaded_items:
@@ -1078,6 +1222,49 @@ def is_fully_served(
     return True
 
 
+def _is_plan_complete_for_request(
+    base_request: FleetOptimizationRequest,
+    plan: FleetOptimizationResponse,
+    *,
+    max_routes_per_day: Optional[int] = None,
+    vehicle_by_id: Optional[Dict[str, Any]] = None,
+    min_inter_trip_rest_sec: int = 0,
+    max_weekly_driving_sec: Optional[int] = None,
+    driver_by_id: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Validate 100% order/package coverage allowing mixed static/dynamic ``::split:<n>`` layouts."""
+    expanded = build_expanded_request_for_plan(base_request, plan)
+    base_expected_by_source: Dict[str, Set[str]] = {}
+    for o in base_request.orders:
+        src = o.source_order_id or o.id
+        base_expected_by_source.setdefault(src, set()).update(it.id for it in o.items)
+
+    expanded_by_source: Dict[str, Set[str]] = {}
+    for o in expanded.orders:
+        src = o.source_order_id or o.id
+        part_items = {it.id for it in o.items}
+        existing_set = expanded_by_source.setdefault(src, set())
+        if existing_set & part_items:
+            return False
+        existing_set.update(part_items)
+
+    if expanded_by_source != base_expected_by_source:
+        return False
+
+    plan_order_ids = {o.id for o in expanded.orders}
+    plan_expected_items = {o.id: {it.id for it in o.items} for o in expanded.orders}
+    return is_fully_served(
+        plan,
+        plan_order_ids,
+        max_routes_per_day=max_routes_per_day,
+        expected_items=plan_expected_items,
+        vehicle_by_id=vehicle_by_id,
+        min_inter_trip_rest_sec=min_inter_trip_rest_sec,
+        max_weekly_driving_sec=max_weekly_driving_sec,
+        driver_by_id=driver_by_id,
+    )
+
+
 def _rolling_plan(
     request: FleetOptimizationRequest, plan: FleetOptimizationResponse,
 ) -> Optional[FleetOptimizationResponse]:
@@ -1086,7 +1273,11 @@ def _rolling_plan(
     departure_day = min((vehicle.service_day_index for vehicle in request.vehicles), default=0)
     if any(route.service_day_index != departure_day for route in plan.routes):
         return None
-    served = {stop.allocation_id or stop.order_id
+    request = build_expanded_request_for_plan(request, plan)
+    transfers = _handoff_allocations(plan)
+    if transfers is None:
+        return None
+    served = {transfers.get(stop.allocation_id, stop.allocation_id or stop.order_id)
               for route in plan.routes for stop in route.stops if stop.stop_type == "DELIVERY"}
     orders = {order.id: order for order in request.orders}
     if not served or not served.issubset(orders):
@@ -1158,6 +1349,7 @@ def select_ranked_candidates(
     min_inter_trip_rest_sec: int = 0,
     max_weekly_driving_sec: Optional[int] = None,
     driver_by_id: Optional[Dict[str, Any]] = None,
+    base_request: Optional[FleetOptimizationRequest] = None,
 ) -> Tuple[List[FleetOptimizationCandidate], int, List[str]]:
     """Pure selection and ranking function to allow isolated unit testing.
 
@@ -1165,20 +1357,35 @@ def select_ranked_candidates(
         (candidates, fully_served_count, diagnostics)
     """
     diagnostics: List[str] = []
-    fully_served_runs = [
-        (strategy, plan, objective)
-        for strategy, plan, objective in evaluated_runs
-        if is_fully_served(
-            plan,
-            all_order_ids,
-            max_routes_per_day=max_routes_per_day,
-            expected_items=expected_items,
-            vehicle_by_id=vehicle_by_id,
-            min_inter_trip_rest_sec=min_inter_trip_rest_sec,
-            max_weekly_driving_sec=max_weekly_driving_sec,
-            driver_by_id=driver_by_id,
-        )
-    ]
+    if base_request is not None:
+        fully_served_runs = [
+            (strategy, plan, objective)
+            for strategy, plan, objective in evaluated_runs
+            if _is_plan_complete_for_request(
+                base_request,
+                plan,
+                max_routes_per_day=max_routes_per_day,
+                vehicle_by_id=vehicle_by_id,
+                min_inter_trip_rest_sec=min_inter_trip_rest_sec,
+                max_weekly_driving_sec=max_weekly_driving_sec,
+                driver_by_id=driver_by_id,
+            )
+        ]
+    else:
+        fully_served_runs = [
+            (strategy, plan, objective)
+            for strategy, plan, objective in evaluated_runs
+            if is_fully_served(
+                plan,
+                all_order_ids,
+                max_routes_per_day=max_routes_per_day,
+                expected_items=expected_items,
+                vehicle_by_id=vehicle_by_id,
+                min_inter_trip_rest_sec=min_inter_trip_rest_sec,
+                max_weekly_driving_sec=max_weekly_driving_sec,
+                driver_by_id=driver_by_id,
+            )
+        ]
     fully_served_count = len(fully_served_runs)
 
     if fully_served_runs:
@@ -1261,6 +1468,10 @@ class MultiStartFleetOptimizer:
         )
         if _skip_preprocessing:
             self.request = request
+            self.raw_pruned_request = request
+            self.holdout_order_ids: Set[str] = set()
+            self.all_orders_held_out = False
+            self._presplit_deadline: Optional[float] = None
             self.pruned_virtual_vehicle_count = 0
             self.split_order_count = 0
             self.unchecked_split_order_count = 0
@@ -1272,17 +1483,36 @@ class MultiStartFleetOptimizer:
             split_deadline = self._created_at + (
                 max_ceiling_sec * ORDER_SPLIT_SAFETY_CEILING_SHARE
             )
-            split_outcome = split_orders_within_deadline(
+            self.raw_pruned_request = pruned_request
+            self._presplit_deadline = split_deadline
+            holdout_ids, unchecked_cnt = find_oversized_splittable_order_ids(
                 pruned_request, deadline=split_deadline
             )
-            self.request = split_outcome.request
-            self.split_order_count = split_outcome.split_order_count
-            self.unchecked_split_order_count = split_outcome.unchecked_order_count
+            self.holdout_order_ids = holdout_ids
+            self.unchecked_split_order_count = unchecked_cnt
+            if holdout_ids:
+                phase1_req, _ = partition_phase1_request(pruned_request, holdout_ids)
+                if phase1_req is not None:
+                    self.request = phase1_req
+                    self.all_orders_held_out = False
+                    self.split_order_count = len(holdout_ids)
+                else:
+                    split_outcome = split_orders_within_deadline(
+                        pruned_request, deadline=split_deadline
+                    )
+                    self.request = split_outcome.request
+                    self.all_orders_held_out = True
+                    self.split_order_count = split_outcome.split_order_count
+                    self.unchecked_split_order_count = max(
+                        unchecked_cnt, split_outcome.unchecked_order_count
+                    )
+            else:
+                self.request = pruned_request
+                self.all_orders_held_out = False
+                self.split_order_count = 0
         self.last_cross_seed_telemetry: Optional[Dict[str, Any]] = None
         self._solve_ceiling_deadline: Optional[float] = None
-        self.objective_request = (
-            self.request if self.split_order_count else request
-        )
+        self.objective_request = self.request
         self.policy: AdaptiveSearchPolicy = derive_search_policy(self.request)
         physical_vehicle_ids = {
             vehicle.source_vehicle_id or vehicle.id
@@ -1309,19 +1539,20 @@ class MultiStartFleetOptimizer:
         now = time.perf_counter()
         deadline = min(now + 14.0, ceiling - 2.0) if ceiling is not None else now + 14.0
         strategy, reference = entries[0]
+        full = getattr(self, "raw_pruned_request", self.request)
         if (deadline - now >= 2 and not reference.unassigned_orders
                 and len(reference.routes) < len(self.request.vehicles)
                 and any(rt.end_time_sec > (rt.service_day_index + 1) * 86400 for rt in reference.routes)):
             with scoped_spatial_cache():
                 engine = PackingAwareHybridALNSOptimizer(
-                    self.request, max_iterations=0, include_benchmarks=False, should_split_orders=False,
+                    build_expanded_request_for_plan(full, reference), max_iterations=0, include_benchmarks=False, should_split_orders=False,
                 )
                 for trial in engine.departure_day_alternatives(reference, deadline):
-                    checked = _rolling_plan(self.request, trial)
+                    checked = _rolling_plan(full, trial)
                     if checked is not None and not checked.unassigned_orders:
                         entries.append((strategy, checked))
             entries.sort(key=lambda entry: _rolling_key(entry[1]))
-        chosen = preferred_index(self.request, [plan for _, plan in entries])
+        chosen = preferred_index(full, [plan for _, plan in entries])
         entries.insert(0, entries.pop(chosen))
 
     def _is_cancelled(self) -> bool:
@@ -1359,67 +1590,66 @@ class MultiStartFleetOptimizer:
     def attach_rolling_benchmarks(
         self, candidates: List[FleetOptimizationCandidate], deadline: float,
     ) -> None:
-        if self.objective_request.rolling_next_dispatch_sec is None or not self._include_benchmarks or not candidates:
+        base_bench_req = getattr(self, "raw_pruned_request", self.objective_request)
+        if base_bench_req.rolling_next_dispatch_sec is None or not self._include_benchmarks or not candidates:
             return
-        request = self.objective_request
-        def coordinate(point):
-            return round(point.latitude, 6), round(point.longitude, 6)
-
-        locations = [vehicle.depot for vehicle in request.vehicles]
-        locations.extend(point for order in request.orders for point in
-                         (order.pickup_location, order.delivery_location))
-        by_coordinate = {coordinate(point): i for i, point in enumerate(locations)}
-        for vehicle in request.vehicles:
-            end = vehicle.end_depot
-            if end is not None and coordinate(end) not in by_coordinate:
-                by_coordinate[coordinate(end)] = len(locations)
-                locations.append(end)
-        vehicles = [vehicle for vehicle in (request.rolling_benchmark_vehicles or request.vehicles)
-                    if coordinate(vehicle.depot) in by_coordinate and
-                    (vehicle.end_depot is None or coordinate(vehicle.end_depot) in by_coordinate)]
-        cache = {}
         for candidate in candidates:
             plan = candidate.result
-            served = {stop.order_id for route in plan.routes for stop in route.stops
+            request = build_expanded_request_for_plan(base_bench_req, plan)
+            def coordinate(point):
+                return round(point.latitude, 6), round(point.longitude, 6)
+
+            locations = [vehicle.depot for vehicle in request.vehicles]
+            locations.extend(point for order in request.orders for point in
+                             (order.pickup_location, order.delivery_location))
+            by_coordinate = {coordinate(point): i for i, point in enumerate(locations)}
+            for vehicle in request.vehicles:
+                end = vehicle.end_depot
+                if end is not None and coordinate(end) not in by_coordinate:
+                    by_coordinate[coordinate(end)] = len(locations)
+                    locations.append(end)
+            vehicles = [vehicle for vehicle in (request.rolling_benchmark_vehicles or request.vehicles)
+                        if coordinate(vehicle.depot) in by_coordinate and
+                        (vehicle.end_depot is None or coordinate(vehicle.end_depot) in by_coordinate)]
+            served = {stop.allocation_id or stop.order_id for route in plan.routes for stop in route.stops
                       if stop.stop_type == "DELIVERY"}
+            served_sources = {stop.order_id for route in plan.routes for stop in route.stops
+                              if stop.stop_type == "DELIVERY" and stop.order_id}
             order_indexes = [i for i, order in enumerate(request.orders)
-                             if (order.source_order_id or order.id) in served or order.id in served]
+                             if order.id in served or (order.source_order_id or order.id) in served_sources]
             matched = {key for i in order_indexes
                        for key in (request.orders[i].id, request.orders[i].source_order_id)}
-            if not order_indexes or not served.issubset(matched) or self._is_cancelled():
+            if not order_indexes or not (served.issubset(matched) or served_sources.issubset(matched)) or self._is_cancelled():
                 continue
-            key = tuple(order_indexes)
-            if key not in cache:
-                node_indexes = [by_coordinate[coordinate(vehicle.depot)] for vehicle in vehicles]
-                for i in order_indexes:
-                    pickup = len(request.vehicles) + 2 * i
-                    node_indexes.extend((pickup, pickup + 1))
-                selected_coordinates = {coordinate(locations[i]) for i in node_indexes}
-                for vehicle in vehicles:
-                    end = vehicle.end_depot
-                    if end is not None and coordinate(end) not in selected_coordinates:
-                        selected_coordinates.add(coordinate(end))
-                        node_indexes.append(by_coordinate[coordinate(end)])
-                try:
-                    subset = FleetOptimizationRequest.model_validate({
-                        **request.model_dump(exclude={"distance_matrix_meters", "duration_matrix_seconds",
-                                                      "toll_matrix_vnd", "matrix_node_indexes",
-                                                      "rolling_benchmark_vehicles", "rolling_benchmark_drivers"}),
-                        "vehicles": vehicles,
-                        "drivers": request.rolling_benchmark_drivers or request.drivers,
-                        "orders": [request.orders[i] for i in order_indexes],
-                        **request.matrix_payload_for_nodes(node_indexes),
-                    })
-                    calculator = BaselineCostCalculator(
-                        subset, FleetRoutingSolver(subset, should_split_orders=False).nodes,
-                        deadline=min(deadline, time.perf_counter() + 45),
-                        cancel_event=self.cancel_event,
-                    )
-                    cache[key] = calculator, calculator.compute_direct_dedicated()
-                except (ValueError, IndexError) as error:
-                    plan.diagnostics.append(f"Không dựng được dữ liệu đối chuẩn từng đơn: {error}")
-                    continue
-            calculator, direct = cache[key]
+            node_indexes = [by_coordinate[coordinate(vehicle.depot)] for vehicle in vehicles]
+            for i in order_indexes:
+                pickup = len(request.vehicles) + 2 * i
+                node_indexes.extend((pickup, pickup + 1))
+            selected_coordinates = {coordinate(locations[i]) for i in node_indexes}
+            for vehicle in vehicles:
+                end = vehicle.end_depot
+                if end is not None and coordinate(end) not in selected_coordinates:
+                    selected_coordinates.add(coordinate(end))
+                    node_indexes.append(by_coordinate[coordinate(end)])
+            try:
+                subset = FleetOptimizationRequest.model_validate({
+                    **request.model_dump(exclude={"distance_matrix_meters", "duration_matrix_seconds",
+                                                  "toll_matrix_vnd", "matrix_node_indexes",
+                                                  "rolling_benchmark_vehicles", "rolling_benchmark_drivers"}),
+                    "vehicles": vehicles,
+                    "drivers": request.rolling_benchmark_drivers or request.drivers,
+                    "orders": [request.orders[i] for i in order_indexes],
+                    **request.matrix_payload_for_nodes(node_indexes),
+                })
+                calculator = BaselineCostCalculator(
+                    subset, FleetRoutingSolver(subset, should_split_orders=False).nodes,
+                    deadline=min(deadline, time.perf_counter() + 45),
+                    cancel_event=self.cancel_event,
+                )
+                direct = calculator.compute_direct_dedicated()
+            except (ValueError, IndexError) as error:
+                plan.diagnostics.append(f"Không dựng được dữ liệu đối chuẩn từng đơn: {error}")
+                continue
             plan.benchmarks = calculator.build_comparison(
                 plan.routes, plan.total_cost_vnd, plan.total_distance_km,
                 plan.total_duration_minutes, direct_metric=direct,
@@ -1605,6 +1835,253 @@ class MultiStartFleetOptimizer:
             limited, time_budget_seconds=remaining, should_split_orders=False, include_benchmarks=False,
         ).solve(hard_deadline=deadline)
 
+    def _direct_benchmark_for(
+        self,
+        target_request: FleetOptimizationRequest,
+        *,
+        use_full_ceiling: bool = False,
+    ) -> Tuple[BaselineCostCalculator, BenchmarkMetric]:
+        prev_req = self.objective_request
+        try:
+            self.objective_request = target_request
+            return (
+                self._direct_benchmark(use_full_ceiling=True)
+                if use_full_ceiling
+                else self._direct_benchmark()
+            )
+        finally:
+            self.objective_request = prev_req
+
+    def _collect_phase1_base_plans(
+        self,
+        evaluated_runs: Sequence[Tuple[SearchStrategy, FleetOptimizationResponse, int]],
+        rolling_checked: Optional[Mapping[Tuple, Tuple[SearchStrategy, FleetOptimizationResponse]]] = None,
+        *,
+        is_rolling: bool = False,
+    ) -> List[FleetOptimizationResponse]:
+        pool: List[FleetOptimizationResponse] = []
+        if is_rolling and rolling_checked:
+            pool.extend(
+                plan
+                for _, plan in sorted(rolling_checked.values(), key=lambda entry: _rolling_key(entry[1]))
+            )
+        else:
+            sorted_eval = sorted(
+                evaluated_runs,
+                key=lambda item: (
+                    len(item[1].unassigned_orders),
+                    0 if item[1].status == "SUCCESS" else 1,
+                    item[2],
+                ),
+            )
+            pool.extend(plan for _, plan, _ in sorted_eval)
+        if getattr(self, "all_orders_held_out", False):
+            pool.insert(
+                0,
+                FleetOptimizationResponse(
+                    job_id=self.request.job_id,
+                    status="PARTIAL",
+                    routes=[],
+                    unassigned_orders=[],
+                    total_distance_km=0.0,
+                    total_duration_minutes=0.0,
+                    total_cost_vnd=0,
+                ),
+            )
+        distinct: List[FleetOptimizationResponse] = []
+        seen_sigs: Set[Tuple] = set()
+        for plan in pool:
+            sig = _plan_signature(plan)
+            if sig in seen_sigs:
+                continue
+            seen_sigs.add(sig)
+            distinct.append(plan)
+        return distinct
+
+    def _apply_phase2_residual_and_fallback(
+        self,
+        *,
+        base_plans: Sequence[FleetOptimizationResponse],
+        evaluated_runs: List[Tuple[SearchStrategy, FleetOptimizationResponse, int]],
+        rolling_checked_by_sig: Optional[Dict[Tuple, Tuple[SearchStrategy, FleetOptimizationResponse]]] = None,
+        is_rolling: bool = False,
+        deadline: Optional[float] = None,
+        allow_presplit_fallback: bool = True,
+    ) -> bool:
+        """Run Phase 2 dynamic residual order splitting (+ bounded pre-split fallback competition)."""
+        base_req = getattr(self, "raw_pruned_request", self.request)
+        holdouts: Set[str] = set(getattr(self, "holdout_order_ids", ()))
+        all_held_out = bool(getattr(self, "all_orders_held_out", False))
+        rem_budget = (deadline - time.perf_counter()) if deadline is not None else 20.0
+        if self._is_cancelled() or rem_budget < 0.25:
+            return False
+
+        multi_pkg_sources = {
+            o.source_order_id or o.id
+            for o in base_req.orders
+            if len(o.items) > 1
+        }
+
+        def _needs_phase2(plan: FleetOptimizationResponse) -> bool:
+            if all_held_out:
+                return True
+            served_srcs = {
+                stop.order_id or (stop.allocation_id or "").split("::split:", 1)[0]
+                for route in plan.routes
+                for stop in route.stops
+                if stop.stop_type == "DELIVERY"
+            }
+            return any(src not in served_srcs for src in multi_pkg_sources)
+
+        if base_plans and not _needs_phase2(base_plans[0]):
+            return False
+        target_bases = [p for p in base_plans if _needs_phase2(p)][:2]
+        if not target_bases:
+            return False
+
+        veh_map = {v.id: v for v in base_req.vehicles}
+        drv_map = {d.id: d for d in base_req.drivers}
+        rest_gap, max_weekly = resolve_rest_policy_limits(
+            getattr(base_req.policy, "driving_rest_policy", None)
+        )
+
+        dyn_strategy = SearchStrategy(
+            "phase2-dynamic-residual-split",
+            "Tách động theo sức chứa dư (Cơ chế B)",
+            DEFAULT_SEARCH_STRATEGY.first_solution_strategy,
+            DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
+        )
+        added_any = False
+        dyn_covered_holdouts = False
+
+        large = len(base_req.orders) > 50
+        ceiling = 60.0 if len(base_req.orders) > 100 else 18.0
+        share = 0.55 if allow_presplit_fallback and not large else 0.90
+        phase2_budget = min(ceiling, max(0.8, rem_budget * share))
+        phase2_dl = time.perf_counter() + phase2_budget
+        if deadline is not None:
+            phase2_dl = min(phase2_dl, deadline)
+
+        for base_p in target_bases:
+            if time.perf_counter() >= phase2_dl or self._is_cancelled():
+                break
+            if all_held_out and any("::split:" in (st.allocation_id or "") for r in base_p.routes for st in r.stops):
+                continue
+            dyn_plan, dyn_req, summary = assign_residual_orders_dynamically(
+                base_req,
+                base_p,
+                holdout_order_ids=holdouts,
+                allow_non_oversized_unassigned=True,
+                deadline=phase2_dl,
+                should_stop=self._should_halt_workers,
+                rolling=is_rolling,
+            )
+            if is_rolling:
+                checked_dyn = _rolling_plan(dyn_req, dyn_plan)
+                if checked_dyn is not None and rolling_checked_by_sig is not None:
+                    rolling_checked_by_sig.setdefault(
+                        _plan_signature(checked_dyn), (dyn_strategy, checked_dyn)
+                    )
+                    added_any = True
+                    served_srcs = {
+                        st.order_id or (st.allocation_id or "").split("::split:", 1)[0]
+                        for r in checked_dyn.routes
+                        for st in r.stops
+                        if st.stop_type == "DELIVERY"
+                    }
+                    if holdouts.issubset(served_srcs):
+                        dyn_covered_holdouts = True
+            else:
+                if _is_plan_complete_for_request(
+                    base_req,
+                    dyn_plan,
+                    max_routes_per_day=base_req.policy.max_routes_per_day,
+                    vehicle_by_id=veh_map,
+                    min_inter_trip_rest_sec=rest_gap,
+                    max_weekly_driving_sec=max_weekly,
+                    driver_by_id=drv_map,
+                ):
+                    score = (
+                        int(dyn_plan.planning_objective.selection_score_vnd)
+                        if dyn_plan.planning_objective is not None
+                        else int(dyn_plan.total_cost_vnd)
+                    )
+                    evaluated_runs.append((dyn_strategy, dyn_plan, score))
+                    added_any = True
+                    dyn_covered_holdouts = True
+
+        # Competing / safety-net legacy pre-split fallback when oversized orders existed.
+        rem_after = (deadline - time.perf_counter()) if deadline is not None else 12.0
+        if (
+            allow_presplit_fallback
+            and not large
+            and holdouts
+            and not all_held_out
+            and not self._is_cancelled()
+            and (not dyn_covered_holdouts or (len(base_req.orders) <= 50 and rem_after >= 2.2))
+            and rem_after >= 1.2
+        ):
+            pre_outcome = split_orders_within_deadline(
+                base_req,
+                deadline=time.perf_counter() + min(2.0, rem_after * 0.35),
+            )
+            rem_solve = (deadline - time.perf_counter()) if deadline is not None else 10.0
+            if pre_outcome.split_order_count > 0 and rem_solve >= 1.0:
+                fb_sec = max(1, int(min(12.0, rem_solve - 0.2)))
+                fb_req = pre_outcome.request.model_copy(
+                    update={
+                        "stop_mode": "FIXED_CEILING",
+                        "max_time_seconds": fb_sec,
+                        "safety_limit_seconds": fb_sec,
+                        "search_time_seconds": fb_sec,
+                        "hybrid_seed_count": 1,
+                    }
+                )
+                try:
+                    fb_opt = MultiStartFleetOptimizer(
+                        fb_req,
+                        cancel_event=self.cancel_event,
+                        stop_event=self.stop_event,
+                        _allow_sharding=False,
+                        _allow_process_pool=False,
+                        _skip_preprocessing=True,
+                        _include_benchmarks=False,
+                        preserve_demo_balance=self.preserve_demo_balance,
+                    )
+                    fb_batch = fb_opt.solve(max_candidates=2)
+                    fb_strategy = SearchStrategy(
+                        "phase2-presplit-fallback",
+                        "Tách trước tuyến (đối chứng/dự phòng)",
+                        DEFAULT_SEARCH_STRATEGY.first_solution_strategy,
+                        DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
+                    )
+                    for cand in fb_batch.candidates:
+                        cand_plan = cand.result
+                        if is_rolling:
+                            valid_fb = _rolling_plan(pre_outcome.request, cand_plan)
+                            if valid_fb is not None and rolling_checked_by_sig is not None:
+                                rolling_checked_by_sig.setdefault(
+                                    _plan_signature(valid_fb), (fb_strategy, valid_fb)
+                                )
+                                added_any = True
+                        else:
+                            if _is_plan_complete_for_request(
+                                base_req,
+                                cand_plan,
+                                max_routes_per_day=base_req.policy.max_routes_per_day,
+                                vehicle_by_id=veh_map,
+                                min_inter_trip_rest_sec=rest_gap,
+                                max_weekly_driving_sec=max_weekly,
+                                driver_by_id=drv_map,
+                            ):
+                                obj_fb = apply_planning_objective(pre_outcome.request, cand_plan)
+                                evaluated_runs.append((fb_strategy, cand_plan, obj_fb.selection_score_vnd))
+                                added_any = True
+                except Exception:
+                    pass
+
+        return added_any
+
     def _preprocessing_timeout_notes(self) -> List[str]:
         if not self.unchecked_split_order_count:
             return []
@@ -1697,46 +2174,91 @@ class MultiStartFleetOptimizer:
                 for plan in exhaustive.plans:
                     apply_planning_objective(self.objective_request, plan)
                 ranked_plans = sorted(exhaustive.plans, key=plan_objective_first_key)
-                candidates = [
-                    FleetOptimizationCandidate(
-                        rank=index + 1,
-                        search_strategy="Vét cạn tuyến nhỏ",
-                        solver_objective=plan.planning_objective.selection_score_vnd,
-                        is_best_found=(index == 0),
-                        result=plan,
+                if not getattr(self, "holdout_order_ids", None):
+                    candidates = [
+                        FleetOptimizationCandidate(
+                            rank=index + 1,
+                            search_strategy="Vét cạn tuyến nhỏ",
+                            solver_objective=plan.planning_objective.selection_score_vnd,
+                            is_best_found=(index == 0),
+                            result=plan,
+                        )
+                        for index, plan in enumerate(ranked_plans)
+                    ]
+                    candidates = annotate_batch_candidates(self.objective_request, candidates)
+                    best_plan = candidates[0].result
+                    best_obj = best_plan.planning_objective.selection_score_vnd if best_plan.planning_objective else best_plan.total_cost_vnd
+                    monitor.observe_cycle(
+                        has_verified_solution=True,
+                        tier_key=(0, best_plan.planning_objective.extra_order_trips if best_plan.planning_objective else 0),
+                        score=int(best_obj),
+                        tiebreak=(int(best_plan.total_cost_vnd), len(best_plan.routes)),
+                        operating_cost_vnd=int(best_plan.total_cost_vnd),
+                        served_count=len(all_order_ids),
+                        candidate_count=len(candidates),
                     )
-                    for index, plan in enumerate(ranked_plans)
-                ]
-                candidates = annotate_batch_candidates(self.objective_request, candidates)
-                best_plan = candidates[0].result
-                best_obj = best_plan.planning_objective.selection_score_vnd if best_plan.planning_objective else best_plan.total_cost_vnd
-                monitor.observe_cycle(
-                    has_verified_solution=True,
-                    tier_key=(0, best_plan.planning_objective.extra_order_trips if best_plan.planning_objective else 0),
-                    score=int(best_obj),
-                    tiebreak=(int(best_plan.total_cost_vnd), len(best_plan.routes)),
-                    operating_cost_vnd=int(best_plan.total_cost_vnd),
-                    served_count=len(all_order_ids),
-                    candidate_count=len(candidates),
+                    conv_payload = snapshot_progress_from_batch(
+                        monitor=monitor, candidates=candidates, stop_reason="PROVEN_OPTIMAL",
+                    )
+                    self._emit_progress(conv_payload)
+                    diagnostics = [
+                        f"Vét cạn tuyến nhỏ đã chứng minh phương án tối ưu cho {len(self.request.orders)} đơn.",
+                        f"Đã loại sớm {self.pruned_virtual_vehicle_count} khung xe-ngày không thể tự phục vụ bất kỳ đơn nào.",
+                        *exhaustive.plans[0].diagnostics,
+                    ]
+                    return FleetOptimizationBatchResponse(
+                        job_id=self.request.job_id,
+                        solver_run_count=1,
+                        fully_served_candidate_count=len(candidates),
+                        stop_reason="PROVEN_OPTIMAL",
+                        convergence_progress=conv_payload,
+                        candidates=candidates,
+                        diagnostics=diagnostics,
+                    )
+                ex_evaluated: List[Tuple[SearchStrategy, FleetOptimizationResponse, int]] = []
+                self._apply_phase2_residual_and_fallback(
+                    base_plans=ranked_plans,
+                    evaluated_runs=ex_evaluated,
+                    is_rolling=False,
+                    deadline=safety_deadline or (time.perf_counter() + 12.0),
+                    allow_presplit_fallback=True,
                 )
-                conv_payload = snapshot_progress_from_batch(
-                    monitor=monitor, candidates=candidates, stop_reason="PROVEN_OPTIMAL",
+                ex_req = getattr(self, "raw_pruned_request", self.request)
+                ex_veh_map = {v.id: v for v in ex_req.vehicles}
+                ex_drv_map = {d.id: d for d in ex_req.drivers}
+                ex_cands, ex_cnt, ex_diags = select_ranked_candidates(
+                    ex_evaluated,
+                    {o.id for o in ex_req.orders},
+                    max_candidates=max_candidates,
+                    max_routes_per_day=ex_req.policy.max_routes_per_day,
+                    compare_horizons=compare_horizons,
+                    vehicle_by_id=ex_veh_map,
+                    min_inter_trip_rest_sec=self_rest_gap,
+                    max_weekly_driving_sec=self_max_weekly,
+                    driver_by_id=ex_drv_map,
+                    base_request=ex_req,
                 )
-                self._emit_progress(conv_payload)
-                diagnostics = [
-                    f"Vét cạn tuyến nhỏ đã chứng minh phương án tối ưu cho {len(self.request.orders)} đơn.",
-                    f"Đã loại sớm {self.pruned_virtual_vehicle_count} khung xe-ngày không thể tự phục vụ bất kỳ đơn nào.",
-                    *exhaustive.plans[0].diagnostics,
-                ]
-                return FleetOptimizationBatchResponse(
-                    job_id=self.request.job_id,
-                    solver_run_count=1,
-                    fully_served_candidate_count=len(candidates),
-                    stop_reason="PROVEN_OPTIMAL",
-                    convergence_progress=conv_payload,
-                    candidates=candidates,
-                    diagnostics=diagnostics,
-                )
+                if ex_cands:
+                    ex_cands = annotate_batch_candidates(ex_req, ex_cands)
+                    best_p = ex_cands[0].result
+                    best_o = best_p.planning_objective.selection_score_vnd if best_p.planning_objective else best_p.total_cost_vnd
+                    conv_payload = snapshot_progress_from_batch(
+                        monitor=monitor, candidates=ex_cands, stop_reason="CONVERGED",
+                    )
+                    self._emit_progress(conv_payload)
+                    return FleetOptimizationBatchResponse(
+                        job_id=self.request.job_id,
+                        solver_run_count=max(1, len(ex_evaluated)),
+                        fully_served_candidate_count=ex_cnt,
+                        rank_by_objective_first=True,
+                        stop_reason="CONVERGED",
+                        convergence_progress=conv_payload,
+                        candidates=ex_cands,
+                        diagnostics=[
+                            f"Vét cạn pha 1 + Tách động pha 2 cho {len(ex_req.orders)} đơn.",
+                            *ex_diags,
+                        ],
+                    )
             exhaustive_fallback_diagnostic = (
                 "Vét cạn chưa tìm được phương án giao đủ đơn; chuyển sang tìm kiếm hội tụ Hybrid ALNS."
             )
@@ -1812,8 +2334,14 @@ class MultiStartFleetOptimizer:
             "safety_limit_seconds": int(max(5, round(conv_policy.safety_limit_seconds))) if conv_policy.safety_limit_seconds is not None else None,
         }
         objective_request_dict = self.objective_request.model_dump()
+        joint_payload = self.raw_pruned_request.model_dump() if self.holdout_order_ids and not self.all_orders_held_out else None
         evaluated_runs: List[Tuple[SearchStrategy, FleetOptimizationResponse, int]] = []
         rolling_checked_by_sig: Dict[Tuple, Tuple[SearchStrategy, FleetOptimizationResponse]] = {}
+
+        # Split seeds can use different allocations for the same physical packages.
+        # Never mix their route stubs into CP-SAT or feed them to the unsplit Savings seed.
+        joint_plans: Dict[Tuple, Tuple[SearchStrategy, FleetOptimizationResponse]] = {}
+        final_pool = False
 
         def remember_rolling_plan(strategy: SearchStrategy, plan: FleetOptimizationResponse) -> None:
             # Equal stop sequences can still have different drivers, timetables and costs.
@@ -1886,6 +2414,23 @@ class MultiStartFleetOptimizer:
                 plan.planning_objective = planning_obj
             else:
                 planning_obj = apply_planning_objective(self.objective_request, plan)
+            if joint_payload and any("::split:" in (s.allocation_id or "") for r in plan.routes for s in r.stops):
+                checked = _rolling_plan(self.raw_pruned_request, plan) if is_rolling else plan
+                if checked is None or (not is_rolling and not _is_plan_complete_for_request(
+                    self.raw_pruned_request, checked, max_routes_per_day=self.request.policy.max_routes_per_day,
+                    vehicle_by_id=self_veh_map, min_inter_trip_rest_sec=self_rest_gap,
+                    max_weekly_driving_sec=self_max_weekly, driver_by_id=self_drv_map,
+                )):
+                    return
+                strategy = SearchStrategy(
+                    strat_key, f"{strat_label} · Tối ưu cùng đơn tách",
+                    DEFAULT_SEARCH_STRATEGY.first_solution_strategy, DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
+                )
+                signature = _plan_signature(checked)
+                old = joint_plans.get(signature)
+                if old is None or _rolling_key(checked) < _rolling_key(old[1]):
+                    joint_plans[signature] = (strategy, checked)
+                return
             _record_route_pool(plan, alt_dicts)
             strategy = SearchStrategy(
                 strat_key,
@@ -1928,13 +2473,15 @@ class MultiStartFleetOptimizer:
         def _current_verified_summary() -> Tuple[bool, Optional[Tuple[int, ...]], Optional[int], Optional[Tuple[int, ...]], Optional[int], int, int, Optional[FleetOptimizationResponse]]:
             nonlocal best_complete
             if is_rolling:
-                if not rolling_checked_by_sig:
+                if not rolling_checked_by_sig and not joint_plans:
                     return False, None, None, None, None, 0, 0, None
-                best_strat, best_plan = min(
-                    rolling_checked_by_sig.values(),
-                    key=lambda item: _rolling_key(item[1]),
-                )
-                unassigned_cnt, score, *_ = _rolling_key(best_plan)
+                excluded = len(self.holdout_order_ids) if joint_payload and not final_pool else 0
+                def coverage_key(entry: Tuple[SearchStrategy, FleetOptimizationResponse]) -> Tuple[int, ...]:
+                    missing, *rest = _rolling_key(entry[1])
+                    return (missing + excluded, *rest)
+                choices = [(coverage_key(entry), entry[1]) for entry in rolling_checked_by_sig.values()]
+                choices.extend((_rolling_key(p), p) for _, p in joint_plans.values())
+                (unassigned_cnt, score, *_), best_plan = min(choices, key=lambda pair: pair[0])
                 cost = int(score)
                 return (
                     True,
@@ -1942,8 +2489,8 @@ class MultiStartFleetOptimizer:
                     score,
                     (cost, len(best_plan.routes)),
                     int(best_plan.total_cost_vnd),
-                    len(self.request.orders) - unassigned_cnt,
-                    len(rolling_checked_by_sig),
+                    len(self.raw_pruned_request.orders) - unassigned_cnt,
+                    len(choices),
                     best_plan,
                 )
             complete_runs = [
@@ -1959,11 +2506,16 @@ class MultiStartFleetOptimizer:
                     driver_by_id=self_drv_map,
                 )
             ]
+            if joint_plans:
+                if complete_runs:
+                    best_complete = min(complete_runs, key=lambda item: _candidate_selection_key(item, compare_horizons))[1]
+                complete_runs = [(s, p, p.planning_objective.selection_score_vnd) for s, p in joint_plans.values()]
             if not complete_runs:
                 return False, None, None, None, None, 0, 0, None
             best_run = min(complete_runs, key=lambda item: _candidate_selection_key(item, compare_horizons))
             _, best_plan, best_obj = best_run
-            best_complete = best_plan
+            if not joint_plans:
+                best_complete = best_plan
             grouping, obj_score, operating, routes_cnt, veh_cnt = _candidate_selection_key(best_run, compare_horizons)
             distinct_sigs = {_plan_signature(r[1]) for r in complete_runs}
             return (
@@ -1972,7 +2524,7 @@ class MultiStartFleetOptimizer:
                 int(obj_score),
                 (int(operating), int(routes_cnt), int(veh_cnt)),
                 int(best_plan.total_cost_vnd),
-                len(all_order_ids),
+                len(self.raw_pruned_request.orders) if joint_plans else len(all_order_ids),
                 len(distinct_sigs),
                 best_plan,
             )
@@ -2331,6 +2883,14 @@ class MultiStartFleetOptimizer:
                     continue
                 missing_req = int(ev.get("missing_required_count", 0))
                 un_cnt = int(ev.get("unassigned_count", 0))
+                if joint_payload and not final_pool and not ev.get("joint"):
+                    excluded = len(self.holdout_order_ids)
+                    required_in_holdout = len(
+                        set(getattr(self.request, "rolling_required_order_ids", ()) or ())
+                        & self.holdout_order_ids
+                    )
+                    missing_req += required_in_holdout
+                    un_cnt += excluded
                 extra_tr = int(ev.get("extra_trips", 0))
                 est_sel = int(ev.get("est_sel_score", 0))
                 est_op = ev.get("est_cost_vnd")
@@ -2449,22 +3009,42 @@ class MultiStartFleetOptimizer:
                         # one slot periodically refreshes from the newest audited incumbent, and
                         # every 3rd ALNS slot explores an independent fresh start.
                         start_plan = verified_start() or warm_plan
-                        if len(deep_workers) >= deep_target and start_plan and not start_plan.get("unassigned_orders"):
-                            budget = min(budget, 45.0) if budget is not None else 45.0
+                    joint = bool(joint_payload and start_plan and not constructing and alns_submitted_count % 3 != 0)
+                    if joint:
+                        # Periodically intensify from the best complete allocation; keep
+                        # fresh starts so the first feasible partition cannot lock the fleet.
+                        if joint_plans and alns_submitted_count % 3 == 1:
+                            incumbent = min((p for _, p in joint_plans.values()), key=_rolling_key)
+                            if not incumbent.unassigned_orders:
+                                start_plan = incumbent.model_dump()
+                    is_refresher = bool(
+                        parallel_alns
+                        and not constructing
+                        and not is_fresh_explorer
+                        and len(deep_workers) >= deep_target
+                        and start_plan
+                        and not start_plan.get("unassigned_orders")
+                    )
+                    if is_refresher:
+                        # Joint workers run a residual split pass first; give refresher
+                        # slots extra ALNS headroom while keeping deep workers unbounded.
+                        refresher_cap = 65.0 if joint else 45.0
+                        budget = min(budget, refresher_cap) if budget is not None else refresher_cap
                     fut = executor.submit(
                         _run_hybrid_pool_worker,
                         base_request_dict,
-                        objective_request_dict,
+                        joint_payload if joint else objective_request_dict,
                         eff_seed,
                         budget,
                         start_plan,
                         worker_wall_deadline,
                         worker_stop_event,
                         telemetry_queue,
+                        **({"joint_holdouts": self.holdout_order_ids} if joint else {}),
                         **({"construction_only": True} if constructing else {}),
                         **({"small_neighborhood": True} if small_neighborhood else {}),
                     )
-                    if parallel_alns and not constructing and not small_neighborhood:
+                    if parallel_alns and not constructing and not small_neighborhood and not is_refresher:
                         deep_workers.add(fut)
                 else:
                     fut = executor.submit(
@@ -2786,6 +3366,23 @@ class MultiStartFleetOptimizer:
             if self._is_cancelled():
                 return self._cancelled_response(total_solver_runs, convergence_progress=monitor.state.to_payload())
 
+            phase2_ran = False
+            if not has_ver and not self._is_cancelled() and stop_reason != "USER_STOP":
+                p1_bases = self._collect_phase1_base_plans(
+                    evaluated_runs, rolling_checked_by_sig, is_rolling=is_rolling
+                )
+                p2_dl = safety_deadline or (time.perf_counter() + (60.0 if len(self.raw_pruned_request.orders) > 100 else 18.0))
+                if self._apply_phase2_residual_and_fallback(
+                    base_plans=p1_bases,
+                    evaluated_runs=evaluated_runs,
+                    rolling_checked_by_sig=rolling_checked_by_sig if is_rolling else None,
+                    is_rolling=is_rolling,
+                    deadline=p2_dl,
+                    allow_presplit_fallback=True,
+                ):
+                    has_ver, tier_k, score_v, tie_k, op_cost, srv_cnt, cand_cnt, _ = _current_verified_summary()
+                phase2_ran = True
+
             if not has_ver:
                 had_live_verified = bool(monitor.state.has_verified_solution)
                 user_stopped = stop_reason == "USER_STOP"
@@ -2839,6 +3436,35 @@ class MultiStartFleetOptimizer:
             if self._is_cancelled():
                 return self._cancelled_response(total_solver_runs, convergence_progress=monitor.state.to_payload())
 
+            if joint_payload:
+                if is_rolling:
+                    normalized = list(rolling_checked_by_sig.values())
+                    rolling_checked_by_sig.clear()
+                    for strat, current in normalized:
+                        checked = _rolling_plan(self.raw_pruned_request, current)
+                        if checked is not None:
+                            remember_rolling_plan(strat, checked)
+                    for strat, current in joint_plans.values():
+                        remember_rolling_plan(strat, current)
+                    joint_plans.clear()
+                else:
+                    evaluated_runs.extend((s, p, p.planning_objective.selection_score_vnd)
+                                          for s, p in joint_plans.values())
+                final_pool = True
+            if not phase2_ran and not self._is_cancelled() and stop_reason != "USER_STOP":
+                p1_bases = self._collect_phase1_base_plans(
+                    evaluated_runs, rolling_checked_by_sig, is_rolling=is_rolling
+                )
+                p2_dl = safety_deadline or (time.perf_counter() + (60.0 if len(self.raw_pruned_request.orders) > 100 else 18.0))
+                self._apply_phase2_residual_and_fallback(
+                    base_plans=p1_bases,
+                    evaluated_runs=evaluated_runs,
+                    rolling_checked_by_sig=rolling_checked_by_sig if is_rolling else None,
+                    is_rolling=is_rolling,
+                    deadline=p2_dl,
+                    allow_presplit_fallback=True,
+                )
+
             has_ver, tier_k, score_v, tie_k, op_cost, srv_cnt, cand_cnt, verified_plan = _current_verified_summary()
             if has_ver and tier_k is not None and score_v is not None and verified_plan is not None:
                 monitor.observe_live_best(
@@ -2889,18 +3515,28 @@ class MultiStartFleetOptimizer:
                 f"({stop_reason}; kết thúc tìm kiếm ở {search_stopped_sec:.1f}s)."
             )
         if is_rolling:
-            entries = sorted(rolling_checked_by_sig.values(), key=lambda entry: _rolling_key(entry[1]))
+            final_base_req = getattr(self, "raw_pruned_request", self.request)
+            if getattr(self, "holdout_order_ids", None):
+                normalized_rolling: Dict[Tuple, Tuple[SearchStrategy, FleetOptimizationResponse]] = {}
+                for strat, r_plan in rolling_checked_by_sig.values():
+                    rechecked = _rolling_plan(final_base_req, r_plan)
+                    if rechecked is not None:
+                        normalized_rolling.setdefault(_plan_signature(rechecked), (strat, rechecked))
+                entries = sorted(normalized_rolling.values(), key=lambda entry: _rolling_key(entry[1]))
+            else:
+                entries = sorted(rolling_checked_by_sig.values(), key=lambda entry: _rolling_key(entry[1]))
             if max_candidates == 1 and entries and not self.preserve_demo_balance:
                 self._prioritize_today(entries, safety_deadline)
             indexes = (
-                keep_balanced_demo_plan(self.objective_request, [plan for _, plan in entries], max_candidates)
+                keep_balanced_demo_plan(final_base_req, [plan for _, plan in entries], max_candidates)
                 if self.preserve_demo_balance
                 else range(min(len(entries), max_candidates))
             )
             candidates: List[FleetOptimizationCandidate] = []
             for rank, index in enumerate(indexes, start=1):
                 strategy, plan = entries[index]
-                objective = apply_planning_objective(self.request, plan)
+                expanded_plan_req = build_expanded_request_for_plan(final_base_req, plan)
+                objective = apply_planning_objective(expanded_plan_req, plan)
                 candidates.append(FleetOptimizationCandidate(
                     rank=rank,
                     search_strategy=strategy.label,
@@ -2908,13 +3544,13 @@ class MultiStartFleetOptimizer:
                     solver_objective=objective.selection_score_vnd,
                     result=plan,
                 ))
-            candidates = annotate_batch_candidates(self.objective_request, candidates)
+            candidates = annotate_batch_candidates(final_base_req, candidates)
             if candidates:
                 win_plan = candidates[0].result
                 win_obj = win_plan.planning_objective
                 monitor.state.best_score = int(win_obj.selection_score_vnd) if win_obj else int(win_plan.total_cost_vnd)
                 monitor.record_operating_cost(
-                    len(self.request.orders) - len(win_plan.unassigned_orders),
+                    len(final_base_req.orders) - len(win_plan.unassigned_orders),
                     int(win_plan.total_cost_vnd), leader=True,
                 )
                 monitor.state.active_routes = len(win_plan.routes)
@@ -2942,6 +3578,7 @@ class MultiStartFleetOptimizer:
                 diagnostics=batch_diags,
             )
 
+        final_base_req = getattr(self, "raw_pruned_request", self.request)
         candidates, fully_served_count, rank_diags = select_ranked_candidates(
             evaluated_runs,
             all_order_ids,
@@ -2953,6 +3590,7 @@ class MultiStartFleetOptimizer:
             min_inter_trip_rest_sec=self_rest_gap,
             max_weekly_driving_sec=self_max_weekly,
             driver_by_id=self_drv_map,
+            base_request=final_base_req if (getattr(self, "holdout_order_ids", None) or any("::split:" in (st.allocation_id or "") for _, p, _ in evaluated_runs for r in p.routes for st in r.stops)) else None,
         )
         if (
             getattr(self, "_include_benchmarks", True)
@@ -2960,8 +3598,9 @@ class MultiStartFleetOptimizer:
             and not self._is_stop_requested()
             and (safety_deadline is None or safety_deadline - time.perf_counter() >= 1.5)
         ):
-            if last_direct_calculator is None:
-                last_direct_calculator, last_direct_metric = self._direct_benchmark()
+            bench_req = build_expanded_request_for_plan(final_base_req, candidates[0].result)
+            if last_direct_calculator is None or getattr(self, "holdout_order_ids", None):
+                last_direct_calculator, last_direct_metric = self._direct_benchmark_for(bench_req)
             if last_direct_calculator is not None and last_direct_metric is not None:
                 for cand in candidates:
                     plan = cand.result
@@ -2973,7 +3612,7 @@ class MultiStartFleetOptimizer:
                         ortools_is_feasible=(plan.status == "SUCCESS"),
                         direct_metric=last_direct_metric,
                     )
-        candidates = annotate_batch_candidates(self.objective_request, candidates)
+        candidates = annotate_batch_candidates(final_base_req, candidates)
         if candidates:
             win_plan = candidates[0].result
             win_obj = win_plan.planning_objective
@@ -3089,37 +3728,74 @@ class MultiStartFleetOptimizer:
                     exhaustive.plans,
                     key=plan_objective_first_key,
                 )
-                candidates = [
-                    FleetOptimizationCandidate(
-                        rank=index + 1,
-                        search_strategy="Vét cạn tuyến nhỏ",
-                        solver_objective=plan.planning_objective.selection_score_vnd,
-                        is_best_found=(index == 0),
-                        result=plan,
+                if not getattr(self, "holdout_order_ids", None):
+                    candidates = [
+                        FleetOptimizationCandidate(
+                            rank=index + 1,
+                            search_strategy="Vét cạn tuyến nhỏ",
+                            solver_objective=plan.planning_objective.selection_score_vnd,
+                            is_best_found=(index == 0),
+                            result=plan,
+                        )
+                        for index, plan in enumerate(ranked_plans)
+                    ]
+                    diagnostics = [
+                        (
+                            "Vét cạn đã thay thế multi-start OR-Tools cho bài toán "
+                            f"{len(self.request.orders)} đơn, "
+                            f"ngân sách chung {self.policy.time_budget_seconds} giây."
+                        ),
+                        (
+                            f"Đã loại sớm {self.pruned_virtual_vehicle_count} khung xe-ngày "
+                            "không thể tự phục vụ bất kỳ đơn nào."
+                        ),
+                    ]
+                    diagnostics.extend(exhaustive.plans[0].diagnostics)
+                    candidates = annotate_batch_candidates(self.objective_request, candidates)
+                    return FleetOptimizationBatchResponse(
+                        job_id=self.request.job_id,
+                        solver_run_count=1,
+                        fully_served_candidate_count=len(candidates),
+                        stop_reason="PROVEN_OPTIMAL",
+                        candidates=candidates,
+                        diagnostics=diagnostics,
                     )
-                    for index, plan in enumerate(ranked_plans)
-                ]
-                diagnostics = [
-                    (
-                        "Vét cạn đã thay thế multi-start OR-Tools cho bài toán "
-                        f"{len(self.request.orders)} đơn, "
-                        f"ngân sách chung {self.policy.time_budget_seconds} giây."
-                    ),
-                    (
-                        f"Đã loại sớm {self.pruned_virtual_vehicle_count} khung xe-ngày "
-                        "không thể tự phục vụ bất kỳ đơn nào."
-                    ),
-                ]
-                diagnostics.extend(exhaustive.plans[0].diagnostics)
-                candidates = annotate_batch_candidates(self.objective_request, candidates)
-                return FleetOptimizationBatchResponse(
-                    job_id=self.request.job_id,
-                    solver_run_count=1,
-                    fully_served_candidate_count=len(candidates),
-                    stop_reason="PROVEN_OPTIMAL",
-                    candidates=candidates,
-                    diagnostics=diagnostics,
+                ex_req = getattr(self, "raw_pruned_request", self.request)
+                ex_evaluated: List[Tuple[SearchStrategy, FleetOptimizationResponse, int]] = []
+                compare_ex_horizons = len({v.service_day_index for v in ex_req.vehicles}) > 1
+                self._apply_phase2_residual_and_fallback(
+                    base_plans=ranked_plans,
+                    evaluated_runs=ex_evaluated,
+                    is_rolling=False,
+                    deadline=self._solve_ceiling_deadline or job_deadline,
+                    allow_presplit_fallback=not is_mocked,
                 )
+                ex_cands, ex_cnt, ex_diags = select_ranked_candidates(
+                    ex_evaluated,
+                    {o.id for o in ex_req.orders},
+                    max_candidates=max_candidates,
+                    max_routes_per_day=ex_req.policy.max_routes_per_day,
+                    compare_horizons=compare_ex_horizons,
+                    vehicle_by_id={v.id: v for v in ex_req.vehicles},
+                    min_inter_trip_rest_sec=self_rest_gap,
+                    max_weekly_driving_sec=self_max_weekly,
+                    driver_by_id={d.id: d for d in ex_req.drivers},
+                    base_request=ex_req,
+                )
+                if ex_cands:
+                    ex_cands = annotate_batch_candidates(ex_req, ex_cands)
+                    return FleetOptimizationBatchResponse(
+                        job_id=self.request.job_id,
+                        solver_run_count=max(1, len(ex_evaluated)),
+                        fully_served_candidate_count=ex_cnt,
+                        rank_by_objective_first=True,
+                        stop_reason="CONVERGED",
+                        candidates=ex_cands,
+                        diagnostics=[
+                            f"Vét cạn pha 1 + Tách động pha 2 cho {len(ex_req.orders)} đơn.",
+                            *ex_diags,
+                        ],
+                    )
             search_budget_seconds = max(
                 0.1,
                 self.policy.time_budget_seconds
@@ -3608,6 +4284,19 @@ class MultiStartFleetOptimizer:
                 ),
                 key=lambda entry: _rolling_key(entry[1]),
             )
+            if not checked_plans and not self._is_cancelled():
+                rolling_p2_map: Dict[Tuple, Tuple[SearchStrategy, FleetOptimizationResponse]] = {}
+                p1_bases = self._collect_phase1_base_plans(evaluated_runs, is_rolling=False)
+                self._apply_phase2_residual_and_fallback(
+                    base_plans=p1_bases,
+                    evaluated_runs=evaluated_runs,
+                    rolling_checked_by_sig=rolling_p2_map,
+                    is_rolling=True,
+                    deadline=self._solve_ceiling_deadline or job_deadline,
+                    allow_presplit_fallback=not is_mocked,
+                )
+                if rolling_p2_map:
+                    checked_plans = sorted(rolling_p2_map.values(), key=lambda entry: _rolling_key(entry[1]))
             if not checked_plans:
                 return FleetOptimizationBatchResponse(
                     job_id=self.request.job_id, solver_run_count=max(1, len(hybrid_seeds)),
@@ -3854,28 +4543,53 @@ class MultiStartFleetOptimizer:
                     if balanced is not None and (checked := _rolling_plan(self.request, balanced)) is not None:
                         checked_plans.append((strategy, checked))
                         checked_plans.sort(key=lambda entry: _rolling_key(entry[1]))
-            distinct = {}
-            for strategy, plan in checked_plans:
-                distinct.setdefault(_plan_signature(plan), (strategy, plan))
-            entries = list(distinct.values())
+            final_roll_req = getattr(self, "raw_pruned_request", self.request)
+            rolling_checked_map: Dict[Tuple, Tuple[SearchStrategy, FleetOptimizationResponse]] = {
+                _plan_signature(plan): (strategy, plan)
+                for strategy, plan in checked_plans
+            }
+            if not self._is_cancelled():
+                p2_roll_dl = ceiling - 0.5 if ceiling is not None else (time.perf_counter() + 18.0)
+                if self._apply_phase2_residual_and_fallback(
+                    base_plans=[p for _, p in checked_plans],
+                    evaluated_runs=evaluated_runs,
+                    rolling_checked_by_sig=rolling_checked_map,
+                    is_rolling=True,
+                    deadline=p2_roll_dl,
+                    allow_presplit_fallback=not is_mocked,
+                ):
+                    checked_plans = sorted(rolling_checked_map.values(), key=lambda entry: _rolling_key(entry[1]))
+            if getattr(self, "holdout_order_ids", None):
+                rechecked_distinct: Dict[Tuple, Tuple[SearchStrategy, FleetOptimizationResponse]] = {}
+                for strategy, plan in checked_plans:
+                    rechecked = _rolling_plan(final_roll_req, plan)
+                    if rechecked is not None:
+                        rechecked_distinct.setdefault(_plan_signature(rechecked), (strategy, rechecked))
+                entries = sorted(rechecked_distinct.values(), key=lambda entry: _rolling_key(entry[1]))
+            else:
+                distinct = {}
+                for strategy, plan in checked_plans:
+                    distinct.setdefault(_plan_signature(plan), (strategy, plan))
+                entries = list(distinct.values())
             if max_candidates == 1 and entries and not self.preserve_demo_balance:
                 self._prioritize_today(entries, ceiling)
             indexes = (
-                keep_balanced_demo_plan(self.objective_request, [plan for _, plan in entries], max_candidates)
+                keep_balanced_demo_plan(final_roll_req, [plan for _, plan in entries], max_candidates)
                 if self.preserve_demo_balance else range(min(len(entries), max_candidates))
             )
             candidates = []
             for rank, index in enumerate(indexes, start=1):
                 strategy, plan = entries[index]
-                objective = apply_planning_objective(self.request, plan)
+                expanded_plan_req = build_expanded_request_for_plan(final_roll_req, plan)
+                objective = apply_planning_objective(expanded_plan_req, plan)
                 candidates.append(FleetOptimizationCandidate(
                     rank=rank, search_strategy=strategy.label, is_best_found=rank == 1,
                     solver_objective=objective.selection_score_vnd, result=plan,
                 ))
-            candidates = annotate_batch_candidates(self.objective_request, candidates)
+            candidates = annotate_batch_candidates(final_roll_req, candidates)
             return FleetOptimizationBatchResponse(
                 job_id=self.request.job_id, solver_run_count=max(1, len(evaluated_runs)),
-                fully_served_candidate_count=sum(plan.status == "SUCCESS" for _, plan in distinct.values()),
+                fully_served_candidate_count=sum(plan.status == "SUCCESS" for _, plan in entries),
                 candidates=candidates,
                 diagnostics=rolling_diagnostics,
             )
@@ -3895,7 +4609,33 @@ class MultiStartFleetOptimizer:
                 for _, plan, _ in evaluated_runs
             )
 
-        if not _has_complete_candidate():
+        def _has_split_complete_candidate() -> bool:
+            base_req = getattr(self, "raw_pruned_request", self.request)
+            return any(
+                _is_plan_complete_for_request(
+                    base_req,
+                    plan,
+                    max_routes_per_day=self.request.policy.max_routes_per_day,
+                    vehicle_by_id=self_veh_map,
+                    min_inter_trip_rest_sec=self_rest_gap,
+                    max_weekly_driving_sec=self_max_weekly,
+                    driver_by_id=self_drv_map,
+                )
+                for _, plan, _ in evaluated_runs
+            )
+
+        if not _has_complete_candidate() and not self._is_cancelled():
+            p1_bases = self._collect_phase1_base_plans(evaluated_runs, is_rolling=False)
+            p2_dl = self._solve_ceiling_deadline or job_deadline
+            self._apply_phase2_residual_and_fallback(
+                base_plans=p1_bases,
+                evaluated_runs=evaluated_runs,
+                is_rolling=False,
+                deadline=p2_dl,
+                allow_presplit_fallback=not is_mocked,
+            )
+
+        if not _has_complete_candidate() and not _has_split_complete_candidate():
             remaining_search = job_deadline - time.perf_counter()
             if not is_mocked and not self._is_cancelled():
                 ceiling_deadline = self._solve_ceiling_deadline or job_deadline
@@ -3945,7 +4685,7 @@ class MultiStartFleetOptimizer:
                                 )
                             )
 
-            if not _has_complete_candidate():
+            if not _has_complete_candidate() and not _has_split_complete_candidate():
                 if (
                     timed_out_seed_plan is not None
                     or remaining_search < 1.5
@@ -4277,6 +5017,27 @@ class MultiStartFleetOptimizer:
                                 cross_seed_telemetry["post_merge_polish_error"] = str(exc)
         self.last_cross_seed_telemetry = cross_seed_telemetry
 
+        final_base_req = getattr(self, "raw_pruned_request", self.request)
+        if not self._is_cancelled():
+            p1_bases = self._collect_phase1_base_plans(evaluated_runs, is_rolling=False)
+            p2_dl = self._solve_ceiling_deadline or job_deadline
+            self._apply_phase2_residual_and_fallback(
+                base_plans=p1_bases,
+                evaluated_runs=evaluated_runs,
+                is_rolling=False,
+                deadline=p2_dl,
+                allow_presplit_fallback=not is_mocked,
+            )
+
+        has_split_or_holdout = bool(
+            getattr(self, "holdout_order_ids", None)
+            or any(
+                "::split:" in (st.allocation_id or "")
+                for _, p, _ in evaluated_runs
+                for r in p.routes
+                for st in r.stops
+            )
+        )
         candidates, fully_served_count, diagnostics = select_ranked_candidates(
             evaluated_runs,
             all_order_ids,
@@ -4288,14 +5049,17 @@ class MultiStartFleetOptimizer:
             min_inter_trip_rest_sec=self_rest_gap,
             max_weekly_driving_sec=self_max_weekly,
             driver_by_id=self_drv_map,
+            base_request=final_base_req if has_split_or_holdout else None,
         )
 
         if (
             getattr(self, "_include_benchmarks", True)
-            and calculator is None
             and any(candidate.result.routes for candidate in candidates)
+            and (calculator is None or getattr(self, "holdout_order_ids", None))
         ):
-            calculator, direct_metric = self._direct_benchmark()
+            bench_req = build_expanded_request_for_plan(final_base_req, candidates[0].result)
+            calculator, direct_metric = self._direct_benchmark_for(bench_req)
+        candidates = annotate_batch_candidates(final_base_req, candidates)
         if calculator is not None and direct_metric is not None:
             for candidate in candidates:
                 plan = candidate.result

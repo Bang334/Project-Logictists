@@ -546,6 +546,10 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
             'transferFeeVnd', CASE
               WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."transferFeeVnd"
               ELSE NULL
+            END,
+            'splitFeeVnd', CASE
+              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."splitFeeVnd"
+              ELSE NULL
             END
           )) ORDER BY r."candidateNumber")
           FROM optimization_results r
@@ -554,7 +558,8 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
               COALESCE(SUM(COALESCE((rt->'cost'->>'toll_cost_vnd')::bigint, 0)), 0) AS "tollCostVnd",
               COALESCE(SUM(COALESCE((rt->'cost'->>'overnight_allowance_vnd')::bigint, 0)), 0) AS "overnightAllowanceVnd",
               COALESCE(SUM(COALESCE((rt->'cost'->>'weight_balance_penalty_vnd')::bigint, 0)), 0) AS "weightBalancePenaltyVnd",
-              COALESCE(SUM(COALESCE((rt->'cost'->>'transfer_fee_vnd')::bigint, 0)), 0) AS "transferFeeVnd"
+              COALESCE(SUM(COALESCE((rt->'cost'->>'transfer_fee_vnd')::bigint, 0)), 0) AS "transferFeeVnd",
+              COALESCE(SUM(COALESCE((rt->'cost'->>'split_fee_vnd')::bigint, 0)), 0) AS "splitFeeVnd"
             FROM jsonb_array_elements(
               CASE
                 WHEN NOT (r."objectiveBreakdown" ? 'fuelCostVnd')
@@ -598,6 +603,10 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
             'transferFeeVnd', CASE
               WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."transferFeeVnd"
               ELSE NULL
+            END,
+            'splitFeeVnd', CASE
+              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."splitFeeVnd"
+              ELSE NULL
             END
           )
         END AS "costBreakdown"
@@ -607,7 +616,8 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
           COALESCE(SUM(COALESCE((rt->'cost'->>'toll_cost_vnd')::bigint, 0)), 0) AS "tollCostVnd",
           COALESCE(SUM(COALESCE((rt->'cost'->>'overnight_allowance_vnd')::bigint, 0)), 0) AS "overnightAllowanceVnd",
           COALESCE(SUM(COALESCE((rt->'cost'->>'weight_balance_penalty_vnd')::bigint, 0)), 0) AS "weightBalancePenaltyVnd",
-          COALESCE(SUM(COALESCE((rt->'cost'->>'transfer_fee_vnd')::bigint, 0)), 0) AS "transferFeeVnd"
+          COALESCE(SUM(COALESCE((rt->'cost'->>'transfer_fee_vnd')::bigint, 0)), 0) AS "transferFeeVnd",
+          COALESCE(SUM(COALESCE((rt->'cost'->>'split_fee_vnd')::bigint, 0)), 0) AS "splitFeeVnd"
         FROM jsonb_array_elements(
           CASE
             WHEN NOT (r."objectiveBreakdown" ? 'fuelCostVnd')

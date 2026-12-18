@@ -29,6 +29,12 @@ import {
   type OrderSegmentType,
   type OrderTimelineSegment,
 } from '../utils/orderDeliverySchedule';
+import {
+  buildSplitOrderSummaries,
+  indexSplitStopsByRouteStop,
+  type SplitOrderPart,
+  type SplitOrderSummary,
+} from '../utils/splitOrderSummary';
 import { OrderScheduleRouteMap } from './OrderScheduleRouteMap';
 import './OrderDeliverySchedule.css';
 
@@ -180,6 +186,7 @@ function renderLatenessBadge(order: OrderDelivery) {
 
 function SegmentPopoverDetails({
   preview,
+  splitPart,
   epochMs,
   pinned,
   detailId,
@@ -187,6 +194,7 @@ function SegmentPopoverDetails({
   onClose,
 }: {
   preview: SegmentPreview;
+  splitPart?: SplitOrderPart;
   epochMs: number;
   pinned: boolean;
   detailId: string;
@@ -216,6 +224,12 @@ function SegmentPopoverDetails({
           <Tag color={methods[order.kind].color} className="order-schedule-kind-tag">
             {methods[order.kind].label}
           </Tag>
+          {splitPart && (
+            <Tag color="purple" className="order-schedule-kind-tag">
+              Phần {splitPart.partIndex}/{splitPart.partTotal}
+              {splitPart.isFinalDelivery ? ' · Giao cuối' : ''}
+            </Tag>
+          )}
         </div>
         {renderLatenessBadge(order)}
       </div>
@@ -332,15 +346,21 @@ function SegmentPopoverDetails({
 
 function DeliveryDetails({
   order,
+  splitSummary,
   epochMs,
   onClose,
 }: {
   order: OrderDelivery;
+  splitSummary?: SplitOrderSummary;
   epochMs: number;
   onClose: () => void;
 }) {
   const time = (seconds: number) => formatOrderScheduleTime(seconds, epochMs);
   const legs = useMemo(() => getOrderJourneyLegs(order), [order]);
+  const splitStopLookup = useMemo(
+    () => indexSplitStopsByRouteStop(splitSummary ? [splitSummary] : []),
+    [splitSummary],
+  );
 
   return (
     <section
@@ -365,6 +385,43 @@ function DeliveryDetails({
           style={{ marginBottom: 12 }}
           message={order.kind === 'DEFERRED' ? 'Đơn chờ đợt điều phối tiếp theo' : 'Đơn chưa được xếp vào chuyến'}
           description={order.unassignedReason}
+        />
+      )}
+
+      {splitSummary && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12, borderColor: '#ddd6fe', background: '#faf5ff' }}
+          message={`Đơn được tách thành ${splitSummary.partCount} phần trên ${splitSummary.distinctVehicleCount} xe`}
+          description={
+            <Space direction="vertical" size={4} style={{ width: '100%' }}>
+              {splitSummary.parts.map((part) => (
+                <div key={part.key} style={{ fontSize: 12 }}>
+                  <Tag color="purple" style={{ margin: '0 6px 0 0' }}>
+                    Phần {part.partIndex}/{part.partTotal}
+                  </Tag>
+                  <strong>
+                    {part.packageCount} kiện
+                    {part.packageSharePercent !== null ? ` (${part.packageSharePercent}%)` : ''}
+                  </strong>
+                  {' · '}
+                  {part.plateNumber}
+                  {part.driverName ? ` (${part.driverName})` : ''}
+                  {' · '}
+                  {part.pickupLocationName} → {part.deliveryLocationName} ({time(part.deliveryDepartureSec)})
+                  {part.isFinalDelivery && (
+                    <Tag
+                      color={splitSummary.lateSeconds > 0 ? 'error' : 'cyan'}
+                      style={{ margin: '0 0 0 6px' }}
+                    >
+                      {splitSummary.lateSeconds > 0 ? 'Giao cuối · Mốc tính trễ' : 'Giao cuối'}
+                    </Tag>
+                  )}
+                </div>
+              ))}
+            </Space>
+          }
         />
       )}
 
@@ -436,32 +493,47 @@ function DeliveryDetails({
         <div>
           {order.events.length > 0 ? (
             <Timeline
-              items={order.events.map(({ key, route, stop, action, handoff }) => ({
-                key,
-                color: handoff ? 'orange' : action === 'DELIVERY' ? 'green' : 'blue',
-                children: (
-                  <Space direction="vertical" size={2}>
-                    <Typography.Text strong>
-                      {deliveryActions[action]} · {stop.location_name}
-                    </Typography.Text>
-                    <Typography.Text>
-                      {route.plate_number || 'Chưa rõ xe'}
-                      {route.driver_name && ` · ${route.driver_name}`}
-                      {' · '}
-                      {stop.stop_type === 'PICKUP' ? stop.items_loaded.length : stop.items_unloaded.length} kiện
-                    </Typography.Text>
-                    <Typography.Text type="secondary">
-                      {time(stop.arrival_time_sec)}
-                      {stop.departure_time_sec > stop.arrival_time_sec && ` → ${time(stop.departure_time_sec)}`}
-                    </Typography.Text>
-                    {action === 'TRANSFER_OUT' && handoff && (
+              items={order.events.map(({ key, route, stop, stopIndex, action, handoff }) => {
+                const splitEntry = splitStopLookup.get(`${route.route_id}:${stopIndex}`);
+                return {
+                  key,
+                  color: handoff ? 'orange' : action === 'DELIVERY' ? 'green' : 'blue',
+                  children: (
+                    <Space direction="vertical" size={2}>
+                      <Space size={6} wrap>
+                        <Typography.Text strong>
+                          {deliveryActions[action]} · {stop.location_name}
+                        </Typography.Text>
+                        {splitEntry && (
+                          <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
+                            Phần {splitEntry.part.partIndex}/{splitEntry.part.partTotal}
+                          </Tag>
+                        )}
+                        {splitEntry?.role === 'DELIVERY' && splitEntry.part.isFinalDelivery && (
+                          <Tag color="cyan" style={{ margin: 0, fontSize: 11 }}>
+                            Giao cuối
+                          </Tag>
+                        )}
+                      </Space>
                       <Typography.Text>
-                        Sẵn sàng để xe sau nhận lúc {time(handoff.ready_sec)}
+                        {route.plate_number || 'Chưa rõ xe'}
+                        {route.driver_name && ` · ${route.driver_name}`}
+                        {' · '}
+                        {stop.stop_type === 'PICKUP' ? stop.items_loaded.length : stop.items_unloaded.length} kiện
                       </Typography.Text>
-                    )}
-                  </Space>
-                ),
-              }))}
+                      <Typography.Text type="secondary">
+                        {time(stop.arrival_time_sec)}
+                        {stop.departure_time_sec > stop.arrival_time_sec && ` → ${time(stop.departure_time_sec)}`}
+                      </Typography.Text>
+                      {action === 'TRANSFER_OUT' && handoff && (
+                        <Typography.Text>
+                          Sẵn sàng để xe sau nhận lúc {time(handoff.ready_sec)}
+                        </Typography.Text>
+                      )}
+                    </Space>
+                  ),
+                };
+              })}
             />
           ) : (
             <Empty
@@ -518,6 +590,19 @@ function DeliveryTimelineBoard({
         deliveryGraceDays,
       }),
     [result, orders, handoffs, planningEpochIso, deliveryGraceDays],
+  );
+
+  const splitSummaryByOrder = useMemo(() => {
+    const summaries = buildSplitOrderSummaries(result.routes, orders, handoffs, {
+      planningEpochIso,
+      deliveryGraceDays,
+    });
+    return new Map(summaries.map((item) => [item.orderId, item]));
+  }, [result.routes, orders, handoffs, planningEpochIso, deliveryGraceDays]);
+
+  const splitStopLookup = useMemo(
+    () => indexSplitStopsByRouteStop([...splitSummaryByOrder.values()]),
+    [splitSummaryByOrder],
   );
 
   const epochMs = Date.parse(planningEpochIso ?? '');
@@ -863,6 +948,7 @@ function DeliveryTimelineBoard({
                 const isExpanded = expandedId === order.id;
                 const isUnassigned = order.kind === 'DEFERRED' || order.kind === 'UNASSIGNED';
                 const isLate = order.lateStatus === 'LATE' || order.lateStatus === 'OVERDUE_UNASSIGNED';
+                const splitSummary = splitSummaryByOrder.get(order.id);
 
                 const orderedInAxis =
                   order.orderedAtSec !== undefined &&
@@ -919,6 +1005,14 @@ function DeliveryTimelineBoard({
                               {(order.orderedAtSec !== undefined || order.deadlineSec !== undefined) ? ' · ' : ''}
                               Giao: {formatOrderScheduleTime(order.finalDelivery, epochMs)}
                             </>
+                          )}
+                          {splitSummary && (
+                            <div>
+                              Tách {splitSummary.partCount} xe:{' '}
+                              {splitSummary.parts
+                                .map((part) => `${part.plateNumber} (${part.packageCount}k)`)
+                                .join(' + ')}
+                            </div>
                           )}
                         </div>
                         <div className="order-schedule-name-actions">
@@ -1077,6 +1171,7 @@ function DeliveryTimelineBoard({
                     {isExpanded && (
                       <DeliveryDetails
                         order={order}
+                        splitSummary={splitSummary}
                         epochMs={epochMs}
                         onClose={() => setExpandedId(undefined)}
                       />
@@ -1099,6 +1194,18 @@ function DeliveryTimelineBoard({
               content={
                 <SegmentPopoverDetails
                   preview={preview}
+                  splitPart={
+                    preview.segment.route
+                      ? (
+                          splitStopLookup.get(
+                            `${preview.segment.route.route_id}:${preview.segment.toStopIndex ?? preview.segment.fromStopIndex ?? -1}`,
+                          )?.part ??
+                          splitStopLookup.get(
+                            `${preview.segment.route.route_id}:${preview.segment.fromStopIndex ?? -1}`,
+                          )?.part
+                        )
+                      : undefined
+                  }
                   epochMs={epochMs}
                   pinned={pinned}
                   detailId={detailId}

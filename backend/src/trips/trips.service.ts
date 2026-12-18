@@ -42,6 +42,7 @@ import {
   OptimizationCancelledError,
   OptimizationJobControlService,
   InvalidOptimizerResultException,
+  OptimizerExecutionFailedException,
   OptimizerCompatibilityException,
   throwIfOptimizationAborted,
 } from './optimization-job-control.service';
@@ -3675,7 +3676,8 @@ export class TripsService {
         if (isOptimizationAbortError(error, attemptSignal)) {
           throw new OptimizationCancelledError();
         }
-        if (error instanceof OptimizerCompatibilityException || error instanceof InvalidOptimizerResultException) throw error;
+        if (error instanceof OptimizerCompatibilityException || error instanceof InvalidOptimizerResultException
+          || error instanceof OptimizerExecutionFailedException) throw error;
         const detail = error.response?.data?.detail;
         if (error.response?.status === 422 && Array.isArray(detail) &&
           detail.some(issue => issue?.type === 'extra_forbidden' &&
@@ -7255,8 +7257,9 @@ export class TripsService {
           throw new OptimizationCancelledError();
         }
         if (data.status === 'FAILED') {
-          throw new ServiceUnavailableException(
-            typeof data.error === 'string' && data.error ? data.error : 'Bộ tối ưu dừng với lỗi.',
+          throw new OptimizerExecutionFailedException(
+            'Bộ tối ưu gặp lỗi khi xử lý phương án. Lượt này đã dừng và không tự chạy lại.',
+            { cause: new Error(typeof data.error === 'string' ? data.error : 'Optimizer failed') },
           );
         }
 

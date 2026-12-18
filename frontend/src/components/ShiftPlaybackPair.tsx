@@ -464,6 +464,15 @@ export function ShiftPlaybackPair({
               )}
             </div>
 
+            {shift.stops?.map((stop, i) => stop.splitPart && stop.stop_type === 'DELIVERY' && (
+              <div className="split-map-strip" key={i}>
+                <strong>Đơn tách {orders.get(stop.order_id)?.code ?? stop.order_id}</strong>
+                <button type="button" onClick={() => jumpToStep(i + 1)}>
+                  Phần {stop.splitPart.index}/{stop.splitPart.total} · {stop.package_count} kiện
+                </button>
+                {stop.splitPart.otherVehicles.length > 0 && `Xe khác: ${stop.splitPart.otherVehicles.join(', ')}`}
+              </div>
+            ))}
             {(shift.stops?.length ?? 0) > 0 && (
               <div className="automatic-route-journey" aria-label="Thứ tự lộ trình">
                 <Tooltip title={shortLocation(shift.depot_name ?? 'Kho xuất phát')}>
@@ -480,7 +489,7 @@ export function ShiftPlaybackPair({
                 {(shift.stops ?? []).map((stop, index) => {
                   const sequence = index + 1;
                   const code = orders.get(stop.order_id)?.code ?? stop.order_id;
-                  const label = selectedStopLabels[index] || String(sequence);
+                  const label = stop.splitPart ? `T${stop.splitPart.index}/${stop.splitPart.total}` : selectedStopLabels[index] || String(sequence);
                   const tone =
                     stop.transfer_role === 'HANDOFF_OUT'
                       ? 'journey-node-transfer-out'
@@ -499,7 +508,7 @@ export function ShiftPlaybackPair({
                           type="button"
                           aria-label={`${stopActionLabel(stop)} ${code} tại ${shortLocation(stop.location_name)}, điểm dừng ${sequence}`}
                           aria-current={activeStepIndex === sequence ? 'step' : undefined}
-                          className={`journey-node ${tone} ${activeStepIndex === sequence ? 'journey-node-active' : ''}`}
+                          className={`journey-node ${stop.splitPart ? 'journey-split' : ''} ${tone} ${activeStepIndex === sequence ? 'journey-node-active' : ''}`}
                           onClick={() => jumpToStep(sequence)}
                         >
                           {label}

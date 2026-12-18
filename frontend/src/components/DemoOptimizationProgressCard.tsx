@@ -1,11 +1,10 @@
-import { CheckOutlined, ClockCircleOutlined, PauseCircleOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons';
-import { Button, Progress, Tag, Tooltip } from 'antd';
+import { OptimizationProgressPanel } from './OptimizationProgressPanel';
 import { useMemo, useState } from 'react';
 import { useProgressClock } from '../hooks/useEarlyStopClock';
 import type { DemoRunJobStatusUI, DemoRunProgressUI } from '../types';
 import { formatElapsedTime, getOptimizationSearchPhase } from '../utils/optimizationJobProgress';
 import { ConvergenceTelemetryBox } from './ConvergenceTelemetryBox';
-import './DemoProgressCard.css';
+
 
 const DEMO_RUN_STEPS = [
   { title: 'Nạp kịch bản' },
@@ -155,121 +154,27 @@ export default function DemoOptimizationProgressCard({
   ]);
 
   return (
-    <div className="demo-live-progress demo-live-progress--benchmark" role="status" aria-live="polite">
-      <div className="demo-live-progress__head">
-        <div className="demo-live-progress__title-group">
-          <SyncOutlined spin={!pollFailed} className="demo-live-progress__spinner" />
-          <div>
-            <strong className="demo-live-progress__title">{computed.title}</strong>
-            <p className="demo-live-progress__detail">{computed.detail}</p>
-          </div>
-        </div>
-        <div className="demo-live-progress__badges">
-          <Tag icon={<ClockCircleOutlined />} color="purple">
-            Đã chạy {formatElapsedTime(elapsedSec)}
-          </Tag>
-          <Tag color="blue">
-            {isConvergence
-              ? 'Hội tụ tự động'
-              : `Tìm kiếm ~${searchBudgetSec}s · Trần ${maxTimeSec}s`}
-          </Tag>
-          {displayOrders !== undefined && displayVehicles !== undefined && (
-            <Tag color="geekblue">
-              {displayOrders} đơn · {displayVehicles} xe
-            </Tag>
-          )}
-        </div>
-      </div>
-
-      <Progress
-        percent={computed.percent}
-        status={pollFailed ? 'exception' : 'active'}
-        strokeColor={{ from: '#7c3aed', to: '#0b568d' }}
-        size={['100%', 10]}
-      />
-
-      <ol className="demo-live-steps" aria-label="Các bước tiến trình tối ưu demo">
-        {DEMO_RUN_STEPS.map((step, idx) => {
-          const stateClass =
-            idx < computed.stepIndex
-              ? 'is-done'
-              : idx === computed.stepIndex
-                ? 'is-active'
-                : 'is-pending';
-          return (
-            <li
-              key={step.title}
-              className={`demo-live-steps__item ${stateClass}`}
-              aria-current={idx === computed.stepIndex ? 'step' : undefined}
-            >
-              <span className="demo-live-steps__badge" aria-hidden="true">
-                {idx < computed.stepIndex ? <CheckOutlined /> : idx + 1}
-              </span>
-              <span className="demo-live-steps__label">{step.title}</span>
-            </li>
-          );
-        })}
-      </ol>
-
-      {isConvergence && progress && (
+    <OptimizationProgressPanel demo title={computed.title} detail={computed.detail}
+      step={computed.stepIndex} steps={DEMO_RUN_STEPS.map(step => step.title)}
+      percent={isConvergence ? undefined : computed.percent}
+      verified={hasVerified} stale={pollFailed} stopping={stopPending}
+      canceling={isCanceling || status === 'CANCEL_REQUESTED'}
+      onStop={onStopAndTakeBest} onCancel={onCancel} cancelLabel="Hủy tối ưu Demo"
+      context={<>
+        <span>Đã chạy {formatElapsedTime(elapsedSec)}</span>
+        <span>{isConvergence ? 'Hội tụ tự động' : `Tìm kiếm ~${searchBudgetSec}s · Trần ${maxTimeSec}s`}</span>
+        {displayOrders != null && displayVehicles != null && <span>{displayOrders} đơn · {displayVehicles} xe</span>}
+      </>}>
+      {progress && (progress.step_index > 0 || hasVerified) && (
         <ConvergenceTelemetryBox
-          nowMs={nowMs}
+          nowMs={nowMs} phase={progress.phase} elapsedSec={progress.elapsed_sec}
           searchRunning={progress.step_index === 1 && status === 'RUNNING' && !stopPending && !isCanceling && !pollFailed}
-          phase={progress.phase}
-          elapsedSec={progress.elapsed_sec}
-          isSinglePass={progress.is_single_pass}
-          minExploreSec={progress.min_explore_sec}
-          stagnantSec={progress.stagnant_sec}
-          patienceSec={progress.patience_sec}
-          activeRoutes={progress.active_routes}
-          restartCount={progress.restart_count}
-          maxRestarts={progress.max_restarts}
-          bestOperatingCostVnd={progress.best_operating_cost_vnd}
-          lowestOperatingCostVnd={progress.lowest_operating_cost_vnd}
-          servedCount={progress.served_count}
-          lastImprovedSecAgo={progress.last_improved_sec_ago}
-          lastResetReason={progress.last_reset_reason}
-          hasVerifiedSolution={progress.has_verified_solution}
+          stagnantSec={progress.stagnant_sec} patienceSec={isConvergence ? progress.patience_sec : undefined}
+          activeRoutes={progress.active_routes} cost={progress.best_operating_cost_vnd}
+          lastImprovedSecAgo={progress.last_improved_sec_ago} hasVerifiedSolution={hasVerified}
           stopReason={progress.stop_reason}
         />
       )}
-
-      {(onStopAndTakeBest || onCancel) && (
-        <div className="demo-live-progress__actions">
-          {onStopAndTakeBest && (
-            <Tooltip
-              title={
-                hasVerified
-                  ? 'Ngắt tìm kiếm ngay và áp dụng phương án tốt nhất đang giữ'
-                  : 'Đang tìm nghiệm hợp lệ đầu tiên…'
-              }
-            >
-              <Button
-                size="small"
-                type="primary"
-                icon={<PauseCircleOutlined />}
-                loading={stopPending}
-                disabled={!hasVerified || stopPending || isCanceling}
-                onClick={onStopAndTakeBest}
-              >
-                {stopPending ? 'Đang lấy phương án tốt nhất…' : 'Dừng & lấy phương án tốt nhất'}
-              </Button>
-            </Tooltip>
-          )}
-          {onCancel && (
-            <Button
-              size="small"
-              danger
-              icon={<StopOutlined />}
-              loading={isCanceling}
-              disabled={isCanceling}
-              onClick={onCancel}
-            >
-              Hủy tối ưu Demo
-            </Button>
-          )}
-        </div>
-      )}
-    </div>
+    </OptimizationProgressPanel>
   );
 }

@@ -2,7 +2,7 @@ import { BadRequestException, GatewayTimeoutException, Logger } from '@nestjs/co
 import { UnrecoverableError } from 'bullmq';
 import { Role } from '@prisma/client';
 import { OptimizationProcessor } from '../../src/trips/optimization.processor';
-import { InvalidOptimizerResultException, OptimizerCompatibilityException } from '../../src/trips/optimization-job-control.service';
+import { InvalidOptimizerResultException, OptimizerCompatibilityException, OptimizerExecutionFailedException } from '../../src/trips/optimization-job-control.service';
 import { MapboxMatrixRateLimitException } from '../../src/mapbox/mapbox.service';
 
 function persistedJob(status = 'PENDING') {
@@ -65,6 +65,16 @@ describe('OptimizationProcessor', () => {
     await expect(processor.process(queueJob() as never)).rejects.toBeInstanceOf(UnrecoverableError);
     expect(prisma.optimizationJob.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ status: 'FAILED', errorCode: 'HTTP_503' }),
+    }));
+  });
+
+  it('stops queue retries when Python reports terminal failure', async () => {
+    prisma.optimizationJob.findUnique.mockResolvedValue(persistedJob());
+    prisma.optimizationJob.updateMany.mockResolvedValue({ count: 1 });
+    trips.executeAutomaticOptimization.mockRejectedValue(new OptimizerExecutionFailedException());
+    await expect(processor.process(queueJob() as never)).rejects.toBeInstanceOf(UnrecoverableError);
+    expect(prisma.optimizationJob.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'FAILED', errorCode: 'OPTIMIZER_EXECUTION_FAILED' }),
     }));
   });
 

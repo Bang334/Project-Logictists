@@ -4,6 +4,7 @@ import { mapboxApi } from '../api/client';
 import DriverScheduleCompareModal from '../components/DriverScheduleCompareModal';
 import DriverScheduleDemoTimeline from '../components/DriverScheduleDemoTimeline';
 import { parseScheduleDemo, type ScheduleDemoResult } from '../types/scheduleDemo';
+import { buildShiftMarkers } from '../utils/scheduleDemoMap';
 import { formatDayClock } from '../utils/scheduleDemoFormat';
 import {
   collectInterTripRestIntervals,
@@ -215,6 +216,30 @@ describe('Demo rest visibility end-to-end', () => {
     const broken = makeDemoWithRests();
     broken.plan.shifts[0].rest_breaks![0].end_time_sec = DAY + 99_999;
     expect(() => parseScheduleDemo(broken)).toThrow('Phương án demo thiếu lịch giao hợp lệ.');
+  });
+
+  it('labels both halves on the timeline and map without counting a hub handoff', () => {
+    const input = makeDemoWithRests();
+    const second = input.plan.shifts[1];
+    input.drivers.push({ id: 'd2', name: 'Tài xế hai' });
+    second.driver_id = 'd2';
+    second.vehicle_plate = '43C-200.02';
+    second.deliveries[0].order_id = 'ord-1';
+    second.stops = second.stops?.map(stop => ({ ...stop, order_id: 'ord-1', latitude: 16, longitude: 108 }));
+    input.orders[0].package_count = 3;
+    const data = parseScheduleDemo(input);
+    const orders = new Map(data.orders.map(order => [order.id, order]));
+    const markers = buildShiftMarkers(data.plan.shifts[1], orders, 1, 'trip', new Set(), '#abc');
+    expect(markers.filter(m => m.stopLabel === 'T2/2')).toHaveLength(2);
+    render(<DriverScheduleDemoTimeline drivers={data.drivers} orders={orders} primaryPlan={data.plan}
+      primaryDay={1} primaryLabel="Ngày 1" focusDay={1} closedThrough={0} emphasizedOrderIds={new Set()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Đơn tách (2 tài xế)' }));
+    expect(screen.getByText('Tách DH-001 · 1/2')).toBeInTheDocument();
+    expect(screen.getByText('Tách DH-001 · 2/2')).toBeInTheDocument();
+    const firstDelivery = input.plan.shifts[0].stops?.[1];
+    if (!firstDelivery) throw new Error('Missing delivery');
+    firstDelivery.transfer_role = 'HANDOFF_OUT';
+    expect(parseScheduleDemo(input).plan.shifts[1].stops?.[1].splitPart).toBeUndefined();
   });
 
   it('renders continuous, overnight and inter-trip rest clearly in DriverScheduleDemoTimeline', () => {

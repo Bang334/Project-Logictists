@@ -14,6 +14,7 @@ export interface ScheduleDemoOrder {
 export type ScheduleDemoTransferRole = 'HANDOFF_OUT' | 'HANDOFF_IN';
 
 export interface ScheduleDemoStop {
+  splitPart?: { index: number; total: number; otherVehicles: string[] };
   stop_type: 'PICKUP' | 'DELIVERY';
   order_id: string;
   location_name: string;
@@ -218,18 +219,22 @@ export const demoCostLabels = {
   late_delivery_penalty_vnd: 'Phạt giao trễ tính vào chi phí',
   weight_balance_penalty_vnd: 'Điểm phạt mất cân bằng tải quy đổi',
   transfer_fee_vnd: 'Phí trung chuyển qua kho',
+  split_fee_vnd: 'Phí tách đơn / chia kiện',
 };
 
 export type DemoCost = Partial<Record<keyof typeof demoCostLabels, number>>;
 type DemoObjective = { driver_idle_salary_allocation_vnd: number; operational_late_penalty_vnd: number; selection_score_vnd: number };
 
 const REQUIRED_COST_KEYS = (Object.keys(demoCostLabels) as (keyof typeof demoCostLabels)[])
-  .filter(key => key !== 'transfer_fee_vnd');
+  .filter(key => key !== 'transfer_fee_vnd' && key !== 'split_fee_vnd');
 
 function parseDemoCost(value: unknown): DemoCost | undefined {
   if (!isRecord(value)) return undefined;
   if (!REQUIRED_COST_KEYS.every(key => seconds(value[key]))) return undefined;
   if (value.transfer_fee_vnd !== undefined && value.transfer_fee_vnd !== null && !seconds(value.transfer_fee_vnd)) {
+    return undefined;
+  }
+  if (value.split_fee_vnd !== undefined && value.split_fee_vnd !== null && !seconds(value.split_fee_vnd)) {
     return undefined;
   }
   const result: DemoCost = {};
@@ -238,6 +243,9 @@ function parseDemoCost(value: unknown): DemoCost | undefined {
   }
   if (seconds(value.transfer_fee_vnd)) {
     result.transfer_fee_vnd = value.transfer_fee_vnd;
+  }
+  if (seconds(value.split_fee_vnd)) {
+    result.split_fee_vnd = value.split_fee_vnd;
   }
   return result;
 }
@@ -617,6 +625,32 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
         package_count: delivery.package_count,
       })),
   }));
+  // Only deliveries to the customer count. A handoff at a hub is not a second part.
+  const deliveries = new Map<string, { shift: ScheduleDemoShift; stop: ScheduleDemoStop }[]>();
+  for (const shift of normalizedShifts) {
+    for (const stop of shift.stops ?? []) {
+      delete stop.splitPart;
+      if (stop.stop_type !== 'DELIVERY' || stop.transfer_role) continue;
+      const parts = deliveries.get(stop.order_id) ?? [];
+      parts.push({ shift, stop });
+      deliveries.set(stop.order_id, parts);
+    }
+  }
+  for (const parts of deliveries.values()) {
+    if (new Set(parts.map(p => p.shift.id)).size < 2) continue;
+    parts.sort((a, b) => a.stop.finished_sec - b.stop.finished_sec ||
+      a.stop.at_sec - b.stop.at_sec || (a.shift.vehicle_plate ?? '').localeCompare(b.shift.vehicle_plate ?? '', 'vi') ||
+      a.shift.id.localeCompare(b.shift.id));
+    parts.forEach(({ shift, stop }, i) => {
+      const splitPart = {
+        index: i + 1, total: parts.length,
+        otherVehicles: parts.flatMap(p => p.shift !== shift && p.shift.vehicle_plate ? [p.shift.vehicle_plate] : []),
+      };
+      stop.splitPart = splitPart;
+      const pickup = shift.stops?.find(s => s.stop_type === 'PICKUP' && s.order_id === stop.order_id && !s.splitPart);
+      if (pickup) pickup.splitPart = splitPart;
+    });
+  }
   return { day: value.day, snapshot_id: value.snapshot_id,
     ...(nonempty(value.dataset_id) ? { dataset_id: value.dataset_id } : {}),
     dataset_name: value.dataset_name, package_count: value.package_count,

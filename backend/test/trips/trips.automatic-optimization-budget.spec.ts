@@ -2,7 +2,7 @@ import { LocationType, OrderStatus, PackageStatus, Role, StopType } from '@prism
 import axios from 'axios';
 import { Principal } from '../../src/auth/access';
 import { TripsService } from '../../src/trips/trips.service';
-import { InvalidOptimizerResultException } from '../../src/trips/optimization-job-control.service';
+import { InvalidOptimizerResultException, OptimizerExecutionFailedException } from '../../src/trips/optimization-job-control.service';
 import * as calendar from '../../src/fleet/calendar-snapshot';
 import * as rollingSizing from '../../src/trips/rolling-dispatch';
 
@@ -2377,6 +2377,18 @@ describe('TripsService automatic optimization search budget', () => {
     );
     await expect(outcome).rejects.toBeInstanceOf(InvalidOptimizerResultException);
     await expect(outcome).rejects.toThrow('Chưa xác minh đủ đường dỡ tại bước 6');
+    expect(axiosPost).toHaveBeenCalledTimes(1);
+    expect(axiosGet).toHaveBeenCalledTimes(1);
+  });
+
+  it('distinguishes terminal optimizer failure from polling errors', async () => {
+    const { service, axiosPost, axiosGet, reportProgress } = createAsyncFleetPollTestHarness([false]);
+    axiosPost.mockResolvedValueOnce({ data: { id: 'fleet-job-1', status: 'RUNNING' } });
+    axiosGet.mockResolvedValueOnce({ data: { id: 'fleet-job-1', status: 'FAILED', error: 'packing error' } });
+    await expect(service.executeAutomaticOptimization(
+      user, { idempotencyKey: 'ffffffff-ffff-4fff-8fff-ffffffffffff', branchId },
+      'job-async-failed', reportProgress,
+    )).rejects.toBeInstanceOf(OptimizerExecutionFailedException);
     expect(axiosPost).toHaveBeenCalledTimes(1);
     expect(axiosGet).toHaveBeenCalledTimes(1);
   });

@@ -227,6 +227,17 @@ def test_all_destroy_operators_execute_cleanly_and_prioritize_late_detour():
         remaining_ids = {st.order_id for r in retained for st in r if st.order_id}
         assert remaining_ids.isdisjoint(set(removed))
 
+    joint = HybridALNSSolver(
+        vehicles=[vehicle], drivers=[driver],
+        orders=[replace(order_on_time, split_group_id="source"), replace(order_late, split_group_id="source")],
+        policy=policy, distance_matrix=dist, duration_matrix=dur, node_id_to_index=node_map,
+        time_limit_sec=2.0, random_seed=42,
+    )
+    assert joint.destroy_weights["split_group"] > 0
+    retained, removed = joint.destroy_operators["split_group"]([[p1_s, d1_s], [p2_s, d2_s]], 1)
+    assert retained == [[], []]
+    assert set(removed) == {"order-1", "order-2"}
+
     # Verify every registered repair operator reinserts cleanly
     for rep_name in solver.repair_operators:
         repaired_routes, unassigned = solver._repair(

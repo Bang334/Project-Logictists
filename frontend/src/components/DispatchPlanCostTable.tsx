@@ -1,5 +1,5 @@
 import {
-  BankOutlined, CalculatorOutlined, CarOutlined, ClockCircleOutlined, DashboardOutlined,
+  BankOutlined, BranchesOutlined, CalculatorOutlined, CarOutlined, ClockCircleOutlined, DashboardOutlined,
   DollarOutlined, FieldTimeOutlined, InboxOutlined, MoonOutlined, SwapOutlined,
   ThunderboltOutlined, WalletOutlined,
 } from '@ant-design/icons';
@@ -23,7 +23,9 @@ type CostRow = {
 
 export function DispatchPlanCostTable({ result, objective }: Props) {
   const sumRouteCost = (field: keyof RouteCostBreakdownUI) => {
-    if (!result.routes.length || result.routes.some(route => typeof route.cost?.[field] !== 'number')) {
+    const optional = field === 'split_fee_vnd' || field === 'transfer_fee_vnd';
+    if (!result.routes.length || result.routes.some(route =>
+      !route.cost || !(Number.isFinite(route.cost[field]) || (optional && route.cost[field] === undefined)))) {
       return undefined;
     }
     return result.routes.reduce((total, route) => total + (route.cost?.[field] ?? 0), 0);
@@ -46,6 +48,7 @@ export function DispatchPlanCostTable({ result, objective }: Props) {
   for (const [field, label, icon] of [
     ['toll_cost_vnd', 'Phí đường bộ', CarOutlined],
     ['transfer_fee_vnd', 'Phí trung chuyển', SwapOutlined],
+    ['split_fee_vnd', 'Phí tách đơn', BranchesOutlined],
     ['late_delivery_penalty_vnd', `${routeLatePenalty > 0 ? lateOrderPrefix : ''}Phạt giao trễ tính vào chuyến`, ClockCircleOutlined],
   ] as const) {
     const amount = sumRouteCost(field);

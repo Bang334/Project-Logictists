@@ -71,7 +71,7 @@ describe('OptimizationJobProgressCard', () => {
     expect(screen.getByText('Hoàn tất', { exact: true })).toHaveAttribute('aria-current', 'step');
   });
 
-  it('giữ bước khi hủy, báo tiến độ cũ và khôi phục khi nhận cập nhật', () => {
+  it('giữ bước khi hủy, không bật cảnh báo khi tiến độ chậm và nhận cập nhật tiếp', () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date('2026-12-11T09:00:00.000Z'));
@@ -82,7 +82,9 @@ describe('OptimizationJobProgressCard', () => {
       expect(screen.queryByText('40 / 60 giây')).not.toBeInTheDocument();
       expect(screen.queryByText(/Đồng hồ dừng sớm/)).not.toBeInTheDocument();
       act(() => vi.advanceTimersByTime(30_000));
-      expect(screen.getByText(/Chưa nhận được tiến độ mới/)).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Chưa nhận được tiến độ mới/)).not.toBeInTheDocument();
+      expect(screen.getByText('Dựng phương án', { exact: true })).toHaveAttribute('aria-current', 'step');
       expect(screen.queryByText('40 / 60 giây')).not.toBeInTheDocument();
       rerender(<OptimizationJobProgressCard job={searching({ phase: 'CONSTRUCTION_HANDOFF', stagnantSec: 60, patienceSec: 60 })} />);
       expect(screen.queryByText(/Chưa nhận được tiến độ mới/)).not.toBeInTheDocument();
@@ -151,8 +153,11 @@ describe('OptimizationJobProgressCard', () => {
       lowestOperatingCostVnd: 1_100_000_000, bestScore: 1_235_959_954,
     });
     rerender(<OptimizationJobProgressCard job={job} onStopAndTakeBest={onStopAndTakeBest} />);
-    expect(screen.getByText('Phương án tốt nhất hiện tại · Chi phí gồm phạt trễ')).toBeInTheDocument();
-    expect(screen.getByText('1.226.104.586 đ')).toBeInTheDocument();
+    const bestPlan = screen.getByText('Phương án tốt nhất hiện tại');
+    expect(screen.getByText('29 chuyến')).toBeInTheDocument();
+    expect(screen.getByText('Chi phí gồm phạt trễ')).toBeInTheDocument();
+    expect(bestPlan.nextElementSibling).toHaveTextContent('1.226.104.586 đ');
+    expect(screen.queryByText('1.166.104.586 đ')).not.toBeInTheDocument();
     expect(screen.queryByText(/Chi tiết lượt chạy|Điểm chọn phương án|Mã lượt|Đã tìm|Đã chạy/)).not.toBeInTheDocument();
     expect(screen.queryByText('1.235.959.954 đ')).not.toBeInTheDocument();
     expect(screen.queryByText('1.100.000.000 đ')).not.toBeInTheDocument();

@@ -186,6 +186,7 @@ class DemoCandidateCost(StrictContractModel):
     late_delivery_penalty_vnd: int
     weight_balance_penalty_vnd: int
     transfer_fee_vnd: int = 0
+    split_fee_vnd: int = 0
 
 
 _BASE_COST_FIELDS = (
@@ -206,8 +207,13 @@ def _route_cost_to_demo_cost(cost) -> DemoCandidateCost | None:
     if cost is None:
         return None
     values = {field: int(getattr(cost, field)) for field in _BASE_COST_FIELDS}
-    transfer_fee = max(0, int(cost.total_cost_vnd) - sum(values.values()))
-    return DemoCandidateCost(**values, transfer_fee_vnd=transfer_fee)
+    split_fee = int(getattr(cost, 'split_fee_vnd', 0) or 0)
+    explicit_transfer = getattr(cost, 'transfer_fee_vnd', None)
+    if explicit_transfer is not None:
+        transfer_fee = int(explicit_transfer)
+    else:
+        transfer_fee = max(0, int(cost.total_cost_vnd) - sum(values.values()) - split_fee)
+    return DemoCandidateCost(**values, transfer_fee_vnd=transfer_fee, split_fee_vnd=split_fee)
 
 
 class ReplayRoute(StrictContractModel):

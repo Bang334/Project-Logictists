@@ -696,7 +696,7 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(screen.queryByText('Mở trang Phát hành chuyến')).toBeNull();
   });
 
-  it('uses tomorrow for a new request and shows the saved job’s effective time separately', async () => {
+  it('uses tomorrow for a new request without showing timezone or saved departure notes', async () => {
     const job = makeJob({
       scheduleMode: 'CURRENT_TIME',
       earliestDepartureAt: '2026-11-21T02:22:00.000Z',
@@ -706,11 +706,13 @@ describe('AutomaticDispatchPage reload restore', () => {
 
     render(<App><AutomaticDispatchPage /></App>);
 
-    expect(await screen.findByText(/Mốc sớm nhất của phương án đang xem/)).toHaveTextContent('09:22');
+    await waitFor(() => expect(tripsApi.getLatestAutomaticOptimizationJob).toHaveBeenCalled());
     const tomorrow = dayjs().tz('Asia/Ho_Chi_Minh').add(1, 'day').hour(8).minute(0).second(0).millisecond(0);
     expect(screen.getByLabelText('Ngày, giờ khởi hành yêu cầu')).toHaveValue(tomorrow.format('DD/MM/YYYY HH:mm'));
     const run = screen.getByRole('button', { name: 'Tối ưu theo đợt' });
     await waitFor(() => expect(run).toBeEnabled());
+    expect(screen.queryByText(/Múi giờ lập kế hoạch/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Mốc sớm nhất của phương án đang xem/)).not.toBeInTheDocument();
     fireEvent.click(run);
     await waitFor(() => expect(tripsApi.runAutomaticOptimization).toHaveBeenCalledWith(expect.objectContaining({
       customStartTime: tomorrow.toISOString(), rollingDispatch: true,

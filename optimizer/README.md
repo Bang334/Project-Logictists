@@ -55,6 +55,14 @@ Khi có phương án đã kiểm chứng và có worker rảnh, ALNS nhận phư
 
 Khi thử chèn vào tuyến đang có hàng, solver dùng lại lịch đến trước điểm thay đổi đầu tiên trong cùng lượt xét trên cùng xe. ALNS dành một phần nhỏ ngân sách chèn để kiểm tra xếp dỡ các vị trí đã qua kiểm tra lịch và tải. Bước kiểm tra xếp dỡ dùng lại lịch đã tính, kể cả khi cần thử lại với tìm kiếm bố trí sâu hơn. Nghiệm cuối vẫn qua kiểm định riêng.
 
+### Đơn quá tải trong lượt hội tụ có Savings
+
+Savings dựng tuyến cơ sở cho các đơn nguyên. Nếu có đơn quá tải gồm nhiều kiện và đã có tuyến cơ sở, các nhánh ALNS thử các cách chia khác nhau theo số kiện và chỗ còn trống trên từng chặng. Nhánh tìm kiếm độc lập vẫn giữ phương án dự phòng. Mỗi lượt ALNS giữ một cách chia cụ thể để các bộ nhớ đệm và ma trận tham chiếu đúng kiện. Toán tử `split_group` gỡ các phần của một đơn cùng những đơn cạnh tranh trên xe để thử chèn lại. Khi khởi động lại từ nghiệm tốt, bộ giải có thể gỡ cả nhóm, kiểm tra lại các tuyến bị ảnh hưởng rồi chia lại kiện.
+
+Chỉ so sánh các phương án sau khi đối chiếu với danh sách kiện gốc. Tập tuyến dùng cho CP-SAT không trộn các cách chia khác nhau. Điều phối cuốn chiếu ưu tiên số đơn gốc phục vụ đủ rồi mới xét điểm. Nếu còn đơn nhiều kiện chưa xếp, bộ giải thử tận dụng sức chứa dư trong thời gian còn lại. Với hơn 100 đơn, bước dự phòng có trần 60 giây và vẫn chịu giới hạn thời gian chung. Chế độ thời gian cố định giữ luồng tìm kiếm riêng.
+
+Chặng giao vào kho trung chuyển và chặng nhận lại phải khớp kiện, xe, tài xế, kho và thời gian bàn giao. Bước chèn giữ nguyên hai tuyến này. Chỉ giao cho khách mới tính số phần giao của đơn. Phí giao trễ được tính một lần theo lần giao cuối.
+
 ### Lượt ALNS song song
 
 Với chế độ hai pha chạy nhiều tiến trình từ 50 đơn, khi đã có nghiệm đủ đơn, một worker tiếp tục tìm kiếm sâu. Các worker còn lại lấy nghiệm đã kiểm định tốt nhất mỗi khi rảnh và chạy tối đa 32 giây mỗi lượt tìm kiếm, chưa tính thời gian hoàn tất kiểm định. Mỗi bước ngắn gỡ 1–3 đơn theo chuỗi, độ liên quan hoặc ngẫu nhiên. Lượt ngắn bỏ bước thử gỡ 18 đơn lúc bắt đầu. Nếu chưa xếp đủ đơn, các worker vẫn được tìm kiếm sâu. Đồng hồ hội tụ và giới hạn chung vẫn áp dụng.

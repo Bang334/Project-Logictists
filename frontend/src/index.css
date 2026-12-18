@@ -1446,18 +1446,6 @@ body {
   max-width: 100%;
 }
 
-.dispatch-filter-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 12px;
-}
-
-.dispatch-meta-note {
-  font-size: 12px;
-  line-height: 1.4;
-}
-
 .dispatch-header-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2255,4 +2243,33 @@ body {
   background: #f8fafc !important;
   border-color: #e2e8f0 !important;
   color: #475569 !important;
+}
+
+.split-map-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: #f5f3ff;
+  color: #542399;
+  font-size: 13px;
+}
+.split-map-strip button {
+  background: white;
+  color: inherit;
+  border: 1px solid #bea6f5;
+  border-radius: 8px;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+.split-map-strip button:is(:hover, [aria-pressed="true"]) {
+  background: #6735bd;
+  color: white;
+}
+.journey-node.journey-split {
+  width: auto;
+  padding-inline: 9px;
+  border-radius: 12px;
+  border: 3px solid #a78bfa;
 }

@@ -14,6 +14,7 @@ from collections import defaultdict
 from typing import Dict, Mapping, Optional, Sequence, Set, Tuple
 from .route_costing import (
     allocate_order_late_penalties,
+    allocate_order_split_fees,
     resolve_order_grace_end_sec,
 )
 
@@ -207,7 +208,7 @@ def _late_statistics(
             if stop.stop_type != "DELIVERY":
                 continue
             optimizer_order_id = stop.allocation_id or stop.order_id
-            order = orders_map.get(optimizer_order_id or "")
+            order = orders_map.get(optimizer_order_id or "") or orders_map.get(stop.order_id or "")
             if order is None:
                 continue
             source_order_id = order.source_order_id or order.id
@@ -426,11 +427,54 @@ def plan_cost_with_lateness(plan: FleetOptimizationResponse) -> Optional[PlanCos
     )
 
 
+def _project_customer_stops_for_objective(
+    routes: list[OptimizedRoute],
+    inbound_allocations: set[str],
+    outbound_to_order: dict[str, str],
+) -> list[OptimizedRoute]:
+    projected_routes: list[OptimizedRoute] = []
+    for route in routes:
+        kept_stops = []
+        for stop in route.stops:
+            alloc = stop.allocation_id or stop.order_id or ''
+            if alloc in inbound_allocations or (alloc in outbound_to_order and stop.stop_type == 'PICKUP'):
+                continue
+            if alloc in outbound_to_order:
+                kept_stops.append(stop.model_copy(update={'allocation_id': outbound_to_order[alloc]}))
+            elif (
+                stop.allocation_id
+                and stop.order_id
+                and stop.allocation_id != stop.order_id
+                and '::transfer:' not in stop.allocation_id
+            ):
+                kept_stops.append(stop.model_copy(update={'allocation_id': stop.order_id}))
+            else:
+                kept_stops.append(stop)
+        projected_routes.append(
+            route.model_copy(
+                update={
+                    'stops': kept_stops,
+                    'cost': route.cost.model_copy() if route.cost is not None else None,
+                }
+            )
+        )
+    return projected_routes
+
+
 def apply_planning_objective(
     request: FleetOptimizationRequest,
     plan: FleetOptimizationResponse,
 ) -> PlanningObjectiveBreakdown:
     allocate_order_late_penalties(request, plan)
+    allocate_order_split_fees(request, plan)
+    output = plan
+    if plan.transfer_handoffs:
+        # Keep the audited physical legs and their costs, count only customer deliveries.
+        plan = plan.model_copy(update={"routes": _project_customer_stops_for_objective(
+            plan.routes,
+            {h.inbound_allocation_id for h in plan.transfer_handoffs},
+            {h.outbound_allocation_id: h.order_id for h in plan.transfer_handoffs},
+        )})
     planning_span_days = route_schedule_span_days(plan.routes)
     active_salary_vnd = sum(
         route.cost.driver_fixed_salary_allocation_vnd
@@ -501,5 +545,5 @@ def apply_planning_objective(
         selection_score_vnd=max(0, selection_score_vnd),
         **grouping,
     )
-    plan.planning_objective = breakdown
+    output.planning_objective = breakdown
     return breakdown

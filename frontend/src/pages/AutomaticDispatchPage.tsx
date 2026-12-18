@@ -76,6 +76,8 @@ import DemoOptimizationProgressCard from '../components/DemoOptimizationProgress
 import { DemoScenarioControlCard } from '../components/DemoScenarioControlCard';
 import { mapDemoDatasetToPreDispatchResources } from '../utils/demoPreviewAdapter';
 import { HubTransferSummaryCard } from '../components/HubTransferSummaryCard';
+import { SplitOrderSummaryCard } from '../components/SplitOrderSummaryCard';
+import { buildSplitOrderSummaries, indexSplitStopsByRouteStop } from '../utils/splitOrderSummary';
 import {
   AutomaticOptimizationResponseUI,
   DemoRunProgressUI,
@@ -1312,6 +1314,43 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     if (route && step !== undefined) selectMapRoute(getRouteKey(route), step);
   }, [currentActiveRoute, result, selectMapRoute]);
 
+  const demoPreviewResources = useMemo(() => {
+    if (pageMode !== 'DEMO') return null;
+    const rawDataset = isCustomDemoUpload
+      ? customDemoJson
+      : (demoScenarios.find((d) => d.summary.id === selectedDemoCaseId)?.request as any);
+    return mapDemoDatasetToPreDispatchResources(rawDataset);
+  }, [pageMode, isCustomDemoUpload, customDemoJson, selectedDemoCaseId]);
+
+  const splitOrders = useMemo(() => {
+    if (!result?.routes?.length) return [];
+    const lookupOrders = pageMode === 'DEMO' ? (demoPreviewResources?.orders ?? []) : availableOrders;
+    const planningEpochIso = optimization?.id.startsWith('demo-transfer_workshop_60-')
+      ? null
+      : optimization?.planningEpochIso;
+    const deliveryGraceDays =
+      pageMode === 'BRANCH'
+        ? (effectiveSettings?.costPenalty.deliveryGraceDays ?? selectedBranch?.deliveryGraceDays ?? null)
+        : null;
+    return buildSplitOrderSummaries(
+      result.routes,
+      lookupOrders,
+      result.transfer_handoffs ?? [],
+      { planningEpochIso, deliveryGraceDays },
+    );
+  }, [
+    result,
+    pageMode,
+    demoPreviewResources,
+    availableOrders,
+    optimization?.id,
+    optimization?.planningEpochIso,
+    effectiveSettings?.costPenalty.deliveryGraceDays,
+    selectedBranch?.deliveryGraceDays,
+  ]);
+
+  const splitStopLookup = useMemo(() => indexSplitStopsByRouteStop(splitOrders), [splitOrders]);
+
   const selectedStopLabels = useMemo(
     () => currentActiveRoute ? buildRouteStopLabels(currentActiveRoute.stops) : [],
     [currentActiveRoute],
@@ -1358,7 +1397,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           // For the selected route, the pin and the cargo change use the same road waypoint.
           const roadCoordinate = route === currentActiveRoute ? stopCoordinatesOnRoute[index] : undefined;
           const [longitude, latitude] = roadCoordinate ?? [stop.longitude, stop.latitude];
-          const stopLabel = route === currentActiveRoute ? selectedStopLabels[index] : undefined;
+          const split = splitStopLookup.get(`${getRouteKey(route)}:${index}`);
+          const stopLabel = split ? `T${split.part.partIndex}/${split.part.partTotal}`
+            : route === currentActiveRoute ? selectedStopLabels[index] : undefined;
           const offsetMetres = roadCoordinate
             ? Math.round(calculateDistanceKm(stop.latitude, stop.longitude, latitude, longitude) * 1000)
             : 0;
@@ -1366,7 +1407,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
             id: `${getRouteKey(route)}-${stop.sequence}-${stop.location_id}`,
             latitude,
             longitude,
-            title: `${route.plate_number} (${route.driver_name}) · ${getStopAction(stop)}${stopLabel ? ` ${stopLabel}` : ''}`,
+            title: `${route.plate_number} (${route.driver_name}) · ${getStopAction(stop)}${split ? ` đơn tách ${split.summary.orderNumber} · Phần ${split.part.partIndex}/${split.part.partTotal} · ${split.part.packageCount} kiện` : stopLabel ? ` ${stopLabel}` : ''}`,
             subtitle: offsetMetres > 15
               ? `${stop.location_name} · Điểm dừng trên tuyến cách địa chỉ ${formatDecimal(offsetMetres, 0)} m`
               : stop.location_name,
@@ -1374,7 +1415,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
             sequence: stop.sequence,
             stopLabel,
             routeIndex: originalIndex,
-            color: routeColor,
+            color: split ? '#7c3aed' : routeColor,
             plateNumber: route.plate_number,
             driverName: route.driver_name,
           };
@@ -1383,7 +1424,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     });
 
     return [...depotMarkers.values(), ...stopMarkers];
-  }, [activeRoutesForMap, currentActiveRoute, result, resolveDepot, selectedStopLabels, stopCoordinatesOnRoute]);
+  }, [activeRoutesForMap, currentActiveRoute, result, resolveDepot, selectedStopLabels, splitStopLookup, stopCoordinatesOnRoute]);
 
   const routeGeometry = useMemo(
     () => ({
@@ -2009,6 +2050,18 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   </>
                 )}
 
+                {(route.cost?.split_fee_vnd || 0) > 0 && (
+                  <>
+                    <div style={{ height: 1, background: '#f1f5f9' }} />
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ color: '#475569' }}>Phí tách đơn / chia kiện:</span>
+                      <strong style={{ color: '#7c3aed' }}>
+                        {currency.format(route.cost?.split_fee_vnd || 0)}
+                      </strong>
+                    </div>
+                  </>
+                )}
+
                 <div style={{ height: 1, background: '#f1f5f9' }} />
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -2396,25 +2449,75 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 {
                   title: 'Đơn hàng',
                   dataIndex: 'order_id',
-                  width: 115,
+                  width: 170,
                   render: (val: string, _stop, idx) => {
                     const matchedItem = schedule.items.find((it) => it.stopIndex === idx);
                     const isHubTransfer = Boolean(val && transferredOrderIds.has(val));
                     const splitAcross = val ? splitOrderRouteCounts.get(val) : undefined;
+                    const splitEntry = splitStopLookup.get(`${routeKey}:${idx}`);
                     return (
-                      <Space size={4} wrap>
-                        <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
-                          {matchedItem?.orderNumber || (val ? val.slice(-6).toUpperCase() : `Đơn #${idx + 1}`)}
-                        </Tag>
-                        {isHubTransfer ? (
-                          <Tag color="orange" style={{ margin: 0, fontSize: 10 }}>
-                            Trung chuyển Hub
+                      <Space direction="vertical" size={2}>
+                        <Space size={4} wrap>
+                          <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
+                            {splitEntry?.summary.orderNumber ||
+                              matchedItem?.orderNumber ||
+                              (val ? val.slice(-6).toUpperCase() : `Đơn #${idx + 1}`)}
                           </Tag>
-                        ) : splitAcross ? (
-                          <Tag color="purple" style={{ margin: 0, fontSize: 10 }}>
-                            Chia {splitAcross} xe
-                          </Tag>
-                        ) : null}
+                          {isHubTransfer && (
+                            <Tag color="orange" style={{ margin: 0, fontSize: 10 }}>
+                              Trung chuyển Hub
+                            </Tag>
+                          )}
+                          {splitEntry ? (
+                            <>
+                              <Tag color="purple" style={{ margin: 0, fontSize: 10 }}>
+                                Phần {splitEntry.part.partIndex}/{splitEntry.part.partTotal}
+                              </Tag>
+                              {splitEntry.role === 'DELIVERY' && splitEntry.part.isFinalDelivery && (
+                                <Tag
+                                  color={splitEntry.summary.lateSeconds > 0 ? 'error' : 'cyan'}
+                                  style={{ margin: 0, fontSize: 10 }}
+                                >
+                                  Giao cuối
+                                </Tag>
+                              )}
+                            </>
+                          ) : splitAcross ? (
+                            <Tag color="purple" style={{ margin: 0, fontSize: 10 }}>
+                              Chia {splitAcross} xe
+                            </Tag>
+                          ) : null}
+                        </Space>
+                        {splitEntry && splitEntry.otherParts.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                            {splitEntry.otherParts.map((other) => (
+                              <Button
+                                key={other.key}
+                                type="link"
+                                size="small"
+                                style={{ padding: 0, height: 'auto', fontSize: 10, lineHeight: '14px' }}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  const targetRouteKey =
+                                    splitEntry.role === 'PICKUP' && other.pickupStopIndex !== undefined
+                                      ? other.pickupRouteKey
+                                      : other.routeKey;
+                                  const targetStep =
+                                    splitEntry.role === 'PICKUP' && other.pickupStopIndex !== undefined
+                                      ? other.pickupStopIndex + 1
+                                      : other.deliveryStopIndex + 1;
+                                  selectMapRoute(targetRouteKey, targetStep);
+                                  const targetEl =
+                                    document.getElementById('floor-visualizer-section') ||
+                                    document.getElementById('map-card-section');
+                                  targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                }}
+                              >
+                                → P{other.partIndex}: {other.plateNumber} ({other.packageCount}k)
+                              </Button>
+                            ))}
+                          </div>
+                        )}
                       </Space>
                     );
                   },
@@ -2450,14 +2553,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       </Row>
     );
   };
-
-  const demoPreviewResources = useMemo(() => {
-    if (pageMode !== 'DEMO') return null;
-    const rawDataset = isCustomDemoUpload
-      ? customDemoJson
-      : (demoScenarios.find((d) => d.summary.id === selectedDemoCaseId)?.request as any);
-    return mapDemoDatasetToPreDispatchResources(rawDataset);
-  }, [pageMode, isCustomDemoUpload, customDemoJson, selectedDemoCaseId]);
 
   const renderPreDispatchResourcePreview = () => {
     const isDemoPreview = pageMode === 'DEMO';
@@ -3325,20 +3420,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           )}
           </div>
         </div>
-        {pageMode === 'BRANCH' && (
-          <div className="dispatch-filter-meta">
-            <Text type="secondary" className="dispatch-meta-note">
-              Múi giờ lập kế hoạch · {planningTimezone}. Hệ thống sẽ đối chiếu với ca làm việc.
-            </Text>
-            {optimization?.earliestDepartureAt && (
-              <Text strong className="dispatch-meta-note">
-                Mốc sớm nhất của phương án đang xem · {new Date(optimization.earliestDepartureAt).toLocaleString('vi-VN', {
-                  timeZone: planningTimezone, dateStyle: 'short', timeStyle: 'short',
-                })}
-              </Text>
-            )}
-          </div>
-        )}
       </div>
 
       {pageMode === 'DEMO' && (
@@ -3746,14 +3827,36 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               ].filter(Boolean).join(' · ')}
             />
           ) : null}
-          {(scheduleControls || driverActivity.length > 0) && (
+          {(scheduleControls || driverActivity.length > 0 || splitOrders.length > 0) && (
             <Space wrap style={{ marginBottom: 12 }}>
               {scheduleControls}
+              {splitOrders.length > 0 && (
+                <Tag color="purple">
+                  Tách {splitOrders.length} đơn ({splitOrders.reduce((sum, item) => sum + item.partCount, 0)} phần)
+                </Tag>
+              )}
               {driverActivity.length > 0 && <Text strong>Cao điểm tài xế có chuyến đồng thời</Text>}
               {driverActivity.map(({ day, peak }) => (
                 <Tag key={day}>Ngày {day} · {peak} tài xế</Tag>
               ))}
             </Space>
+          )}
+          {splitOrders.length > 0 && (
+            <SplitOrderSummaryCard
+              splitOrders={splitOrders}
+              planningEpochIso={isTransferDemoResult ? null : optimization?.planningEpochIso}
+              totalSplitFeeVnd={result.routes.reduce(
+                (sum, route) => sum + (route.cost?.split_fee_vnd ?? 0),
+                0,
+              )}
+              onSelectRoute={(routeKey, stepIndex) => {
+                selectMapRoute(routeKey, stepIndex);
+                const targetEl =
+                  document.getElementById('floor-visualizer-section') ||
+                  document.getElementById('map-card-section');
+                targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+            />
           )}
           {(result.transfer_handoffs?.length ?? 0) > 0 && (
             <HubTransferSummaryCard
@@ -3905,6 +4008,17 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                       </Button>
                     </div>
 
+                    {splitOrders.filter(order => order.parts.some(p => p.routeKey === getRouteKey(selectedRouteInfo) || p.pickupRouteKey === getRouteKey(selectedRouteInfo))).map(order => (
+                      <div className="split-map-strip" key={order.orderId}>
+                        <strong>Đơn tách {order.orderNumber}</strong>
+                        {order.parts.map(p => (
+                          <button key={p.key} type="button" aria-pressed={p.routeKey === getRouteKey(selectedRouteInfo)}
+                            onClick={() => selectMapRoute(p.routeKey, p.deliveryStopIndex + 1)}>
+                            Phần {p.partIndex}/{p.partTotal} · {p.packageCount} kiện · {p.plateNumber}
+                          </button>
+                        ))}
+                      </div>
+                    ))}
                     <div className="automatic-route-journey" aria-label="Thứ tự lộ trình">
                       <Tooltip title={selectedRouteInfo.depot?.name || 'Công ty / chi nhánh'}>
                         <button
@@ -3917,22 +4031,25 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                           <span>Công ty</span>
                         </button>
                       </Tooltip>
-                      {selectedRouteInfo.stops.map((stop, index) => (
+                      {selectedRouteInfo.stops.map((stop, index) => {
+                        const split = splitStopLookup.get(`${getRouteKey(selectedRouteInfo)}:${index}`);
+                        const label = split ? `đơn tách ${split.summary.orderNumber} · Phần ${split.part.partIndex}/${split.part.partTotal}` : selectedStopLabels[index];
+                        return (
                         <React.Fragment key={`${getRouteKey(selectedRouteInfo)}-${stop.sequence}-${stop.location_id}`}>
                           <ArrowRightOutlined className={journeyArrowClass(stop.sequence)} aria-hidden="true" />
-                          <Tooltip title={`${getStopAction(stop)} ${selectedStopLabels[index]} · ${stop.location_name}`}>
+                          <Tooltip title={`${getStopAction(stop)} ${label} · ${stop.location_name}`}>
                             <button
                               type="button"
-                              aria-label={`${getStopAction(stop)} ${selectedStopLabels[index]} tại ${stop.location_name}, điểm dừng ${stop.sequence}`}
+                              aria-label={`${getStopAction(stop)} ${label} tại ${stop.location_name}, điểm dừng ${stop.sequence}`}
                               aria-current={activeStepIndex === stop.sequence ? 'step' : undefined}
-                              className={`journey-node ${stop.stop_type === 'PICKUP' ? 'journey-node-pickup' : 'journey-node-delivery'} ${activeStepIndex === stop.sequence ? 'journey-node-active' : ''}`}
+                              className={`journey-node ${split ? "journey-split" : ""} ${stop.stop_type === 'PICKUP' ? 'journey-node-pickup' : 'journey-node-delivery'} ${activeStepIndex === stop.sequence ? 'journey-node-active' : ''}`}
                               onClick={() => selectMapRoute(getRouteKey(selectedRouteInfo), stop.sequence)}
                             >
-                              {selectedStopLabels[index]}
+                              {split ? `T${split.part.partIndex}/${split.part.partTotal}` : selectedStopLabels[index]}
                             </button>
                           </Tooltip>
                         </React.Fragment>
-                      ))}
+                      );})}
                       {hasReturnLeg && <>
                         <ArrowRightOutlined className={journeyArrowClass(selectedRouteInfo.stops.length + 1)} aria-hidden="true" />
                         <button

@@ -28,6 +28,7 @@ import {
   isOptimizationAbortError,
   OptimizationJobControlService,
   InvalidOptimizerResultException,
+  OptimizerExecutionFailedException,
   OptimizerCompatibilityException,
 } from './optimization-job-control.service';
 import { extractCandidateCostBreakdown } from './optimizer-contract';
@@ -469,6 +470,7 @@ export class OptimizationProcessor extends WorkerHost {
       const isNonRetryable = isHttpTimeout || error instanceof BadRequestException
         || error instanceof MapboxMatrixRateLimitException
         || error instanceof InvalidOptimizerResultException
+        || error instanceof OptimizerExecutionFailedException
         || error instanceof OptimizerCompatibilityException;
       const finalAttempt =
         isNonRetryable || job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
@@ -532,6 +534,7 @@ export class OptimizationProcessor extends WorkerHost {
   }
 
   private errorCode(error: unknown) {
+    if (error instanceof OptimizerExecutionFailedException) return 'OPTIMIZER_EXECUTION_FAILED';
     if (error instanceof InvalidOptimizerResultException) return 'OPTIMIZER_INVALID_RESULT';
     if (error instanceof OptimizerCompatibilityException) return 'OPTIMIZER_VERSION_MISMATCH';
     if (error instanceof Prisma.PrismaClientKnownRequestError) return error.code;

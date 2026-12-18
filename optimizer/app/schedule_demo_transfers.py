@@ -26,7 +26,7 @@ from .models import (
     WarehouseOperatingWindow,
 )
 from .multi_start import check_cross_day_resource_conflicts, is_fully_served
-from .planning_objective import apply_planning_objective, plan_objective_first_key
+from .planning_objective import _project_customer_stops_for_objective, apply_planning_objective, plan_objective_first_key
 from .route_costing import (
     bind_request_grace_context,
     resolve_policy_average_daily_distance_km,
@@ -223,40 +223,6 @@ def _build_served_subproblem(
     )
     sub_plan.planning_objective = apply_planning_objective(sub_request, sub_plan)
     return sub_request, sub_plan
-
-
-def _project_customer_stops_for_objective(
-    routes: list[OptimizedRoute],
-    inbound_allocations: set[str],
-    outbound_to_order: dict[str, str],
-) -> list[OptimizedRoute]:
-    projected_routes: list[OptimizedRoute] = []
-    for route in routes:
-        kept_stops = []
-        for stop in route.stops:
-            alloc = stop.allocation_id or stop.order_id or ''
-            if alloc in inbound_allocations or (alloc in outbound_to_order and stop.stop_type == 'PICKUP'):
-                continue
-            if alloc in outbound_to_order:
-                kept_stops.append(stop.model_copy(update={'allocation_id': outbound_to_order[alloc]}))
-            elif (
-                stop.allocation_id
-                and stop.order_id
-                and stop.allocation_id != stop.order_id
-                and '::transfer:' not in stop.allocation_id
-            ):
-                kept_stops.append(stop.model_copy(update={'allocation_id': stop.order_id}))
-            else:
-                kept_stops.append(stop)
-        projected_routes.append(
-            route.model_copy(
-                update={
-                    'stops': kept_stops,
-                    'cost': route.cost.model_copy() if route.cost is not None else None,
-                }
-            )
-        )
-    return projected_routes
 
 
 def _describe_handoff(
@@ -742,7 +708,7 @@ def refine_batch_candidates_with_transfers(
         if rem < 0.8 or (cancel_event is not None and cancel_event.is_set()):
             break
         cand = updated_candidates[idx]
-        if len(cand.result.routes) < 2:
+        if len(cand.result.routes) < 2 or cand.result.transfer_handoffs:
             continue
         per_cand_budget = rem / max(1, target_count - idx)
         refined_plan, handoffs = refine_plan_with_transfers(

@@ -51,7 +51,7 @@ import './DriverScheduleDemoTimeline.css';
 const unchangedOrderIds = new Set<string>();
 const PAGE_STEP = 12;
 
-export type DriverFilterMode = 'ALL' | 'TRANSFER' | 'MULTI_DAY' | 'CHANGED';
+export type DriverFilterMode = 'ALL' | 'SPLIT' | 'TRANSFER' | 'MULTI_DAY' | 'CHANGED';
 type TimelineScope = 'ALL_DAYS' | 'FOCUS_DAY';
 
 export interface DriverScheduleDemoTimelineProps {
@@ -365,6 +365,10 @@ function StopHoverContent({
           {stopActionLabel(stop)}
         </span>
         <strong>{stop.orderCode}</strong>
+        {stop.splitPart && <span className="demo-tl-mini-tag is-split">
+          Đơn tách · Phần {stop.splitPart.index}/{stop.splitPart.total} · {stop.package_count} kiện
+          {stop.splitPart.otherVehicles.length > 0 && ` · Xe khác: ${stop.splitPart.otherVehicles.join(', ')}`}
+        </span>}
         {statusBadge && <Tag color={order?.is_new ? 'green' : 'gold'} style={{ margin: 0 }}>{statusBadge}</Tag>}
       </div>
       <dl className="demo-tl-popover__facts">
@@ -801,6 +805,7 @@ function TimelineTrack({
                     className={[
                       'demo-tl-stop-marker',
                       stopMarkerToneClass(stop),
+                      stop.splitPart ? 'is-split' : '',
                       isEmphasized ? 'is-emphasized' : '',
                       isA1 ? 'is-a1' : '',
                     ].filter(Boolean).join(' ')}
@@ -1350,11 +1355,15 @@ function DriverScheduleDemoTimeline({
       const summary = buildDriverSummary(activeShifts, orders);
       const orderCodes = new Set<string>();
       const orderIds = new Set<string>();
+      const splitLabels = new Set<string>();
       const handoffOutOrders = new Set<string>();
       const handoffInOrders = new Set<string>();
       const transferHubSet = new Set<string>();
       for (const shift of activeShifts) {
         for (const stop of getShiftStops(shift, orders)) {
+          if (stop.splitPart && stop.stop_type === 'DELIVERY') {
+            splitLabels.add(`${stop.orderCode} · ${stop.splitPart.index}/${stop.splitPart.total}`);
+          }
           if (stop.transfer_role === 'HANDOFF_OUT') {
             handoffOutOrders.add(stop.order_id);
             transferHubSet.add(shortLocation(stop.location_name));
@@ -1385,6 +1394,7 @@ function DriverScheduleDemoTimeline({
         transferHubs: [...transferHubSet],
         ranges,
         summary,
+        splitLabels: [...splitLabels],
         orderCodes,
         orderIds,
       };
@@ -1405,6 +1415,7 @@ function DriverScheduleDemoTimeline({
 
   const counts = useMemo(() => ({
     all: enrichedDrivers.length,
+    split: enrichedDrivers.filter(d => d.splitLabels.length).length,
     transfer: enrichedDrivers.filter(d => d.hasTransfer).length,
     multiDay: enrichedDrivers.filter(d => d.multiDay).length,
     changed: enrichedDrivers.filter(d => d.changed).length,
@@ -1421,6 +1432,7 @@ function DriverScheduleDemoTimeline({
     const q = search.trim().toLocaleLowerCase('vi');
     return enrichedDrivers
       .filter(driver => {
+        if (effectiveFilter === 'SPLIT' && !driver.splitLabels.length) return false;
         if (effectiveFilter === 'TRANSFER' && !driver.hasTransfer) return false;
         if (effectiveFilter === 'MULTI_DAY' && !driver.multiDay) return false;
         if (effectiveFilter === 'CHANGED' && !driver.changed) return false;
@@ -1483,6 +1495,10 @@ function DriverScheduleDemoTimeline({
             >
               Tất cả ({counts.all})
             </Button>
+            {counts.split > 0 && <Button size="small"
+              type={effectiveFilter === 'SPLIT' ? 'primary' : 'default'}
+              onClick={() => { setFilterMode('SPLIT'); setLimit(PAGE_STEP); }}
+            >Đơn tách ({counts.split} tài xế)</Button>}
             <Button
               size="small"
               type={effectiveFilter === 'TRANSFER' ? 'primary' : 'default'}
@@ -1702,6 +1718,7 @@ function DriverScheduleDemoTimeline({
                                 {driver.summary.restSec > 0 ? ` · ${formatDuration(driver.summary.restSec)} nghỉ` : ''}
                               </small>
                               <span className="demo-tl-driver-tags">
+                                {driver.splitLabels.map(label => <span key={label} className="demo-tl-mini-tag is-split">Tách {label}</span>)}
                                 {driver.multiDay && <span className="demo-tl-mini-tag is-multi">Nhiều ngày</span>}
                                 {driver.summary.nightRestCount > 0 && (
                                   <span className="demo-tl-mini-tag is-night-rest">

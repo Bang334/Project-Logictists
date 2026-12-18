@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import DemoOptimizationProgressCard from '../components/DemoOptimizationProgressCard';
+import ScheduleDemoProgressCard from '../components/ScheduleDemoProgressCard';
 
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', {
@@ -21,6 +22,27 @@ beforeAll(() => {
 afterEach(cleanup);
 
 describe('DemoOptimizationProgressCard', () => {
+  it('dùng số chuyến và chi phí của cùng phương án trên cả hai màn demo', () => {
+    const progress = {
+      elapsed_sec: 60, search_budget_sec: 0, max_time_sec: 300, step_index: 1,
+      progress_percent: 40, stage_title: 'Đang tìm', stage_detail: '', phase: 'ALNS',
+      active_routes: 27, has_verified_solution: true, best_operating_cost_vnd: 234000000,
+      lowest_operating_cost_vnd: 199000000, stagnant_sec: 7, patience_sec: 80,
+    };
+    const { rerender } = render(<DemoOptimizationProgressCard caseName="Demo" progress={progress} />);
+    expect(screen.getByText('27 chuyến')).toBeInTheDocument();
+    expect(screen.getByText('234.000.000 đ')).toBeInTheDocument();
+    rerender(<ScheduleDemoProgressCard mode="replan" day={2} progress={progress} />);
+    expect(screen.getByText('27 chuyến')).toBeInTheDocument();
+    expect(screen.getByText('234.000.000 đ')).toBeInTheDocument();
+    expect(screen.getByText('7 / 80 giây')).toBeInTheDocument();
+    rerender(<ScheduleDemoProgressCard mode="replan" day={2} progress={{
+      ...progress, phase: 'P1_CONSTRUCT', has_verified_solution: false,
+    }} />);
+    expect(screen.queryByText('27 chuyến')).not.toBeInTheDocument();
+    expect(screen.queryByText('Đồng hồ dừng sớm')).not.toBeInTheDocument();
+  });
+
   it('hiển thị thanh phần trăm, 4 bước quy trình, thông số đơn/xe và nút dừng', () => {
     const onCancel = vi.fn();
     render(
@@ -125,15 +147,15 @@ describe('DemoOptimizationProgressCard', () => {
         phase: 'ALNS', stagnant_sec: 1, patience_sec: 80,
       };
       const { rerender } = render(<DemoOptimizationProgressCard caseName="Demo" progress={progress} />);
-      expect(screen.getByText('Đứng yên 1/80s')).toBeInTheDocument();
+      expect(screen.getByText('1 / 80 giây')).toBeInTheDocument();
       act(() => vi.advanceTimersByTime(1000));
-      expect(screen.getByText('Đứng yên 2/80s')).toBeInTheDocument();
+      expect(screen.getByText('2 / 80 giây')).toBeInTheDocument();
       act(() => vi.advanceTimersByTime(1000));
-      expect(screen.getByText('Đứng yên 3/80s')).toBeInTheDocument();
+      expect(screen.getByText('3 / 80 giây')).toBeInTheDocument();
       rerender(<DemoOptimizationProgressCard caseName="Demo" progress={{ ...progress, stagnant_sec: 0 }} />);
-      expect(screen.getByText('Đứng yên 0/80s')).toBeInTheDocument();
+      expect(screen.getByText('0 / 80 giây')).toBeInTheDocument();
       act(() => vi.advanceTimersByTime(1000));
-      expect(screen.getByText('Đứng yên 1/80s')).toBeInTheDocument();
+      expect(screen.getByText('1 / 80 giây')).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
@@ -150,11 +172,11 @@ describe('DemoOptimizationProgressCard', () => {
         last_improved_sec_ago: 12, last_reset_reason: 'COST_IMPROVED',
       };
       render(<DemoOptimizationProgressCard caseName="Ngày 2" progress={progress} />);
-      expect(screen.getByText('Đứng yên 51/80s')).toBeInTheDocument();
+      expect(screen.getByText('51 / 80 giây')).toBeInTheDocument();
       expect(screen.getByText('12 giây trước')).toBeInTheDocument();
       expect(screen.getByText(/giảm < 0,1% · chưa đặt lại mốc 80s/)).toBeInTheDocument();
       act(() => vi.advanceTimersByTime(2000));
-      expect(screen.getByText('Đứng yên 53/80s')).toBeInTheDocument();
+      expect(screen.getByText('53 / 80 giây')).toBeInTheDocument();
       expect(screen.getByText('14 giây trước')).toBeInTheDocument();
     } finally {
       vi.useRealTimers();

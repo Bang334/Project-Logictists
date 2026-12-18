@@ -1233,3 +1233,16 @@ ul + .demo-tl-detail-transit {
     margin-left: 0;
   }
 }
+
+.demo-tl-mini-tag.is-split {
+  color: #5622a6;
+  background: #f3edff;
+  border: 1px solid #c4a5ff;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.demo-tl-stop-marker.is-split {
+  outline: 2px solid #7c3aed;
+  outline-offset: -1px;
+  z-index: 3;
+}

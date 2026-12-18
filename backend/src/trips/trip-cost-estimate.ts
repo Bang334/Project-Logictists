@@ -18,6 +18,7 @@ function estimateOptimizerTrip(cost: OptimizedRouteResult['cost'] | undefined) {
     TOLL: cost.toll_cost_vnd,
     OVERNIGHT: cost.overnight_allowance_vnd,
     ...(cost.transfer_fee_vnd === undefined ? {} : { TRANSFER: cost.transfer_fee_vnd }),
+    ...(cost.split_fee_vnd ? { WAREHOUSE: cost.split_fee_vnd } : {}),
   };
   if (Object.values(amounts).some(value => !validCost(value))) {
     return undefined;

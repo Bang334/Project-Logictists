@@ -41,6 +41,7 @@ export function DispatchScheduleControls({
         <DriverScheduleOverview
           key={`driver:${view}`}
           routes={plan.routes}
+          orders={orders}
           planningEpochIso={planningEpochIso}
           planLabel={label}
           handoffs={handoffs}

@@ -1,6 +1,6 @@
 """A bounded packing failure must not fabricate a need to split an order."""
 from app.models import SpatialValidationResult
-from app.request_preprocessor import split_infeasible_orders_across_fleet
+from app.request_preprocessor import _CargoFitProbe, split_infeasible_orders_across_fleet
 from test_benchmark_contract import comparison_request
 
 
@@ -18,6 +18,17 @@ def bundle_request(packages, vehicles):
     request.duration_matrix_seconds = [[0 if i == j else 10 for j in range(size)] for i in range(size)]
     request.demo_stacking = None
     return request
+
+
+def test_fit_cache_handles_mixed_optional_constraints_in_either_order():
+    request = bundle_request(2, 2)
+    probe = _CargoFitProbe(request)
+    a, b = request.orders[0].items
+    for override in ({"max_top_load_g": 3000}, {"allowed_orientations": ["LWH"]}):
+        pair = [a, b.model_copy(update=override)]
+        assert probe.cargo_set_fits_vehicle(pair, request.vehicles[0]) is True
+        assert probe.cargo_set_fits_vehicle(pair[::-1], request.vehicles[0]) is True
+    assert len(probe.fit_cache) == 2
 
 
 def unknown_packing(*args, **kwargs):

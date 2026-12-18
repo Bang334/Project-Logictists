@@ -10,6 +10,8 @@ export class OptimizationCancelledError extends Error {
 
 export class InvalidOptimizerResultException extends ServiceUnavailableException {}
 
+export class OptimizerExecutionFailedException extends ServiceUnavailableException {}
+
 export class OptimizerCompatibilityException extends ServiceUnavailableException {
   constructor() {
     super('Optimizer đang chạy phiên bản cũ. Cập nhật Optimizer rồi chạy lại.');

@@ -244,6 +244,13 @@ class HybridALNSSolver:
             "string": 1.0,
             "random": 0.8,
         }
+        self._split_groups: Dict[str, List[str]] = {}
+        for order in orders:
+            if order.split_group_id:
+                self._split_groups.setdefault(order.split_group_id, []).append(order.id)
+        if self._split_groups:
+            self.destroy_operators["split_group"] = self._destroy_split_group
+            self.destroy_weights["split_group"] = 1.8
         self.repair_weights = {
             "regret2": 1.5,
             "regret3": 1.5,
@@ -2002,6 +2009,18 @@ class HybridALNSSolver:
             [stop for stop in route if stop.order_id not in order_ids]
             for route in routes
         ]
+
+    def _destroy_split_group(
+        self, routes: List[List[ScheduledStop]], remove_count: int
+    ) -> Tuple[List[List[ScheduledStop]], List[str]]:
+        """Release a whole source and competing pickups so repair can change its vehicles."""
+        group = set(self.rng.choice(list(self._split_groups.values())))
+        affected = [route for route in routes if any(s.order_id in group for s in route)]
+        assigned = self._assigned_order_ids(affected)
+        parts = [oid for oid in assigned if oid in group]
+        neighbours = [oid for oid in assigned if oid not in group]
+        removed = parts + self.rng.sample(neighbours, min(len(neighbours), max(1, remove_count - len(parts))))
+        return self._remove_orders(routes, set(removed)), removed
 
     def _destroy_random(
         self, routes: List[List[ScheduledStop]], remove_count: int
@@ -6143,6 +6162,11 @@ class HybridALNSSolver:
                 repair_name,
                 alns_deadline if alns_deadline is not None else math.inf,
             )
+            if self._split_groups and candidate_unassigned:
+                missing = set(candidate_unassigned)
+                if any(0 < len(missing.intersection(ids)) < len(ids) for ids in self._split_groups.values()):
+                    # Never let a partially served source replace the incumbent.
+                    continue
             candidate_cost = self._plan_cost(candidate_routes, candidate_unassigned)
             cand_nonempty = sum(1 for r in candidate_routes if r)
             delta = candidate_cost - current_cost

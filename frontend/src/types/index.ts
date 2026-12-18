@@ -433,6 +433,7 @@ export interface RouteCostBreakdownUI {
   overnight_allowance_vnd?: number;
   weight_balance_penalty_vnd?: number;
   transfer_fee_vnd?: number;
+  split_fee_vnd?: number;
 }
 
 export interface OptimizedRouteUI {
@@ -750,6 +751,7 @@ export interface CandidateCostBreakdownUI {
   overnightAllowanceVnd?: number;
   weightBalancePenaltyVnd?: number;
   transferFeeVnd?: number;
+  splitFeeVnd?: number;
 }
 
 export interface OptimizationCandidateSummaryUI {

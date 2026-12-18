@@ -1,15 +1,15 @@
-import { PauseCircleOutlined, StopOutlined, SyncOutlined } from '@ant-design/icons';
-import { Alert, Button, Tooltip } from 'antd';
-import { useEarlyStopClock, useProgressClock } from '../hooks/useEarlyStopClock';
+import { Alert } from 'antd';
+import { useProgressClock } from '../hooks/useEarlyStopClock';
+import { OptimizationProgressPanel } from './OptimizationProgressPanel';
+import { ConvergenceTelemetryBox } from './ConvergenceTelemetryBox';
 import type { AutomaticOptimizationResponseUI, OptimizationJobStatusUI } from '../types';
 import { buildOptimizationProgressView, isFinalizingSearch } from '../utils/optimizationJobProgress';
-import './DemoProgressCard.css';
+
 
 const ACTIVE_STATUSES = new Set<OptimizationJobStatusUI>([
   'PENDING', 'RUNNING', 'STOP_REQUESTED', 'RETRYING', 'CANCEL_REQUESTED',
 ]);
 
-const STEP_ITEMS = ['Chuẩn bị', 'Dựng phương án', 'Cải thiện', 'Hoàn tất'];
 const PROGRESS_STALE_MS = 10_000;
 const TERMINAL_TITLES: Partial<Record<OptimizationJobStatusUI, string>> = {
   FAILED: 'Lượt tối ưu gặp lỗi',
@@ -44,20 +44,8 @@ export function OptimizationJobProgressCard({
   const hasVerified = details.hasVerifiedSolution === true;
   const stopPending = isStopping || job.status === 'STOP_REQUESTED' || Boolean(details.stopRequested);
   const cancelPending = isCanceling || job.status === 'CANCEL_REQUESTED';
-  const { stagnantSec, patienceSec } = details;
-  const hasEarlyStopCounter = search && details.stopMode !== 'FIXED_CEILING'
-    && details.phase !== 'P1_CONSTRUCT' && details.phase !== 'CONSTRUCTION_HANDOFF'
-    && stagnantSec != null && Number.isFinite(stagnantSec) && stagnantSec >= 0
-    && patienceSec != null && Number.isFinite(patienceSec) && patienceSec > 0;
   const frozen = finalizing || stopPending || cancelPending || Boolean(details.stopReason);
   const clockNow = Number.isFinite(lastUpdate) ? Math.min(now, lastUpdate + PROGRESS_STALE_MS) : now;
-  const counter = useEarlyStopClock(
-    hasEarlyStopCounter ? stagnantSec : undefined,
-    clockNow,
-    hasEarlyStopCounter && !frozen && job.status === 'RUNNING' && (details.phase === 'ALNS' || hasVerified),
-    Number.isFinite(details.elapsedSec) ? details.elapsedSec : undefined,
-  );
-
   if (!isActive) {
     const title = TERMINAL_TITLES[job.status];
     const missingResult = !job.result && (job.status === 'SUCCEEDED' || job.status === 'PARTIAL');
@@ -77,93 +65,22 @@ export function OptimizationJobProgressCard({
   }
 
   const view = buildOptimizationProgressView(job);
-  const costWithLateness = details.bestCostWithLateness;
-  const resetTime = hasEarlyStopCounter && !frozen && stagnantSec < patienceSec && hasVerified
-    ? new Date(counter.startedAtMs).toLocaleTimeString('vi-VN')
-    : null;
   const canShowStop = onStopAndTakeBest && (stopPending || (search && !finalizing && job.status === 'RUNNING'));
 
   return (
-    <section className="demo-live-progress optimization-job-progress" aria-label="Tiến độ tối ưu">
-      <header className="demo-live-progress__head">
-        <div className="demo-live-progress__title-group">
-          <SyncOutlined spin={!stale} className="demo-live-progress__spinner" aria-hidden="true" />
-          <div>
-            <strong className="demo-live-progress__title" role="status">{view.title}</strong>
-            {view.detail && <p className="demo-live-progress__detail">{view.detail}</p>}
-          </div>
-        </div>
-      </header>
-
-      <ol className="demo-live-steps" aria-label="Các bước tiến trình tối ưu">
-        {STEP_ITEMS.map((label, index) => (
-          <li
-            key={label}
-            className={`demo-live-steps__item ${index < view.step ? 'is-done' : index === view.step ? 'is-active' : 'is-pending'}`}
-            aria-current={index === view.step ? 'step' : undefined}
-          >
-            {label}
-          </li>
-        ))}
-      </ol>
-
-      {stale && (
-        <Alert type="warning" showIcon message="Chưa nhận được tiến độ mới. Hệ thống đang thử kết nối lại." />
-      )}
-
+    <OptimizationProgressPanel title={view.title} detail={view.detail} step={view.step}
+      verified={hasVerified} stale={stale} stopping={stopPending} canceling={cancelPending}
+      onStop={canShowStop ? onStopAndTakeBest : undefined} onCancel={onCancel}>
       {search && (
-        <dl className="optimization-job-progress__metrics">
-          <div>
-            <dt>Phương án tốt nhất hiện tại</dt>
-            <dd>
-              {!hasVerified ? 'Chưa có phương án đã kiểm chứng'
-                : costWithLateness ? `${costWithLateness.totalVnd.toLocaleString('vi-VN')} đ`
-                  : 'Chưa có tổng chi phí gồm phạt trễ'}
-            </dd>
-          </div>
-          {hasEarlyStopCounter && (
-            <div>
-              <dt>Đồng hồ dừng sớm</dt>
-              <dd>{Math.min(Math.floor(counter.elapsedSec), Math.round(patienceSec))} / {Math.round(patienceSec)} giây</dd>
-              {frozen ? <dd className="optimization-job-progress__note">Đã ngừng đếm</dd>
-                : resetTime && <dd className="optimization-job-progress__note">Bắt đầu hoặc đặt lại khoảng {resetTime}</dd>}
-            </div>
-          )}
-        </dl>
+        <ConvergenceTelemetryBox
+          nowMs={clockNow} phase={details.phase} elapsedSec={details.elapsedSec}
+          searchRunning={!frozen && job.status === 'RUNNING'}
+          stagnantSec={details.stagnantSec}
+          patienceSec={details.stopMode === 'FIXED_CEILING' ? undefined : details.patienceSec}
+          activeRoutes={details.activeRoutes} cost={details.bestCostWithLateness?.totalVnd}
+          includesLateness hasVerifiedSolution={hasVerified}
+        />
       )}
-
-      {(canShowStop || onCancel) && (
-        <div className="demo-live-progress__actions">
-          {canShowStop && (
-            <Tooltip title={stale ? 'Chờ cập nhật lại tiến độ' : !hasVerified ? 'Chờ phương án đã kiểm chứng' : undefined}>
-              <span>
-                <Button
-                  size="small"
-                  type="primary"
-                  icon={<PauseCircleOutlined aria-hidden="true" />}
-                  loading={stopPending}
-                  disabled={!hasVerified || stale || stopPending || cancelPending}
-                  onClick={onStopAndTakeBest}
-                >
-                  {stopPending ? 'Đang chốt phương án…' : 'Dừng và lấy phương án'}
-                </Button>
-              </span>
-            </Tooltip>
-          )}
-          {onCancel && (
-            <Button
-              size="small"
-              danger
-              icon={<StopOutlined aria-hidden="true" />}
-              loading={cancelPending}
-              disabled={cancelPending}
-              onClick={onCancel}
-            >
-              Hủy tối ưu
-            </Button>
-          )}
-        </div>
-      )}
-    </section>
+    </OptimizationProgressPanel>
   );
 }
