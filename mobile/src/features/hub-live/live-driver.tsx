@@ -1,8 +1,9 @@
+import { evidenceTargets } from "../driver-v2/evidence-choices";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text } from "react-native";
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
 import { ShopButton, ShopCard, styles } from "../shop/shop-ui";
-import { assignmentWire, createDriverHubAdapter, driverLifecycle, type LiveExecution, type LiveTarget } from "./driver-adapter";
+import { assignmentWire, createDriverHubAdapter, driverLifecycle, type LiveExecution } from "./driver-adapter";
 import { LiveField, LivePage, QueryState, useLiveQuery, useOnlineCommand } from "./live-controls";
 import { HubHttpError, type HubSession, type HubTransport } from "./transport";
 
@@ -61,6 +62,8 @@ export function LiveAssignment({api, transport, session, tripId, driverId, onErr
 }) {
   const query = useLiveQuery(useCallback(() => api.detail(session, tripId, driverId), [api, session, tripId, driverId]), onError);
   const incidents = useLiveQuery(useCallback(() => api.incidents(session, tripId), [api, session, tripId]), onError);
+  const leaseId = query.data?.tracking?.id;
+  const permissions = useLiveQuery(useCallback(async()=>leaseId ? api.proofReadiness(session,tripId) : null,[leaseId,api,session,tripId]),onError);
   const assignmentId = query.data?.assignment.id;
   const scope = useMemo((): CommandScope | null => assignmentId
     ? { authority: transport.authority, ownerId: session.user.id, driverId, tripId, assignmentId }
@@ -94,6 +97,7 @@ export function LiveAssignment({api, transport, session, tripId, driverId, onErr
   const [starting, setStarting] = useState(false);
   const [startNotice, setStartNotice] = useState<string>();
   const [renewed, setRenewed] = useState<LiveExecution>();
+  const [purpose, setPurpose] = useState<"PHOTO"|"INCIDENT">("PHOTO");
   const [pickedTask, pickTask] = useState<string>();
   const startRequest = useRef<{ assignmentId: string; tripVersion: number; assignmentVersion: number; key: string } | null>(null);
   const finishAction = useOnlineCommand(onError, query.refresh);
@@ -139,12 +143,7 @@ export function LiveAssignment({api, transport, session, tripId, driverId, onErr
     <QueryState query={query}>{detail => {
       const lease = detail.tracking && renewed?.id === detail.tracking.id && Date.parse(renewed.expiresAt) > Date.parse(detail.tracking.expiresAt)
         ? renewed : detail.tracking;
-      const targets = detail.stops.flatMap(stop => stop.tasks.flatMap(task => {
-        const packageId = task.package?.id ?? task.allocation?.packageId;
-        return packageId && task.allocation && task.allocation.packageId === packageId
-          ? [{ stopId: stop.id, taskId: task.id, packageId, allocationId: task.allocation.id,
-            label: `${task.package?.code ?? "Kiện hàng"} · Điểm ${stop.sequence}` }] satisfies (LiveTarget & { label: string })[] : [];
-      }));
+      const targets = evidenceTargets(detail, permissions.error ? undefined : permissions.data ?? undefined);
       const target = targets.find(row => row.taskId === pickedTask);
       return <>
       <Board detail={detail} locked={action.locked || starting || recovery.loading || Boolean(recovery.data || recovery.error)} reason={reason}
@@ -154,10 +153,11 @@ export function LiveAssignment({api, transport, session, tripId, driverId, onErr
           assignmentVersion={detail.assignment.version} isCurrent={isCurrent} onError={onError} onExpired={query.refresh} onRenew={setRenewed} />
         {target ? <>
           <ShopButton label="Đổi kiện hàng" onPress={() => pickTask(undefined)} />
-          <LiveEvidence key={lease.id + "/" + target.taskId} api={api} authority={transport.authority} session={session} execution={lease}
-            target={target} driverId={detail.assignment.driverId} versions={{ expectedTripVersion: detail.trip.version, expectedAssignmentVersion: detail.assignment.version }}
+          <ShopButton label={purpose==="PHOTO" ? "Báo kiện hư hỏng" : "Ảnh bàn giao"} onPress={()=>setPurpose(purpose==="PHOTO" ? "INCIDENT":"PHOTO")} />
+          {["DISPATCHED","IN_PROGRESS"].includes(detail.trip.status) && <LiveEvidence section={purpose} key={lease.id + "/" + target.taskId + purpose} api={api} authority={transport.authority} session={session} execution={lease}
+            refreshRights={permissions.refreshInBackground} target={target} driverId={detail.assignment.driverId} versions={{ expectedTripVersion: permissions.data?.expectedTripVersion ?? detail.trip.version, expectedAssignmentVersion: permissions.data?.expectedAssignmentVersion ?? detail.assignment.version }}
             incidentVersion={incidents.data?.find(row => row.stopId === target.stopId && row.packageId === target.packageId)?.version ?? 0}
-            isCurrent={isCurrent} onError={onError} onIncident={incidents.refresh} />
+            isCurrent={isCurrent} onError={onError} onIncident={incidents.refresh} />}
         </> : targets.map(row => <ShopButton key={row.taskId} label={"Ảnh và sự cố · " + row.label} onPress={() => pickTask(row.taskId)} />)}
       </>}
       <ShopButton label="Tải trạng thái chuyến" onPress={query.refresh} />

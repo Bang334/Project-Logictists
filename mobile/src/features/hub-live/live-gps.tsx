@@ -1,3 +1,4 @@
+import { deviceGap, guidance } from "./gps-gap";
 import { getBackgroundPermissionsAsync } from "expo-location";
 import type { GpsSummary } from "../driver-v2/gps/sqlite";
 import { Fold, ux } from "../driver-v2/compact";
@@ -34,14 +35,14 @@ type GpsProps = {
   api: ReturnType<typeof createDriverHubAdapter>; session: HubSession; execution: LiveExecution; assignmentVersion: number;
   authority: string; isCurrent(session: HubSession): boolean; onError(error: unknown): void; onExpired(): void; onRenew(execution: LiveExecution): void;
   summaryOnly?: boolean; canControl?: boolean; allowBackground?: boolean;
-  visible?: boolean;
+  legStart?: number; serverGap?: boolean; visible?: boolean;
 };
 export function LiveGps(props: GpsProps) {
   return useGpsRuntime(props);
 }
 
 export function useGpsRuntime({ api, authority, session, execution, assignmentVersion, isCurrent, onError, onExpired, onRenew,
-  summaryOnly = false, canControl = true, allowBackground = false, visible = true }: GpsProps) {
+  legStart, serverGap, summaryOnly = false, canControl = true, allowBackground = false, visible = true }: GpsProps) {
   const [mode, setMode] = useState<"OFF" | "FOREGROUND" | "BACKGROUND">("OFF");
   const [message, setMessage] = useState<string>();
   const [position, setPosition] = useState<Awaited<ReturnType<typeof api.latestGps>>>();
@@ -379,7 +380,14 @@ export function useGpsRuntime({ api, authority, session, execution, assignmentVe
   const stamp = (ms?: number) => ms ? new Date(ms).toLocaleString("vi-VN") : "Chưa xác minh";
   const backlog = (snapshot?.pending ?? 0) > 20;
   const info = gpsDisplay(mode === actual ? actual : "OFF", snapshot, position, now);
+  const gap = !serverGap && deviceGap(legStart, now, snapshot, position?.measuredAt);
+  const advice = (gap || serverGap) ? <View style={ux.group}>
+    {!!gap && <Text style={ux.bold}>{gap} · Chỉ kiểm tra khi đã dừng xe an toàn.</Text>}
+    <Text style={ux.body}>{guidance(now >= Date.parse(execution.expiresAt), access, snapshot?.pending ?? 0,
+      actual === "FOREGROUND" || actual === "BACKGROUND")}</Text>
+  </View> : null;
   if (summaryOnly) return <View style={ux.group}>
+    {advice}
     <Text style={ux.bold}>{info.collector}</Text>
     <Text style={ux.meta}>{info.queue}</Text>
     {message && <Text style={ux.body}>{message}</Text>}
@@ -388,6 +396,7 @@ export function useGpsRuntime({ api, authority, session, execution, assignmentVe
   const eligible = canControl && !!access && !settings && isCurrent(session) &&
     now < Math.min(Date.parse(session.expiresAt), Date.parse(execution.expiresAt));
   return <Card>
+    {advice}
     <View style={ux.group}>
       <Text style={styles.heading}>{info.collector}</Text>
       <Text style={ux.bold}>{info.queue}</Text>

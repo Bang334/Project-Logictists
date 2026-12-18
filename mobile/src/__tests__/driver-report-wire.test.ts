@@ -54,3 +54,14 @@ test("history enforces trip scope and reads dispatcher response",async()=>{
   expect((await adapter.tripReports(session,"trip",1)).items[0].driverMessage).toBe("Đã nhận");
   await expect(adapter.tripReports(session,"other",1)).rejects.toThrow("WRONG_TRIP");
 });
+
+test("only editable trip text follows a renewed lease within one login and assignment",()=>{
+  const {ui,params,session,command}=setup();
+  ui.result.current.saveDraft?.(draft);
+  ui.rerender({...params,lease:{...params.lease!,id:"renewed"}});
+  expect(ui.result.current.draft).toEqual(draft);
+  expect(ui.result.current.command).toBe("READY");
+  ui.rerender({...params,session:{...session}});
+  expect(ui.result.current.draft).toBeUndefined();
+  expect(command).not.toHaveBeenCalled();
+});

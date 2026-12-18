@@ -1,3 +1,5 @@
+import { readGpsHealth } from "./gps-gap";
+import { readRights, type Purpose } from "./evidence-rights";
 import { readReadiness, visitCommand, type Readiness } from "./visit-readiness";
 import { choices, ensure, finite, integer, list, nullable, object, page, text, time, tripStatuses, unique } from "./checks";
 import type { HubSession, HubTransport, Wire } from "./transport";
@@ -16,7 +18,7 @@ const readTrip = (value: unknown) => {
 function readAssignment(value: unknown, driverId: string) {
   const a = object(value);
   ensure(a.role === "PRIMARY" && a.driverId === driverId, "WRONG_DRIVER_SCOPE");
-  return { id: text(a.id), driverId, status: choices(a.status, ["ASSIGNED", "ACCEPTED", "REJECTED"]),
+  return { id: text(a.id), driverId, status: choices(a.status, ["ASSIGNED", "ACCEPTED", "REJECTED", "COMPLETED"]),
     version: integer(a.version, 1), offeredAt: time(a.offeredAt), respondedAt: nullable(a.respondedAt, time),
     actualEndTime: nullable(a.actualEndTime, time), completionEventId: nullable(a.completionEventId, text),
     startTime: a.startTime === undefined ? undefined : time(a.startTime),
@@ -80,6 +82,31 @@ export function createDriverHubAdapter(transport: HubTransport) {
     ensure(session.user.role === "DRIVER", "WRONG_DRIVER_SCOPE");
   }
   return {
+    async gpsAlert(session: HubSession, tripId: string, signal: AbortSignal) {
+      requireDriver(session);
+      const result = object(await transport.get(session, assignmentPath(text(tripId)) + "/gps-alert", signal));
+      return nullable(result.alert, raw => {
+        const r = object(raw);
+        ensure(r.tripId === undefined || r.tripId === tripId, "WRONG_TRIP");
+        const alertId = text(r.alertId);
+        ensure(/^[a-zA-Z0-9_-]+$/.test(alertId), "INVALID_GPS_ALERT_ID");
+        return { alertId, tripId, version: integer(r.version, 1), ageSec: integer(r.ageSec),
+          level: choices(r.level, ["WARNING", "HIGH"]),
+          reason: nullable(r.reason, value => choices(value, ["NO_SAMPLE", "NO_RECENT_SAMPLE", "SESSION_EXPIRED",
+            "SESSION_REVOKED", "NO_SESSION", "SCOPE_UNKNOWN"])),
+          lastReminderAt: nullable(r.lastReminderAt, time), driverSeenAt: nullable(r.driverSeenAt, time) };
+      });
+    },
+    async seenGpsAlert(session: HubSession, tripId: string, alertId: string, version: number, key: string, signal: AbortSignal) {
+      requireDriver(session);
+      ensure(/^[a-zA-Z0-9_-]+$/.test(alertId), "INVALID_GPS_ALERT_ID");
+      const receipt = object(await transport.command(session, {
+        path: assignmentPath(text(tripId)) + "/gps-alerts/" + encodeURIComponent(alertId) + "/seen",
+        key, method: "POST", body: JSON.stringify({ version: integer(version, 1) }),
+      }, signal));
+      ensure(receipt.alertId === alertId && receipt.action === "SEEN", "INVALID_SEEN_RECEIPT");
+      return { version: integer(receipt.version, version), occurredAt: time(receipt.occurredAt) };
+    },
     async tripReports(session: HubSession, tripId: string, number: number, signal?: AbortSignal) {
       requireDriver(session);
       const result = page(await transport.get(session, assignmentPath(tripId) +
@@ -182,7 +209,7 @@ export function createDriverHubAdapter(transport: HubTransport) {
                 }) };
             }), r => r.id) };
         }), stop => stop.id);
-      return { trip, assignment, stops, tracking: execution, publishedPlan: null,
+      return { trip, assignment, stops, ...({ gpsHealth: readGpsHealth(dto.gpsHealth) } as { gpsHealth?: ReturnType<typeof readGpsHealth> }), tracking: execution, publishedPlan: null,
         ...({ readiness: readReadiness(dto, stops) } as { readiness?: Readiness }) };
     },
     async visit(session: HubSession, tripId: string, version: number, readiness: Readiness, key: string) {
@@ -236,10 +263,47 @@ export function createDriverHubAdapter(transport: HubTransport) {
           freshness: choices(position.freshness, ["FRESH", "STALE"]) };
       });
     },
-    async photo(session: HubSession, execution: LiveExecution, target: LiveTarget, claim: { sha256: string; size: number; mime: string }, body: FormData, key: string) {
+    async proofReadiness(session: HubSession, tripId: string) {
+      requireDriver(session);
+      const dto = object(await transport.get(session, assignmentPath(tripId) + "/proof-readiness"));
+      const items = unique(list(dto.items, raw => {
+        const t = object(raw);
+        const {rights} = readRights(t);
+        const proofId = nullable(t.handoverProofId,text);
+        ensure(rights && !(rights.canUploadHandoverPhoto && proofId) &&
+          !(rights.canReplaceHandoverPhoto && !proofId), "INVALID_PHOTO_RIGHTS");
+        return {stopId:text(t.stopId),taskId:text(t.taskId),packageId:text(t.packageId),allocationId:text(t.allocationId),
+          action:choices(t.action,["LOAD","UNLOAD"]),rights};
+      }), t => t.taskId);
+      return {items, expectedTripVersion:integer(dto.tripVersion,1), expectedAssignmentVersion:integer(dto.assignmentVersion,1)};
+    },
+    async proofHistory(session:HubSession, tripId:string, offset=0) {
+      requireDriver(session);
+      const dto = object(await transport.get(session, assignmentPath(tripId) + "/proof-history?offset="+integer(offset)+"&limit=25"));
+      ensure(dto.offset === offset && dto.limit === 25,"INVALID_PAGE");
+      const items = unique(list(dto.items,raw=>{
+        const t=object(raw);
+        ensure(typeof t.isCurrent === "boolean","INVALID_PROOF_STATE");
+        return {id:text(t.id),purpose:choices(t.purpose,["INCIDENT","HANDOVER"]),action:choices(t.action,["LOAD","UNLOAD"]),
+          stopId:text(t.stopId),taskId:text(t.stopTaskId),packageId:text(t.packageId),allocationId:text(t.allocationId),
+          capturedAt:time(t.capturedAt),uploadedAt:time(t.uploadedAt),isCurrent:t.isCurrent,supersedesId:nullable(t.supersedesId,text),
+          events:list(t.incidentEvents,item=>{
+            const e=object(item);
+            return {id:text(e.id),incidentId:text(e.incidentId),occurredAt:time(e.occurredAt)};
+          })};
+      }), t=>t.id);
+      ensure(items.length <= 25,"INVALID_PAGE");
+      return {total:integer(dto.total),items};
+    },
+    proofContent(session:HubSession,tripId:string,id:string,signal:AbortSignal) {
+      requireDriver(session);
+      return transport.proofImage(session, assignmentPath(tripId)+"/proof-history/"+encodeURIComponent(id)+"/content",signal);
+    },
+    async photo(session: HubSession, execution: LiveExecution, target: LiveTarget, claim: { purpose?: Purpose; sha256: string; size: number; mime: string }, body: FormData, key: string) {
       requireDriver(session);
       const r = object(await transport.uploadPhoto(session, executionPath(execution) + "/proofs", body, key));
       ensure(r.executionId === execution.id && r.stopTaskId === target.taskId && r.packageId === target.packageId &&
+        (r.purpose ?? "HANDOVER") === (claim.purpose ?? "HANDOVER") &&
         r.allocationId === target.allocationId && r.sha256 === claim.sha256 && r.size === claim.size && r.mime === claim.mime, "BAD_PROOF_RECEIPT");
       return { id: text(r.evidenceId), verifiedAt: time(r.verifiedAt), replacesId: nullable(r.replacesId, text) };
     },
@@ -247,9 +311,10 @@ export function createDriverHubAdapter(transport: HubTransport) {
       requireDriver(session);
       return unique(list(await transport.get(session, executionPath(execution) + "/proofs"), value => {
         const r = object(value);
-        return { id: text(r.id), taskId: text(r.stopTaskId), packageId: text(r.packageId), allocationId: text(r.allocationId),
+        return { purpose: choices(r.purpose === undefined ? "HANDOVER" : r.purpose, ["HANDOVER","INCIDENT"]),
+          id: text(r.id), taskId: text(r.stopTaskId), packageId: text(r.packageId), allocationId: text(r.allocationId),
           verifiedAt: time(r.uploadedAt) };
-      }), row => row.taskId + "/" + row.packageId + "/" + row.allocationId);
+      }), row => row.purpose === "INCIDENT" ? "incident:" + row.id : row.taskId + "/" + row.packageId + "/" + row.allocationId);
     },
     async reportIncident(session: HubSession, execution: LiveExecution, target: LiveTarget,
       body: LiveVersions & { observedAt: string; note: string; expectedIncidentVersion: number; proofId?: string }, key: string) {

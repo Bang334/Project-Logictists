@@ -1,3 +1,6 @@
+import { betweenHubs } from "../hub-live/gps-gap";
+import { useReminderTrip } from "./gps-alerts";
+import { ProofHistory } from "./proof-history";
 import { useTripReports } from "./incidents/use-trip-reports";
 import { LoadingSurface } from "../../shared/components/ReadState";
 import { QueueDiagnostics } from "./queue-diagnostics";
@@ -27,7 +30,7 @@ import { HubHttpError, type HubSession } from "../hub-live/transport";
 import { useForegroundRefresh } from "./use-foreground-refresh";
 
 type Adapter = ReturnType<typeof createDriverHubAdapter>;
-const panelTitle = { WORK: "Thực thi chuyến", STOPS: "Hành trình & điểm dừng", PHOTO: "Ảnh kiện hàng",
+const panelTitle = { PROOFS:"Lịch sử ảnh kiện", WORK: "Thực thi chuyến", STOPS: "Hành trình & điểm dừng", PHOTO: "Ảnh kiện hàng",
   REPORT_MENU: "Báo sự cố", HISTORY: "Phản hồi điều phối", INCIDENT: "Kiện hàng hư hỏng", TRIP_REPORT: "Sự cố trong chuyến", SYNC: "GPS & đồng bộ" } as const;
 type Panel = keyof typeof panelTitle;
 type Detail = Awaited<ReturnType<Adapter["detail"]>>;
@@ -62,6 +65,7 @@ export function ProductTripExecution(props: Props) {
 
 function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCurrent, onError, onBack, onMap, onPlan, readJourney, openJournal, focused }: Props & { focused: boolean }) {
   const stopGps = useStopDriverGps();
+  const reminderTrip = useReminderTrip();
   const query = useLiveQuery(useCallback(() => read(tripId), [read, tripId]), onError);
   const { refresh, refreshInBackground } = query;
   const { detail, session } = query.data ?? {};
@@ -114,7 +118,7 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
     if (!previousFocus.current && focused && !inFlight.current) refreshInBackground();
     previousFocus.current = focused;
   }, [focused, refreshInBackground]);
-  useForegroundRefresh(focused && panel === "WORK" && !busy && !visiting && Boolean(detail &&
+  useForegroundRefresh(focused && (panel === "WORK" || panel === "SYNC") && !busy && !visiting && Boolean(detail &&
     ["DISPATCHED", "IN_PROGRESS"].includes(detail.trip.status)), query.refreshInBackground);
   const journal = useLiveQuery(useCallback(async () => {
     if (!scope) return {};
@@ -129,18 +133,19 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
     if (session && detail && (!access || !lease || detail.assignment.status !== "ACCEPTED" ||
       journal.data?.FINISH || busy === "FINISH")) stopGps?.(session, tripId);
   }, [session, detail, access, lease, journal.data, busy, stopGps, tripId]);
-  const targets = useMemo(() => detail ? evidenceTargets(detail) : [], [detail]);
-
   const picking = panel === "PHOTO" || panel === "INCIDENT";
-  const proofs = useLiveQuery(useCallback(async () => {
-    if (!focused || !access || !session || !lease || !picking || !isCurrent(session)) return null;
-    return adapter.proofs(session, lease);
-  }, [focused, access, adapter, isCurrent, lease, picking, session]), onError);
+  const rightsQuery = useLiveQuery(useCallback(async () => {
+    if (!focused || !access || !session || !executionId || !picking || !isCurrent(session)) return null;
+    return adapter.proofReadiness(session, tripId);
+  }, [focused, access, adapter, isCurrent, executionId, picking, session, tripId]), onError);
+  useForegroundRefresh(focused && picking && !!executionId, rightsQuery.refreshInBackground);
+  const ready = rightsQuery.error ? undefined : rightsQuery.data ?? undefined;
+  const targets = useMemo(() => detail ? evidenceTargets(detail,ready) : [], [detail,ready]);
   const target = targets.find(row => row.taskId === targetId);
   const incidents = useLiveQuery(useCallback(async () => {
-    if (panel !== "INCIDENT" || !access || !session || !target || !executionId) return [];
+    if (panel !== "INCIDENT" || !access || !session || !targetId || !executionId) return [];
     return adapter.incidents(session, tripId);
-  }, [access, adapter, executionId, session, target, tripId,panel]), onError);
+  }, [access, adapter, executionId, session, targetId, tripId,panel]), onError);
   const reported = target && incidents.data?.find(row =>
     row.stopId === target.stopId && row.packageId === target.packageId && row.kind === "DAMAGED");
 
@@ -247,10 +252,13 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
   // A depot marker may have no cargo. Use only the first unfinished task in the same server visit.
   const workStop = visit && operationalCargo(detail,visit.stopIds);
   const selectedStop = workStop?.id ?? operation.current?.id;
-  const local = targets.filter(t => selectedStop === t.stopId && (!visit || visit.stopIds.includes(t.stopId)));
+  const local = panel === "INCIDENT" ? targets.filter(t => t.rights?.canReportDamage) : targets.filter(t => selectedStop === t.stopId && (!visit || visit.stopIds.includes(t.stopId)));
   const choices = evidenceChoices(allStops ? targets : local, selectedStop, filter, action, search);
   const warehouses = [...new Map(targets.map(t => [t.warehouse, t.address]))];
-  const canUseLease = access && accepted && lease && busy !== "FINISH" && !pendingFinish;
+  const canUseLease = access && accepted && ["IN_PROGRESS","DISPATCHED"].includes(detail.trip.status) && lease && busy !== "FINISH" && !pendingFinish;
+  const leg = accepted && access && !detail.assignment.actualEndTime && detail.trip.status === "IN_PROGRESS" &&
+    !detail.gpsHealth?.disabled && !verified && !pendingFinish ? betweenHubs(detail.stops, detail.assignment.respondedAt) : undefined;
+  const warning = leg && !query.error ? detail.gpsHealth?.message : undefined;
   const candidate = tripReports ?? liveReports;
   const reports = candidate && access && accepted && candidate.ownerId === session.user.id &&
     candidate.assignmentId === detail.assignment.id && candidate.tripId === tripId &&
@@ -259,12 +267,17 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
     ? operation.current : operation.next);
   const suggest = onPlan && guide?.tasks.length && canUseLease && !canFinish && !verified && operation.phase !== "TRANSIT";
   return <View style={styles.screen}>
-    <DriverHeader tools={panel === "WORK" && <Pressable accessibilityLabel="Tải lại trạng thái chuyến" accessibilityRole="button"
-      disabled={!!busy || visiting} style={ux.line} onPress={query.refreshInBackground}><Text style={ux.bold}>Làm mới</Text></Pressable>} title={panelTitle[panel]} reference={detail.trip.tripNumber}
+    <DriverHeader tools={(panel === "WORK" || picking) && <Pressable accessibilityLabel="Tải lại trạng thái chuyến" accessibilityRole="button"
+      disabled={!!busy || visiting} style={ux.line} onPress={() => {query.refreshInBackground(); if (picking) {rightsQuery.refreshInBackground(); incidents.refreshInBackground();}}}><Text style={ux.bold}>Làm mới</Text></Pressable>} title={panelTitle[panel]} reference={detail.trip.tripNumber}
       onBack={panel === "WORK" ? onBack : () => openPanel(["TRIP_REPORT","HISTORY","INCIDENT"].includes(panel) ? "REPORT_MENU" : "WORK")} />
     <ScrollView ref={scroll} refreshControl={panel === "HISTORY" && reports ?
       <RefreshControl refreshing={false} onRefresh={reports.refresh}/> : panel === "WORK" && !busy && !visiting ?
       <RefreshControl refreshing={query.loading} onRefresh={query.refreshInBackground}/> : undefined} style={styles.screen} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+    {focused && reminderTrip !== tripId && warning && (panel === "WORK" || panel === "SYNC") && <Card>
+      <Text accessibilityLiveRegion="polite" style={[ux.bold, {color: detail.gpsHealth?.high ? "#B91C1C" : "#92400E"}]}>{warning}</Text>
+      <Text style={ux.body}>Chỉ kiểm tra khi đã dừng xe an toàn.{!canUseLease ? " Kiểm tra phiên thực hiện." : ""}</Text>
+      {panel === "WORK" && <Action label="Kiểm tra GPS và đồng bộ" onPress={() => openPanel("SYNC")} />}
+    </Card>}
     {panel === "WORK" && <>
     <Card>
       {lease && !verified ? null : detail.trip.status === "DISPATCHED" || detail.trip.status === "IN_PROGRESS" || detail.trip.status === "COMPLETED"
@@ -287,7 +300,7 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
     </>}
     {panel === "STOPS" && <VisitTimeline key={detail.trip.version} stops={detail.stops} op={operation}
       journey={timeline.loading ? undefined : timeline.data ?? null} />}
-    {canUseLease && <DriverGpsPanel key={lease.id} allowBackground visible={focused && (panel === "WORK" || panel === "SYNC")} summaryOnly={panel === "WORK"} canControl={Boolean(access)}
+    {canUseLease && <DriverGpsPanel legStart={query.error || !detail.gpsHealth ? leg : undefined} serverGap={!!warning} key={lease.id} allowBackground visible={focused && (panel === "WORK" || panel === "SYNC")} summaryOnly={panel === "WORK"} canControl={Boolean(access)}
         api={adapter} authority={authority} session={session} execution={lease} assignmentVersion={detail.assignment.version}
         isCurrent={isCurrent} onError={onError} onExpired={refresh} onRenew={setRenewed} />
     }
@@ -308,11 +321,16 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
         {onPlan && !suggest && <View style={taskStyle.tile}><DriverEntry title="Sơ đồ xếp dỡ" icon="parcel" onPress={() => onPlan()} /></View>}
         {onMap && <View style={taskStyle.tile}><DriverEntry title="Bản đồ chuyến" icon="map" onPress={onMap} /></View>}
       </View>
-      {access && accepted && <View style={taskStyle.grid}>
+      {access && (accepted || detail.assignment.status === "COMPLETED") &&
+        <Row title="Lịch sử ảnh kiện" hint="Nhận hàng, hư hỏng và bàn giao" press={()=>openPanel("PROOFS")} />}
+      {access && accepted && !verified && <View style={taskStyle.grid}>
         <View style={taskStyle.tile}><DriverEntry title="Ảnh kiện hàng" icon="parcel" onPress={() => openPanel("PHOTO")} /></View>
         <View style={taskStyle.tile}><DriverEntry title="Báo sự cố" icon="alert" onPress={() => openPanel("REPORT_MENU")} /></View>
       </View>}
     </View>}
+    {panel === "PROOFS" && focused && access && (accepted || detail.assignment.status === "COMPLETED") &&
+      <ProofHistory key={JSON.stringify([authority,session.user.id,tripId,detail.assignment.id])} api={adapter} session={session}
+        tripId={tripId} targets={targets} onError={onError} />}
     {panel === "REPORT_MENU" && <Card>
       <Text style={ux.flag}>Chuyến {detail.trip.tripNumber}</Text>
       <Row title="Kiện hàng hư hỏng" hint="Chọn kiện, tác vụ và ảnh hiện trạng nếu có" press={() => openPanel("INCIDENT")} />
@@ -327,19 +345,21 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
           ["DISPATCHED", "IN_PROGRESS"].includes(detail.trip.status) && Date.parse(lease.expiresAt) > Date.now())} />
       : <ScreenMessage message="Chưa xác minh được quyền xem báo cáo của chuyến này." />)}
     {picking && (access && accepted ? <>
+      {rightsQuery.error && <><ScreenMessage message={rightsQuery.error} /><Action label="Tải lại quyền" onPress={rightsQuery.refresh} /></>}
+      {rightsQuery.loading && <Text style={ux.meta}>Đang kiểm tra quyền theo kiện…</Text>}
       {!canUseLease && <Text style={ux.meta}>Chỉ xem kiện · Cần phiên thực hiện hợp lệ để gửi ảnh hoặc báo sự cố.</Text>}
       {target && <View style={ux.group}><Text style={ux.bold}>{target.fullLabel}</Text><Text style={ux.body}>{target.address}</Text></View>}
       <DriverSection title="Kiện hàng">
         {target ? <Action label="Chọn kiện khác" onPress={() => setTargetId(undefined)} /> :
           <>
             <View style={styles.row}>{[false,true].map(all => <Action key={String(all)} segment
-              label={all ? "Toàn chuyến" : "Điểm hiện tại"} selected={all === allStops} primary={all === allStops}
+              label={all ? "Toàn chuyến" : panel === "INCIDENT" ? "Có thể báo hư" : "Điểm hiện tại"} selected={all === allStops} primary={all === allStops}
               onPress={() => {setAllStops(all); setFilter("");}} />)}</View>
-            {!allStops && operation.current && <View style={ux.group}>
+            {!allStops && panel !== "INCIDENT" && operation.current && <View style={ux.group}>
               <Text style={ux.bold}>#{workStop?.sequence ?? operation.current.sequence} · {shortHub(workStop?.address ?? operation.current.address)}</Text>
               <Text style={ux.meta}>{workStop ? local.length+" kiện cần đối chiếu" : cargoHint(operation.current) || "Điểm này không có tác vụ kiện"}</Text>
-              {panel === "PHOTO" && proofs.data && local.length > 0 && <Text style={ux.meta}>
-                {local.filter(item => proofs.data?.some(p => p.taskId === item.taskId && p.packageId === item.packageId && p.allocationId === item.allocationId)).length}/{local.length} tác vụ đã có ảnh · Không thay thế bàn giao</Text>}
+              {panel === "PHOTO" && ready && local.length > 0 && <Text style={ux.meta}>
+                {local.filter(item => item.rights && !!item.rights.handoverProofId).length}/{local.length} tác vụ đã có ảnh · Không thay thế bàn giao</Text>}
             </View>}
             <TextInput accessibilityLabel="Tìm mã kiện" style={styles.input} value={search} onChangeText={setSearch}
               autoCorrect={false} placeholder="Tìm mã kiện" />
@@ -351,15 +371,15 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
                 selected={filter === key} press={() => {setFilter(key); setChoosing(false);}} />)}
             </Sheet>}
             {!allStops && !local.length && !!targets.length &&
-              <Text style={ux.meta}>Điểm hiện tại không có kiện cần xử lý. Bạn có thể xem các điểm khác.</Text>}
+              <Text style={ux.meta}>{panel === "INCIDENT" ? "Chưa có kiện được phép báo hư. Xem Toàn chuyến để kiểm tra." : "Điểm hiện tại không có kiện cần xử lý. Bạn có thể xem các điểm khác."}</Text>}
             <View style={styles.row}>{["", "LOAD", "UNLOAD"].map(value => <Action key={value} segment selected={action === value} primary={action === value}
               label={value === "LOAD" ? "Xếp" : value === "UNLOAD" ? "Dỡ" : "Tất cả"} onPress={() => setAction(value)} />)}</View>
             {!choices.length && !!(allStops ? targets : local).length && <Text style={styles.meta}>Không tìm thấy kiện phù hợp.</Text>}
             {choices.map(item => {
-              const proof = proofs.data?.some(p => p.taskId === item.taskId && p.packageId === item.packageId && p.allocationId === item.allocationId);
+              const proof = item.rights && !!item.rights.handoverProofId;
               return <Row key={item.taskId} title={item.label} label={item.fullLabel}
                 hint={(item.stopId === selectedStop ? "Hiện tại · " : "") + shortHub(item.address) +
-                  (panel === "INCIDENT" ? "" : proof ? " · Đã có ảnh trên máy chủ" : !canUseLease ? " · Chỉ xem" :
+                  (panel === "INCIDENT" ? (item.rights?.canReportDamage ? " · Có thể báo hư" : " · Chỉ xem") : proof ? " · Đã có ảnh trên máy chủ" : !canUseLease ? " · Chỉ xem" :
                     proof === false ? " · Xem ảnh trên máy trước khi chụp" : " · Chưa kiểm tra được ảnh")}
                 press={() => setTargetId(item.taskId)} />;
             })}
@@ -370,14 +390,15 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
         <Text accessibilityLiveRegion="polite" style={styles.body}>Máy chủ đã ghi nhận báo cáo kiện hư hỏng.</Text>
       </Card>}
       {panel === "INCIDENT" && target && incidentConflictTarget === target.taskId &&
-        <ScreenMessage message="Chuyến vừa thay đổi. Kiểm tra dữ liệu mới rồi nhập và gửi báo cáo mới nếu vẫn cần." />}
-      {canUseLease && focused && target && incidents.data && <LiveEvidence key={JSON.stringify([authority,session.user.id,tripId,detail.assignment.id,lease.id,target.stopId,target.taskId,target.packageId,target.allocationId,panel])} api={adapter} authority={authority}
+        <ScreenMessage message="Chuyến vừa thay đổi. Kiểm tra lịch sử và nội dung trước khi gửi lại nếu vẫn cần." />}
+      {canUseLease && ["DISPATCHED","IN_PROGRESS"].includes(detail.trip.status) && focused && target && incidents.data && <LiveEvidence key={JSON.stringify([authority,session.user.id,tripId,detail.assignment.id,lease.id,target.stopId,target.taskId,target.packageId,target.allocationId,panel])} api={adapter} authority={authority}
         session={session} execution={lease} target={target} driverId={detail.assignment.driverId} section={panel}
-        versions={{ expectedTripVersion: detail.trip.version, expectedAssignmentVersion: detail.assignment.version }}
-        incidentVersion={incidents.data.find(row => row.stopId === target.stopId && row.packageId === target.packageId)?.version ?? 0}
+        refreshRights={rightsQuery.refreshInBackground}
+        versions={{ expectedTripVersion: ready?.expectedTripVersion ?? detail.trip.version, expectedAssignmentVersion: ready?.expectedAssignmentVersion ?? detail.assignment.version }}
+        incidentVersion={reported?.version ?? 0}
         isCurrent={isCurrent} onError={onError}
-        onIncident={() => { setIncidentConflictTarget(undefined); incidents.refresh(); }}
-        onIncidentVersionConflict={() => { setIncidentConflictTarget(target.taskId); refresh(); }} />}
+        onIncident={() => { setIncidentConflictTarget(undefined); incidents.refreshInBackground(); }}
+        onIncidentVersionConflict={() => { setIncidentConflictTarget(target.taskId); refreshInBackground(); incidents.refreshInBackground(); }} />}
       {target && incidents.error && <Card><ScreenMessage message={incidents.error} />
         <Action label="Thử tải lại kiện" onPress={incidents.refresh} /></Card>}
     </> : <Card><Text style={styles.body}>Phiên thực hiện đã đóng hoặc chưa được xác nhận.</Text></Card>)}

@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { launchCameraAsync, getPendingResultAsync } from "expo-image-picker";
-import { launchSystem, restorePreview, forgetPreview } from "../features/hub-live/system-photo";
+import { rememberEmbedded, launchSystem, restorePreview, forgetPreview } from "../features/hub-live/system-photo";
 import { AppState } from "react-native";
 beforeEach(()=>{ Object.defineProperty(AppState,"currentState",{configurable:true,value:"active"}); });
 const mockConnection = new DatabaseSync(":memory:");
@@ -103,4 +103,12 @@ test("background time does not retire a valid capture and another scope cannot l
     expect(await restorePreview("other-package")).toBeUndefined();
     await forgetPreview("first-active",uri);
   } finally {listener.mockRestore();jest.useRealTimers();}
+});
+
+test("embedded draft is retained separately and cannot overwrite a locked preview", async()=>{
+  await rememberEmbedded("incident",uri);
+  await expect(rememberEmbedded("incident",uri+"2")).rejects.toThrow("PREVIEW_ALREADY_EXISTS");
+  expect(await restorePreview("handover")).toBeUndefined();
+  expect(await restorePreview("incident")).toMatchObject({uri});
+  await forgetPreview("incident",uri);
 });

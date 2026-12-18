@@ -66,13 +66,13 @@ export function DriverGpsPanel(props: Props) {
   const owner = useContext(Owner);
   const [view, render] = useState<ReactNode>();
   const { api, authority, session, execution, assignmentVersion, isCurrent, onError, onExpired, onRenew,
-    summaryOnly, canControl, allowBackground, visible = true } = props;
+    legStart, serverGap, summaryOnly, canControl, allowBackground, visible = true } = props;
   useLayoutEffect(() => {
     if (!owner || !visible) return;
     return owner.attach({ render, props: { api, authority, session, execution, assignmentVersion, isCurrent,
-      onError, onExpired, onRenew, summaryOnly, canControl, allowBackground, visible } });
+      onError, onExpired, onRenew, legStart, serverGap, summaryOnly, canControl, allowBackground, visible } });
   }, [owner, api, authority, session, execution, assignmentVersion, isCurrent, onError, onExpired, onRenew,
-    summaryOnly, canControl, allowBackground, visible]);
+    legStart, serverGap, summaryOnly, canControl, allowBackground, visible]);
   if (!owner) return <LiveGps {...props} />;
   return visible ? view : null;
 }

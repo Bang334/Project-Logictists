@@ -152,3 +152,16 @@ test("live final arrival uses server anchor, reconciles 409, no final depart or 
     expect(app.finish).not.toHaveBeenCalled();
   } finally {AppState.currentState=saved;}
 });
+
+test("a server GPS gap opens diagnostics without starting a session", async () => {
+  const app = workspace("IN_PROGRESS", undefined, [
+    { ...finalStop, id:"source", locationId:"source", sequence:1, stopType:"PICKUP", departedAt:time },
+    { ...finalStop, status:"PENDING", arrivedAt:null },
+  ]);
+  app.detail.gpsHealth = { disabled:false, high:true, message:"Chưa có vị trí mới · 10 phút theo máy chủ" };
+  await screen.findByText(/10 phút theo máy chủ/);
+  fireEvent.press(screen.getByRole("button", { name:"Kiểm tra GPS và đồng bộ" }));
+  await screen.findByText("Chưa có phiên GPS khả dụng");
+  expect(app.explicitStart).not.toHaveBeenCalled();
+  expect(app.finish).not.toHaveBeenCalled();
+});

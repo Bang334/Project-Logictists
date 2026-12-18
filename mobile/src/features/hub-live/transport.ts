@@ -8,7 +8,7 @@ export type HubTransport = ReturnType<typeof createHubTransport>;
 export type Wire = Readonly<{ method: "POST" | "PATCH"; path: string; body: string; key: string }>;
 
 export class HubHttpError extends Error {
-  constructor(readonly status: number, readonly code: string) {
+  constructor(readonly status: number, readonly code: string, readonly retryAfterMs?: number) {
     super(code);
   }
 }
@@ -58,7 +58,10 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
     const dto: unknown = await response.json().catch(() => null);
     if (!response.ok) {
       const error = dto && typeof dto === "object" && "code" in dto ? dto.code : undefined;
-      throw new HubHttpError(response.status, typeof error === "string" ? error : "HUB_HTTP_ERROR");
+      const retry = response.status === 429 ? response.headers?.get?.("Retry-After") : null;
+      const wait = retry && (/^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now());
+      throw new HubHttpError(response.status, typeof error === "string" ? error : "HUB_HTTP_ERROR",
+        wait && Number.isFinite(wait) && wait > 0 ? wait : undefined);
     }
     if (expectedStatus && response.status !== expectedStatus) throw new HubHttpError(0, "UNCONFIRMED");
     return dto;
@@ -105,6 +108,23 @@ export function createHubTransport(origin: string, request: typeof fetch = fetch
   }
   return {
     authority: root,
+    async proofImage(session:HubSession,path:string,signal:AbortSignal) {
+      if (Date.parse(session.expiresAt) <= Date.now()) throw new HubHttpError(401,"SESSION_EXPIRED");
+      const response = await request(root+path,{method:"GET",redirect:"error",signal,headers:{
+        Accept:"image/jpeg,image/png",Authorization:"Bearer "+session.accessToken,"Cache-Control":"no-store",
+      }});
+      if (!response.ok) throw new HubHttpError(response.status,"PROOF_READ_FAILED");
+      const mime = response.headers.get("content-type")?.split(";")[0];
+      ensure(mime === "image/jpeg" || mime === "image/png","INVALID_PROOF_TYPE");
+      const blob = await response.blob();
+      ensure(blob.size > 0 && blob.size <= 5*1024*1024,"INVALID_PROOF_SIZE");
+      return new Promise<string>((resolve,reject)=>{
+        const reader = new FileReader();
+        reader.onload = () => resolve(text(reader.result));
+        reader.onerror = () => reject(new Error("INVALID_PROOF_FILE"));
+        reader.readAsDataURL(blob);
+      });
+    },
     async registerShop({ username, fullName, phone, password }: ShopRegistration, key: string) {
       const response = await accountPost("/auth/register/customer", { username, fullName, phone, password }, undefined, key);
       ensure(response.username === username && response.loginRequired === true, "INVALID_REGISTRATION");

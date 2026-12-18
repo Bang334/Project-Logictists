@@ -10,8 +10,8 @@ const pending = { ...draft, expectedTripVersion: 2, expectedAssignmentVersion: 2
   size: 2134164, mime: "image/jpeg", sha256: "original-sha", key: "original-key" };
 function prepare(tracking: Detail["tracking"] = execution, allocation = target.allocationId, departedAt: string | null = null) {
   const detail = {
-    trip: { id: execution.tripId, version: 7 }, assignment: { id: execution.assignmentId, version: 2 }, tracking,
-    stops: [{ id: target.stopId, departedAt, tasks: [{ id: target.taskId, package: { id: target.packageId },
+    trip: { status:"IN_PROGRESS", id: execution.tripId, version: 7 }, assignment: { status:"ACCEPTED", id: execution.assignmentId, version: 2 }, tracking,
+    stops: [{ id: target.stopId, departedAt, tasks: [{ action:"LOAD", rights:{canUploadHandoverPhoto:true,canReplaceHandoverPhoto:false,canReportDamage:true,canUploadIncidentPhoto:true}, id: target.taskId, package: { id: target.packageId },
       allocation: { id: allocation, packageId: target.packageId } }] }],
   } as Detail;
   return { pending: null, draft, execution, target, isCurrent: jest.fn().mockReturnValue(true),
@@ -50,5 +50,30 @@ it("leaves the captured draft unstaged if connectivity or the active owner chang
   await expect(photoWireForSend(args)).rejects.toThrow("offline");
   args.isCurrent.mockReturnValue(false);
   await expect(photoWireForSend(args)).resolves.toBeNull();
+  expect(args.stage).not.toHaveBeenCalled();
+});
+
+it("incident upload is independent of locked handover after departure",async()=>{
+  const args = prepare(execution,target.allocationId,"2026-12-10T08:12:00Z");
+  await photoWireForSend({...args,purpose:"INCIDENT"});
+  expect(args.stage).toHaveBeenCalledTimes(1);
+  await expect(photoWireForSend({...args,purpose:"INCIDENT",pending})).rejects.toMatchObject({code:"PHOTO_SCOPE_CHANGED"});
+  const saved = {...pending,purpose:"INCIDENT" as const};
+  await expect(photoWireForSend({...args,purpose:"INCIDENT",pending:saved})).resolves.toBe(saved);
+  expect(args.read).toHaveBeenCalledTimes(1);
+});
+
+it("separates upload, replacement and incident rights on a fresh read",async()=>{
+  const args = prepare();
+  const detail = await args.read();
+  const task = detail.stops[0].tasks[0];
+  await expect(photoWireForSend({...args,replace:true})).rejects.toMatchObject({code:"PHOTO_PERMISSION_CHANGED"});
+  task.action = "UNLOAD";
+  await expect(photoWireForSend({...args,purpose:"INCIDENT"})).resolves.toBe(pending);
+  args.stage.mockClear();
+  task.rights!.canReportDamage = false;
+  await expect(photoWireForSend({...args,purpose:"INCIDENT"})).rejects.toMatchObject({code:"PHOTO_PERMISSION_CHANGED"});
+  task.rights = undefined;
+  await expect(photoWireForSend(args)).rejects.toMatchObject({code:"PHOTO_PERMISSION_CHANGED"});
   expect(args.stage).not.toHaveBeenCalled();
 });
