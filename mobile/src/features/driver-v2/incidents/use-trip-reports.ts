@@ -14,6 +14,7 @@ type Params = {
 };
 type Pending = { body:string; key:string; sending:boolean };
 // Retain the exact wire across navigation, never across authenticated sessions.
+const drafts = new WeakMap<HubSession, Map<string,Partial<Draft>>>();
 const commands = new WeakMap<HubSession, Map<string,Pending>>();
 const stamp = (date:string) => new Date(date).toLocaleString("vi-VN", {
   timeZone:"Asia/Ho_Chi_Minh", hour:"2-digit",minute:"2-digit",day:"2-digit",month:"2-digit",year:"numeric",
@@ -64,6 +65,7 @@ export function useTripReports({ adapter,session,detail,lease,authority,history,
   const visible = list?.scope === scope ? list : undefined;
   useForegroundRefresh(history && (!visible || visible.page === 1 || !!error), () => void read());
   if (!session || !tripId || !detail || !assignmentId) return;
+  const draftKey = JSON.stringify([authority,session.user.id,tripId,assignmentId]);
   const pending = commands.get(session)?.get(scope);
   async function submit(draft?:Draft):Promise<"RECORDED"|"RETAIN"> {
     if (!session || !detail || !lease || !isCurrent(session) || current.current !== scope ||
@@ -80,6 +82,8 @@ export function useTripReports({ adapter,session,detail,lease,authority,history,
       ...draft, observedAt:new Date().toISOString(),
     }) };
     cmd.sending = true;
+    // Only editable fields survive lease renewal. An uncertain command must never become a new submission.
+    drafts.get(session)?.delete(draftKey);
     ledger.set(scope,cmd);
     setError(""); setMessage(old => old && { ...old, label:"" }); render(x=>x+1);
     try {
@@ -90,6 +94,7 @@ export function useTripReports({ adapter,session,detail,lease,authority,history,
     } catch (e) {
       if (e instanceof HubHttpError && e.status >= 400 && e.status < 500 && e.status !== 408) {
         ledger.delete(scope);
+        if (draft && isCurrent(session)) saveDraft(draft);
         if (isCurrent(session) && scope === current.current) {
           onError(e);
           if (e.status === 409) reload();
@@ -100,7 +105,13 @@ export function useTripReports({ adapter,session,detail,lease,authority,history,
       return "RETAIN";
     } finally { cmd.sending = false; if (scope === current.current) render(x=>x+1); }
   }
-  return { ownerId:session.user.id,tripId,assignmentId,executionId:lease?.id, reports:visible?.items,
+  function saveDraft(value:Partial<Draft>) {
+    if (!session || !isCurrent(session)) return;
+    const cache = drafts.get(session) ?? new Map<string,Partial<Draft>>();
+    cache.set(draftKey,value);
+    drafts.set(session,cache);
+  }
+  return { draft:drafts.get(session)?.get(draftKey), saveDraft, expiresAt:lease?.expiresAt, ownerId:session.user.id,tripId,assignmentId,executionId:lease?.id, reports:visible?.items,
     command:pending ? pending.sending ? "SENDING" : "UNCERTAIN" : "READY", error, recorded:message?.label, receiptId:message?.id,
     refresh:()=>void read(), more:visible?.more ? ()=>void read(visible) : undefined,
     history:openHistory, submit, reconcile:()=>void submit() };

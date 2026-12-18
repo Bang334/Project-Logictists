@@ -4,6 +4,7 @@ export const driverTimeZone = "Asia/Ho_Chi_Minh";
 const assignmentLabels = new Map([
   ["ASSIGNED", "Chờ xác nhận"],
   ["ACCEPTED", "Đã nhận chuyến"],
+  ["COMPLETED", "Đã hoàn thành"],
   ["REJECTED", "Đã từ chối"],
 ]);
 const tripLabels = new Map([

@@ -1,3 +1,4 @@
+import { proofMessage } from "./evidence-rights";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Text, TextInput } from "react-native";
 import { ShopButton, ShopPage, styles } from "../shop/shop-ui";
@@ -18,6 +19,8 @@ export function LiveField({label, value, onChange, secret = false}: {
 
 export function liveError(error: unknown) {
   if (error instanceof HubHttpError) {
+    const reason = proofMessage(error.code);
+    if (reason) return reason;
     if (error.code === "READ_TIMEOUT") return "Máy chủ phản hồi quá lâu. Kiểm tra kết nối rồi thử lại.";
     if (error.code === "NO_SCOPE") return "Tài khoản chưa được cấp quyền trên Hub.";
     if (error.code === "TRACKING_SESSION_STORAGE_REQUIRED") return "Máy chủ chưa hỗ trợ lưu phiên theo dõi. GPS chưa được bật.";

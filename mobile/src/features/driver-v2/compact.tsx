@@ -22,8 +22,8 @@ export function Fold({ title, children }: { title: string; children: ReactNode }
   const [open, setOpen] = useState(false);
   return <View style={ux.surface}><Row title={title} selected={open} press={() => setOpen(!open)} />{open && children}</View>;
 }
-export function Sheet({ title, close, children }: { title: string; close(): void; children: ReactNode }) {
-  return <Modal transparent animationType="slide" onRequestClose={close}>
+export function Sheet({ title, close, children, onShow }: { title: string; close(): void; onShow?(): void; children: ReactNode }) {
+  return <Modal onShow={onShow} transparent animationType="slide" onRequestClose={close}>
     <SafeAreaView style={{ flex:1, justifyContent:"flex-end", backgroundColor:"#0F172A66" }}>
       <View style={[ux.surface,{ maxHeight:"85%", padding:16 }]}>
         <Row title={title} label="Đóng bộ chọn" end={<Text style={ux.bold}>Đóng</Text>} press={close} />

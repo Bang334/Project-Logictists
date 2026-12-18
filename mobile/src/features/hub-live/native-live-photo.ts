@@ -1,3 +1,4 @@
+import { evidenceKey, type Purpose } from "./evidence-rights";
 import { CryptoDigestAlgorithm, digest, randomUUID } from "expo-crypto";
 import { Directory, File, Paths } from "expo-file-system";
 import { openDatabaseAsync } from "expo-sqlite";
@@ -6,10 +7,11 @@ import { cameraDraftFile } from "../driver-v2/evidence/native-camera-draft";
 import { ensure } from "./checks";
 import type { LiveExecution, LiveTarget, LiveVersions } from "./driver-adapter";
 
-export type PhotoScope = { authority: string; ownerId: string; execution: LiveExecution; target: LiveTarget };
-export type PendingPhoto = LiveVersions & { key: string; capturedAt: string; sha256: string; size: number; mime: string; replacesId?: string };
-export const scopeKey = ({ authority, ownerId, execution, target }: PhotoScope) =>
-  JSON.stringify([authority, ownerId, execution.tripId, execution.assignmentId, execution.id, target.stopId, target.taskId, target.packageId, target.allocationId]);
+export type PhotoScope = { purpose?: Purpose; authority: string; ownerId: string; execution: LiveExecution; target: LiveTarget };
+export type DamageWire = {key:string; body:LiveVersions & {observedAt:string;note:string;expectedIncidentVersion:number;proofId?:string}};
+export type PendingPhoto = LiveVersions & { purpose?: Purpose; key: string; capturedAt: string; sha256: string; size: number; mime: string; replacesId?: string };
+export const scopeKey = ({ authority, ownerId, execution, target, purpose }: PhotoScope) =>
+  evidenceKey([authority, ownerId, execution.tripId, execution.assignmentId, execution.id, target.stopId, target.taskId, target.packageId, target.allocationId], purpose);
 const folder = () => new Directory(Paths.document, "hub-live-photos");
 const privateFile = (key: string) => {
   ensure(/^[a-f0-9-]{36}$/.test(key), "INVALID_PHOTO_KEY");
@@ -34,8 +36,28 @@ async function openStore() {
       key TEXT PRIMARY KEY, scope TEXT NOT NULL, metadata TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('PENDING','REVIEW','CONFIRMED')),
       receipt TEXT
     );
+    CREATE TABLE IF NOT EXISTS damage_request(scope TEXT PRIMARY KEY, command TEXT NOT NULL);
     CREATE UNIQUE INDEX IF NOT EXISTS live_photo_pending ON live_photo(scope) WHERE state='PENDING';`);
   return {
+    async damage(scope:PhotoScope):Promise<DamageWire | undefined> {
+      const row=await db.getFirstAsync<{command:string}>("SELECT command FROM damage_request WHERE scope=?",scopeKey(scope));
+      return row ? JSON.parse(row.command) : undefined;
+    },
+    async reserve(scope:PhotoScope, wire:DamageWire) {
+      ensure(scope.purpose==="INCIDENT","PHOTO_SCOPE_CHANGED");
+      const key=scopeKey(scope), json=JSON.stringify(wire);
+      await db.runAsync("INSERT OR IGNORE INTO damage_request(scope,command) VALUES (?,?)",key,json);
+      const row=await db.getFirstAsync<{command:string}>("SELECT command FROM damage_request WHERE scope=?",key);
+      ensure(row?.command===json,"INCIDENT_RECONCILIATION_REQUIRED");
+    },
+    async resolve(scope:PhotoScope, wire:DamageWire) {
+      await db.runAsync("DELETE FROM damage_request WHERE scope=? AND command=?",scopeKey(scope),JSON.stringify(wire));
+    },
+    async lastIncidentPhoto(scope:PhotoScope) {
+      if (scope.purpose !== "INCIDENT") return;
+      const row=await db.getFirstAsync<{id:string}>("SELECT json_extract(receipt,'$.id') AS id FROM live_photo WHERE scope=? AND state='CONFIRMED' ORDER BY rowid DESC LIMIT 1",scopeKey(scope));
+      return row?.id;
+    },
     async review(scope: PhotoScope) {
       const row = await db.getFirstAsync<{state:string}>("SELECT state FROM live_photo WHERE scope=? ORDER BY rowid DESC LIMIT 1",scopeKey(scope));
       return row?.state === "REVIEW";
@@ -50,18 +72,19 @@ async function openStore() {
         WHERE state='PENDING' AND json_extract(scope,'$[0]')=? AND json_extract(scope,'$[1]')=?
           AND json_extract(scope,'$[2]')=? AND json_extract(scope,'$[3]')=? AND json_extract(scope,'$[4]')<>?
           AND json_extract(scope,'$[5]')=? AND json_extract(scope,'$[6]')=? AND json_extract(scope,'$[7]')=?
-          AND json_extract(scope,'$[8]')=? LIMIT 1`, authority, ownerId, execution.tripId, execution.assignmentId, execution.id,
-        target.stopId, target.taskId, target.packageId, target.allocationId);
+          AND json_extract(scope,'$[8]')=? AND COALESCE(json_extract(scope,'$[9]'),'HANDOVER')=? LIMIT 1`, authority, ownerId, execution.tripId, execution.assignmentId, execution.id,
+        target.stopId, target.taskId, target.packageId, target.allocationId, scope.purpose ?? "HANDOVER");
       return Boolean(row);
     },
     async stage(scope: PhotoScope, versions: LiveVersions, draft: { uri: string; capturedAt: string }, guard: () => boolean, replacesId?: string) {
       ensure(guard(), "PHOTO_SCOPE_CHANGED");
+      ensure(scope.purpose !== "INCIDENT" || !replacesId, "PHOTO_SCOPE_CHANGED");
       const source = cameraDraftFile(draft.uri);
       const { bytes, ...claim } = await fingerprint(source);
       ensure(guard(), "PHOTO_SCOPE_CHANGED");
       const key = randomUUID();
       const file = privateFile(key);
-      const row = { ...versions, ...claim, key, capturedAt: draft.capturedAt, mime: "image/jpeg", replacesId };
+      const row = { ...versions, ...claim, purpose: scope.purpose, key, capturedAt: draft.capturedAt, mime: "image/jpeg", replacesId };
       folder().create({ idempotent: true, intermediates: true });
       try {
         file.create();
@@ -77,7 +100,7 @@ async function openStore() {
     },
     async form(scope: PhotoScope, row: PendingPhoto) {
       const saved = await this.pending(scope);
-      ensure(saved && JSON.stringify(saved) === JSON.stringify(row), "PHOTO_SCOPE_CHANGED");
+      ensure((row.purpose ?? "HANDOVER") === (scope.purpose ?? "HANDOVER") && saved && JSON.stringify(saved) === JSON.stringify(row), "PHOTO_SCOPE_CHANGED");
       const file = privateFile(row.key);
       const checked = await fingerprint(file);
       ensure(checked.size === row.size && checked.sha256 === row.sha256, "INVALID_PHOTO_BYTES");

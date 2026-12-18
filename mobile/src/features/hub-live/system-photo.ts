@@ -79,6 +79,17 @@ async function consume(slot: Slot, result: Awaited<ReturnType<typeof import("exp
     await db.runAsync("DELETE FROM capture WHERE scope=? AND nonce=?",scope,nonce);
   }
 }
+export async function rememberEmbedded(scope:string, uri:string) {
+  const db = await connect();
+  const file = cameraDraftFile(uri);
+  const hash = (await fingerprint(file)).sha256;
+  const capturedAt = new Date().toISOString();
+  const saved = await db.runAsync("INSERT OR IGNORE INTO preview(scope,uri,capturedAt,fingerprint) VALUES (?,?,?,?)",
+    scope,file.uri,capturedAt,hash);
+  if (!saved.changes) throw new Error("PREVIEW_ALREADY_EXISTS");
+  return {uri:file.uri,capturedAt,fingerprint:hash};
+}
+
 export async function launchSystem(scope: string, valid: () => boolean) {
   if (launching) throw new Error("CAMERA_ALREADY_PENDING");
   const existing = await restorePreview(scope);

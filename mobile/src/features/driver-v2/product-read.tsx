@@ -13,6 +13,7 @@ import { Action, Screen, styles } from "../../driver-readonly/ui";
 import { assignmentWire, createDriverHubAdapter } from "../hub-live/driver-adapter";
 import { createHubTransport, loginFailure, HubHttpError, type HubSession, type HubTransport } from "../hub-live/transport";
 import { DriverGpsProvider } from "./driver-gps-provider";
+import { DriverGpsAlerts } from "./gps-alerts";
 import { ProductTripExecution } from "./product-execution";
 import { ProductTripOverview } from "./product-overview";
 import { DriverSection, DriverWorkspaceNav, type WorkspaceTab } from "./product-ui";
@@ -328,13 +329,22 @@ function useProductController(transport: HubTransport) {
     }
   }, [logout, transport]);
 
+  // A manual departure can happen while Home (and its list polling) is out of focus.
+  const listed = useRef(assignments);
+  useEffect(() => { listed.current = assignments; }, [assignments]);
   const readExecution = useCallback(async (tripId: string) => {
     const current = active.current;
     if (!current) throw new HubHttpError(401, "SESSION_EXPIRED");
     const detail = await adapter.detail(current.auth, tripId, current.driverId);
     if (active.current !== current) throw new HubHttpError(401, "SESSION_EXPIRED");
+    const prior = listed.current?.find(a => a.trip.id === tripId);
+    if ((prior?.trip.status === "IN_PROGRESS" || detail.trip.status === "IN_PROGRESS") &&
+        (prior?.id !== detail.assignment.id || prior.status !== detail.assignment.status ||
+         prior.trip.status !== detail.trip.status || (detail.trip.vehicle && prior.trip.vehicle.id !== detail.trip.vehicle.id))) {
+      void refreshAssignments(undefined, true);
+    }
     return { detail, session: current.auth };
-  }, [adapter]);
+  }, [adapter, refreshAssignments]);
 
   // On focus, route geometry and position mount together. Share the read, never a mutation preflight.
   const mapReads = useRef(new Map<string, ReturnType<typeof readExecution>>());
@@ -498,6 +508,7 @@ export function DriverProductAssignment({ product, execution }: {
 }) {
   const router = useRouter();
   const { id } = useLocalSearchParams();
+  const focused = useIsFocused();
   const { read, readJourney, state: { authenticated } } = product;
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ id: string; attempt: number; detail: AssignmentDetail | null; error: string | null;
@@ -524,14 +535,20 @@ export function DriverProductAssignment({ product, execution }: {
   if (typeof id !== "string") return <Redirect href="/driver-v2" />;
   const outcome = result?.id === id && result.attempt === attempt ? result : undefined;
   const back = () => router.canGoBack() ? router.back() : router.replace("/driver-v2");
-  if (execution) return <ProductTripExecution key={id} tripId={id} read={product.readExecution} adapter={product.adapter}
+  if (execution) return <View style={{ flex: 1 }}>
+    <DriverGpsAlerts adapter={product.adapter} session={product.session}
+      assignments={focused ? product.assignments?.filter(a => a.trip.id === id) : undefined}
+      isCurrent={product.isCurrent} onError={product.handleExecutionError}>
+    <ProductTripExecution key={id} tripId={id} read={product.readExecution} adapter={product.adapter}
     authority={product.authority} isCurrent={product.isCurrent} onError={product.handleExecutionError} onBack={back}
     readJourney={product.readJourney} onPlan={sequence => router.push({ pathname: "/driver-v2/loading-plan/[id]", params: { id, sequence } })}
-    openJournal={openExecutionJournal} onMap={() => router.push({ pathname: "/driver-v2/map/[id]", params: { id } })} />;
+    openJournal={openExecutionJournal} onMap={() => router.push({ pathname: "/driver-v2/map/[id]", params: { id } })} />
+    </DriverGpsAlerts>
+  </View>;
   return <ProductTripOverview key={id} detail={outcome?.detail ?? null} loading={!outcome} error={outcome?.error}
     journey={outcome?.journey}
     onBack={back} onRetry={() => setAttempt(n => n + 1)}
-    onExecution={outcome?.detail?.status === "ACCEPTED"
+    onExecution={outcome?.detail?.status === "ACCEPTED" || outcome?.detail?.status === "COMPLETED"
       ? () => router.push({ pathname: "/driver-v2/execution/[id]", params: { id } }) : undefined}
     onPlan={() => router.push({ pathname: "/driver-v2/loading-plan/[id]", params: { id } })}
     onMap={() => router.push({ pathname: "/driver-v2/map/[id]", params: { id } })}

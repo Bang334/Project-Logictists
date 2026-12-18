@@ -2,7 +2,7 @@ import { z } from "zod";
 const nullableDate = z.string().datetime().nullable();
 const assignment = z.object({
   id: z.string(),
-  status: z.enum(["ASSIGNED", "ACCEPTED", "REJECTED"]),
+  status: z.enum(["ASSIGNED", "ACCEPTED", "REJECTED", "COMPLETED"]),
   version: z.number().int().positive(),
   offeredAt: z.string().datetime(),
   respondedAt: nullableDate,

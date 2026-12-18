@@ -1,3 +1,4 @@
+import { useLeaseExpired } from "../../hub-live/use-lease-expired";
 import { useRef, useState } from "react";
 import { Text, TextInput, View } from "react-native";
 import { Action, Card, styles } from "../../../driver-readonly/ui";
@@ -42,6 +43,9 @@ export type TripReports = {
   assignmentId: string;
   ownerId: string;
   executionId?: string;
+  expiresAt?: string;
+  draft?: Partial<Draft>;
+  saveDraft?(value:Partial<Draft>):void;
   reports?: readonly Report[];
   error?: string;
   refresh(): void;
@@ -55,10 +59,14 @@ export type TripReports = {
 };
 
 export function TripReportPanel({ model, canSend, mode }: { mode?: "form" | "history"; model: TripReports; canSend: () => boolean }) {
-  const [kind, setKind] = useState<Draft["kind"]>();
-  const [continuation, setContinuation] = useState<Draft["continuation"]>();
-  const [note, setNote] = useState("");
-  const [location, setLocation] = useState("");
+  const [kind, setKind] = useState<Draft["kind"] | undefined>(model.draft?.kind);
+  const [continuation, setContinuation] = useState<Draft["continuation"] | undefined>(model.draft?.continuation);
+  const [note, setNote] = useState(model.draft?.note ?? "");
+  const [location, setLocation] = useState(model.draft?.locationNote ?? "");
+  const expired = useLeaseExpired(model.expiresAt);
+  function remember(change: Partial<Draft>) {
+    model.saveDraft?.({ kind, continuation, note, locationNote: location, ...change });
+  }
   const [feedback, setFeedback] = useState("");
   const [sending, setSending] = useState(false);
   const running = useRef(false);
@@ -92,24 +100,28 @@ export function TripReportPanel({ model, canSend, mode }: { mode?: "form" | "his
       <Text style={ux.flag}>Sự cố trong chuyến</Text>
       <Text style={ux.body}>Chỉ thao tác khi đã dừng xe an toàn. Nếu khẩn cấp, hãy gọi hỗ trợ ngay.</Text>
       {model.executionId ? <>
-        <Text style={ux.bold}>Loại sự cố</Text>
+        <Text style={ux.bold}>Loại sự cố *</Text>
         {(Object.keys(kinds) as Draft["kind"][]).map(k =>
-          <Row key={k} title={kinds[k]} selected={kind === k} disabled={locked} press={() => setKind(k)}
+          <Row key={k} title={kinds[k]} selected={kind === k} disabled={locked} press={() => { setKind(k); remember({kind:k}); }}
             end={<Text style={ux.bold}>{kind === k ? "●" : "○"}</Text>} />)}
-        <Text style={ux.bold}>Khả năng tiếp tục</Text>
+        <Text style={ux.bold}>Khả năng tiếp tục *</Text>
         {(Object.keys(options) as Draft["continuation"][]).map(v =>
-          <Row key={v} title={options[v]} selected={continuation === v} disabled={locked} press={() => setContinuation(v)}
+          <Row key={v} title={options[v]} selected={continuation === v} disabled={locked} press={() => { setContinuation(v); remember({continuation:v}); }}
             end={<Text style={ux.bold}>{continuation === v ? "●" : "○"}</Text>} />)}
         {(kind === "ACCIDENT" || continuation === "STOP_REQUIRED") && <Text style={[ux.bold,{color:"#B45309"}]}>Ưu tiên cao · Báo cáo không tự thay đổi trạng thái chuyến.</Text>}
-        <Text style={ux.bold}>Mô tả sự cố</Text>
-        <TextInput accessibilityLabel="Mô tả sự cố" style={styles.input} value={note} onChangeText={setNote}
+        <Text style={ux.bold}>Mô tả sự cố *</Text>
+        <TextInput accessibilityLabel="Mô tả sự cố" style={styles.input} value={note} onChangeText={value => { setNote(value); remember({note:value}); }}
           multiline editable={!locked} maxLength={2000} placeholder="Điều gì đã xảy ra?" />
         <Text style={ux.meta}>{note.length} / 2.000 · Không nhập thông tin y tế</Text>
         <Text style={ux.bold}>Vị trí xảy ra (tùy chọn)</Text>
-        <TextInput accessibilityLabel="Vị trí xảy ra" style={styles.input} value={location} onChangeText={setLocation}
+        <TextInput accessibilityLabel="Vị trí xảy ra" style={styles.input} value={location} onChangeText={value => { setLocation(value); remember({locationNote:value}); }}
           editable={!locked} maxLength={250} placeholder="Tên đường hoặc mốc gần nhất" />
+        {!locked && <Text style={ux.meta} accessibilityLiveRegion="polite">
+          {expired || !canSend() ? "Chưa có phiên hợp lệ. Hãy làm mới chuyến và kiểm tra nội dung trước khi gửi." :
+            !kind ? "Chọn loại sự cố." : !continuation ? "Chọn khả năng tiếp tục." : !note.trim() ? "Nhập mô tả sự cố." : ""}
+        </Text>}
         <Action primary label={sending || model.command === "SENDING" ? "Đang gửi…" : "Gửi báo cáo sự cố"}
-          disabled={!valid || locked} onPress={() => void send()} />
+          disabled={!valid || locked || expired || !canSend()} onPress={() => void send()} />
       </> : <Text style={ux.meta}>Cần nhận chuyến và mở phiên thực hiện để gửi báo cáo.</Text>}
       {!!model.error && <Text accessibilityRole="alert" style={ux.body}>{model.error}</Text>}
       {!!model.recorded && !feedback && <Text style={ux.bold}>{model.recorded}</Text>}
