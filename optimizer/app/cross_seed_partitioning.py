@@ -36,6 +36,50 @@ from .planning_objective import (
 )
 
 
+def _normalize_recombined_split_routes(routes: Sequence[OptimizedRoute]) -> bool:
+    """Ensure split orders recombined across seeds get sequential unique ::split:k IDs."""
+    groups_by_source: Dict[str, List[Tuple[int, str]]] = defaultdict(list)
+    seen_pairs: Dict[str, Set[Tuple[int, str]]] = defaultdict(set)
+    for r_idx, route in enumerate(routes):
+        for stop in route.stops:
+            if stop.stop_type not in ("PICKUP", "DELIVERY"):
+                continue
+            raw_oid = stop.allocation_id or stop.order_id or ""
+            src_id = (stop.order_id or raw_oid).split("::split:", 1)[0]
+            if not src_id:
+                continue
+            pair = (r_idx, raw_oid or src_id)
+            if pair not in seen_pairs[src_id]:
+                seen_pairs[src_id].add(pair)
+                groups_by_source[src_id].append(pair)
+
+    alloc_map: Dict[Tuple[int, str, str], Optional[str]] = {}
+    has_splits = False
+    for src_id, pairs in groups_by_source.items():
+        if len(pairs) <= 1:
+            for r_idx, raw_oid in pairs:
+                if "::split:" in raw_oid:
+                    alloc_map[(r_idx, src_id, raw_oid)] = None
+        else:
+            has_splits = True
+            for part_idx, (r_idx, raw_oid) in enumerate(pairs, start=1):
+                alloc_map[(r_idx, src_id, raw_oid)] = f"{src_id}::split:{part_idx}"
+
+    for r_idx, route in enumerate(routes):
+        for stop in route.stops:
+            if stop.stop_type not in ("PICKUP", "DELIVERY"):
+                continue
+            raw_oid = stop.allocation_id or stop.order_id or ""
+            src_id = (stop.order_id or raw_oid).split("::split:", 1)[0]
+            if not src_id:
+                continue
+            key = (r_idx, src_id, raw_oid or src_id)
+            if key in alloc_map:
+                stop.order_id = src_id
+                stop.allocation_id = alloc_map[key]
+    return has_splits
+
+
 @dataclass(frozen=True)
 class _PoolRouteEntry:
     route: OptimizedRoute
@@ -50,6 +94,64 @@ class _PoolRouteEntry:
     payload_limit_kg: float
     vehicle_type: str
     is_stub: bool = False
+    split_items_by_source: Tuple[Tuple[str, FrozenSet[str]], ...] = ()
+
+
+def _extract_route_coverage(
+    route: OptimizedRoute,
+    expected_items: Dict[str, Set[str]],
+    *,
+    allow_unaudited_stub: bool = False,
+    allow_split_item_cover: bool = False,
+) -> Optional[Tuple[FrozenSet[str], Tuple[Tuple[str, FrozenSet[str]], ...]]]:
+    """Return full order IDs and any partial ::split: item slices safely covered by a route."""
+    if not route.stops:
+        return None
+    if not allow_unaudited_stub and not (route.spatial_validation and route.spatial_validation.is_valid):
+        return None
+    if route.cost is None:
+        return None
+
+    picked_by_source: Dict[str, Set[str]] = defaultdict(set)
+    delivered_by_source: Dict[str, Set[str]] = defaultdict(set)
+    saw_split_by_source: Dict[str, bool] = defaultdict(bool)
+    for stop in route.stops:
+        raw_oid = stop.allocation_id or stop.order_id
+        if not raw_oid or "::transfer:" in raw_oid:
+            return None
+        if allow_split_item_cover:
+            src_id = (stop.order_id or raw_oid).split("::split:", 1)[0]
+            if not src_id or src_id not in expected_items:
+                return None
+            if "::split:" in raw_oid:
+                saw_split_by_source[src_id] = True
+            key_oid = src_id
+        else:
+            if raw_oid not in expected_items:
+                return None
+            key_oid = raw_oid
+        if stop.stop_type == "PICKUP":
+            if any(item_id in picked_by_source[key_oid] for item_id in stop.items_loaded):
+                return None
+            picked_by_source[key_oid].update(stop.items_loaded)
+        elif stop.stop_type == "DELIVERY":
+            if any(item_id in delivered_by_source[key_oid] for item_id in stop.items_unloaded):
+                return None
+            delivered_by_source[key_oid].update(stop.items_unloaded)
+
+    if not picked_by_source or picked_by_source != delivered_by_source:
+        return None
+    full_orders: Set[str] = set()
+    split_slices: List[Tuple[str, FrozenSet[str]]] = []
+    for key_oid, items_set in picked_by_source.items():
+        expected = expected_items[key_oid]
+        if items_set == expected:
+            full_orders.add(key_oid)
+        elif allow_split_item_cover and saw_split_by_source.get(key_oid) and items_set and items_set.issubset(expected):
+            split_slices.append((key_oid, frozenset(items_set)))
+        else:
+            return None
+    return frozenset(full_orders), tuple(split_slices)
 
 
 def _validate_and_extract_orders(
@@ -59,34 +161,13 @@ def _validate_and_extract_orders(
     allow_unaudited_stub: bool = False,
 ) -> Optional[FrozenSet[str]]:
     """Return served allocation IDs only when a route covers complete orders safely."""
-    if not route.stops:
-        return None
-    if not allow_unaudited_stub and not (route.spatial_validation and route.spatial_validation.is_valid):
-        return None
-    if route.cost is None:
-        return None
-
-    picked_by_order: Dict[str, Set[str]] = defaultdict(set)
-    delivered_by_order: Dict[str, Set[str]] = defaultdict(set)
-    for stop in route.stops:
-        oid = stop.allocation_id or stop.order_id
-        if not oid or oid not in expected_items:
-            return None
-        if stop.stop_type == "PICKUP":
-            if any(item_id in picked_by_order[oid] for item_id in stop.items_loaded):
-                return None
-            picked_by_order[oid].update(stop.items_loaded)
-        elif stop.stop_type == "DELIVERY":
-            if any(item_id in delivered_by_order[oid] for item_id in stop.items_unloaded):
-                return None
-            delivered_by_order[oid].update(stop.items_unloaded)
-
-    if not picked_by_order or picked_by_order != delivered_by_order:
-        return None
-    for oid, items_set in picked_by_order.items():
-        if items_set != expected_items[oid]:
-            return None
-    return frozenset(picked_by_order.keys())
+    extracted = _extract_route_coverage(
+        route,
+        expected_items,
+        allow_unaudited_stub=allow_unaudited_stub,
+        allow_split_item_cover=False,
+    )
+    return extracted[0] if extracted is not None else None
 
 
 def route_pool_signature(route: OptimizedRoute) -> Tuple:
@@ -246,8 +327,9 @@ def _is_entry_flexible_in_group(
         return False
 
     group_vehicles = [request.vehicles[idx] for idx in group_slots[group_key]]
-    for oid in entry.served_orders:
-        order = order_by_id.get(oid)
+    entry_order_ids = (*entry.served_orders, *(src_id for src_id, _ in entry.split_items_by_source))
+    for oid in entry_order_ids:
+        order = order_by_id.get(oid) or order_by_id.get(oid.split("::split:", 1)[0])
         if order is None:
             return False
         if not all(
@@ -439,14 +521,19 @@ def _ingest_pool_route(
     drivers_by_day: Optional[Dict[int, List[DriverOption]]] = None,
     pool_by_sig: Dict[Tuple, _PoolRouteEntry],
     allow_unaudited_stub: bool = False,
+    allow_split_item_cover: bool = False,
     region_ctx: Optional[FleetRegionContext] = None,
     v_idx_by_slot: Optional[Dict[str, int]] = None,
 ) -> None:
-    served = _validate_and_extract_orders(
-        route, expected_items, allow_unaudited_stub=allow_unaudited_stub
+    coverage = _extract_route_coverage(
+        route,
+        expected_items,
+        allow_unaudited_stub=allow_unaudited_stub,
+        allow_split_item_cover=allow_split_item_cover,
     )
-    if served is None:
+    if coverage is None:
         return
+    served, split_slices = coverage
 
     slot_id = route.route_id or route.vehicle_id
     veh = vehicle_by_id.get(slot_id)
@@ -456,6 +543,11 @@ def _ingest_pool_route(
     vehicle_type = (veh.vehicle_type or veh.model or "") if veh else ""
 
     op_cost = int(route.cost.total_cost_vnd) if route.cost else 0
+    split_fee = (
+        int(getattr(route.cost, "split_fee_vnd", 0) or 0)
+        if allow_split_item_cover and route.cost is not None
+        else 0
+    )
     active_sal = int(route.cost.driver_fixed_salary_allocation_vnd) if route.cost else 0
     trip_pay = int(route.cost.driver_trip_pay_vnd) if route.cost else 0
     est_trip_pay = trip_pay
@@ -486,7 +578,7 @@ def _ingest_pool_route(
         )
     linear_score = max(
         0,
-        op_cost - (active_sal if has_daily_resource_slots else 0) - trip_pay + est_trip_pay + late_pen + out_region_guidance,
+        op_cost - split_fee - (active_sal if has_daily_resource_slots else 0) - trip_pay + est_trip_pay + late_pen + out_region_guidance,
     )
     is_stub = not bool(route.spatial_validation and route.spatial_validation.is_valid)
 
@@ -503,6 +595,7 @@ def _ingest_pool_route(
         payload_limit_kg=payload_limit_kg,
         vehicle_type=vehicle_type,
         is_stub=is_stub,
+        split_items_by_source=split_slices,
     )
     sig = _route_pool_signature(route)
     existing = pool_by_sig.get(sig)
@@ -528,6 +621,7 @@ def solve_cross_seed_set_partitioning(
     alns_pool_stubs: Sequence[OptimizedRoute] = (),
     route_auditor: Optional[Callable[[OptimizedRoute], Optional[OptimizedRoute]]] = None,
     allow_vehicle_profile_reassignment: bool = True,
+    allow_split_item_cover: bool = False,
     time_limit_sec: float = 1.5,
     max_audit_retries: int = 3,
 ) -> Optional[Tuple[FleetOptimizationResponse, PlanningObjectiveBreakdown]]:
@@ -546,9 +640,14 @@ def solve_cross_seed_set_partitioning(
     vehicle_by_id: Dict[str, FleetVehicle] = {v.id: v for v in request.vehicles}
     order_by_id = {o.id: o for o in request.orders}
     all_order_ids = set(expected_items.keys())
+    # Rolling dispatch schedules only departure-day vehicles, while team payroll uses
+    # the full multi-day rolling benchmark roster just like apply_planning_objective.
+    is_rolling = request.rolling_next_dispatch_sec is not None
+    payroll_vehicles = (request.rolling_benchmark_vehicles or request.vehicles) if is_rolling else request.vehicles
+    payroll_drivers = (request.rolling_benchmark_drivers or request.drivers) if is_rolling else request.drivers
     has_daily_resource_slots = has_daily_resource_slots_for_fleet(
-        request.vehicles,
-        request.drivers,
+        payroll_vehicles,
+        payroll_drivers,
         getattr(request, "calendar_work_minutes_by_day", None),
     )
 
@@ -571,6 +670,7 @@ def solve_cross_seed_set_partitioning(
                 has_daily_resource_slots=has_daily_resource_slots,
                 drivers_by_day=drivers_by_day,
                 pool_by_sig=pool_by_sig,
+                allow_split_item_cover=allow_split_item_cover,
                 region_ctx=region_ctx,
                 v_idx_by_slot=v_idx_by_slot,
             )
@@ -584,6 +684,7 @@ def solve_cross_seed_set_partitioning(
             has_daily_resource_slots=has_daily_resource_slots,
             drivers_by_day=drivers_by_day,
             pool_by_sig=pool_by_sig,
+            allow_split_item_cover=allow_split_item_cover,
             region_ctx=region_ctx,
             v_idx_by_slot=v_idx_by_slot,
         )
@@ -599,6 +700,7 @@ def solve_cross_seed_set_partitioning(
                 drivers_by_day=drivers_by_day,
                 pool_by_sig=pool_by_sig,
                 allow_unaudited_stub=True,
+                allow_split_item_cover=allow_split_item_cover,
                 region_ctx=region_ctx,
                 v_idx_by_slot=v_idx_by_slot,
             )
@@ -609,17 +711,36 @@ def solve_cross_seed_set_partitioning(
         return None
 
     routes_by_order: Dict[str, List[int]] = {oid: [] for oid in all_order_ids}
+    split_item_routes: Dict[Tuple[str, str], List[int]] = defaultdict(list)
+    split_touching_routes: Dict[str, List[int]] = defaultdict(list)
+    split_sources: Set[str] = set()
     for idx, entry in enumerate(pool_entries):
         for oid in entry.served_orders:
             routes_by_order[oid].append(idx)
-    if any(not indices for indices in routes_by_order.values()):
-        return None
+            split_touching_routes[oid].append(idx)
+            for item_id in expected_items.get(oid, ()):
+                split_item_routes[(oid, item_id)].append(idx)
+        for src_id, item_ids in entry.split_items_by_source:
+            split_sources.add(src_id)
+            split_touching_routes[src_id].append(idx)
+            for item_id in item_ids:
+                split_item_routes[(src_id, item_id)].append(idx)
 
     model = cp_model.CpModel()
     x = [model.NewBoolVar(f"x_{i}") for i in range(len(pool_entries))]
 
-    for indices in routes_by_order.values():
-        model.Add(sum(x[i] for i in indices) == 1)
+    for oid in all_order_ids:
+        if oid in split_sources:
+            for item_id in expected_items[oid]:
+                item_indices = split_item_routes.get((oid, item_id), ())
+                if not item_indices:
+                    return None
+                model.Add(sum(x[i] for i in item_indices) == 1)
+        else:
+            indices = routes_by_order[oid]
+            if not indices:
+                return None
+            model.Add(sum(x[i] for i in indices) == 1)
 
     if allow_vehicle_profile_reassignment:
         slot_to_group, group_slots = _build_interchangeable_vehicle_groups(request)
@@ -729,6 +850,15 @@ def solve_cross_seed_set_partitioning(
                 model.Add(span_ge[req_span] >= x[idx])
 
     linear_terms = [entry.linear_score_vnd * x[idx] for idx, entry in enumerate(pool_entries)]
+    split_fee_terms = []
+    split_fee_unit = int(getattr(request.policy, "order_split_fee_vnd", 50_000) or 0) if allow_split_item_cover else 0
+    if split_fee_unit > 0 and split_sources:
+        for src_id in sorted(split_sources):
+            touching = split_touching_routes.get(src_id, ())
+            if len(touching) >= 2:
+                extra_parts = model.NewIntVar(0, len(touching) - 1, f"split_extra_{src_id}")
+                model.Add(extra_parts >= sum(x[i] for i in touching) - 1)
+                split_fee_terms.append(split_fee_unit * extra_parts)
     calendar_terms = []
     if has_daily_resource_slots and max_span >= 2:
         for s in range(2, max_span + 1):
@@ -736,16 +866,18 @@ def solve_cross_seed_set_partitioning(
             if delta:
                 calendar_terms.append(delta * span_ge[s])
 
-    score_upper_bound = sum(entry.linear_score_vnd for entry in pool_entries) + (
-        calendar_salary_for_span(request, max_span) if has_daily_resource_slots else 0
+    score_upper_bound = (
+        sum(entry.linear_score_vnd for entry in pool_entries)
+        + (calendar_salary_for_span(request, max_span) if has_daily_resource_slots else 0)
+        + split_fee_unit * sum(max(0, len(split_touching_routes.get(s, ())) - 1) for s in split_sources)
     )
     route_tie_scale = len(pool_entries) + 1
     if score_upper_bound * route_tie_scale < 10**15:
         model.Minimize(
-            route_tie_scale * (sum(linear_terms) + sum(calendar_terms)) + sum(x)
+            route_tie_scale * (sum(linear_terms) + sum(calendar_terms) + sum(split_fee_terms)) + sum(x)
         )
     else:
-        model.Minimize(sum(linear_terms) + sum(calendar_terms) + sum(x))
+        model.Minimize(sum(linear_terms) + sum(calendar_terms) + sum(split_fee_terms) + sum(x))
 
     solver = cp_model.CpSolver()
     solver.parameters.num_workers = 1
@@ -859,6 +991,8 @@ def solve_cross_seed_set_partitioning(
         total_distance_km = round(sum(r.total_distance_km for r in selected_routes), 2)
         total_duration_minutes = round(sum(r.total_duration_minutes for r in selected_routes), 2)
         total_cost_vnd = sum(r.cost.total_cost_vnd for r in selected_routes if r.cost is not None)
+        if allow_split_item_cover:
+            _normalize_recombined_split_routes(selected_routes)
 
         diag_msg = (
             f"Cross-seed CP-SAT (ALNS route pool): đã tổ hợp và kiểm chứng 3D {used_stub_count} tuyến từ bể tuyến đa seed."
@@ -875,7 +1009,14 @@ def solve_cross_seed_set_partitioning(
             unassigned_orders=[],
             diagnostics=[diag_msg],
         )
-        breakdown = apply_planning_objective(request, combined)
+        objective_request = request
+        if allow_split_item_cover and any(
+            "::split:" in (stop.allocation_id or "") for r in selected_routes for stop in r.stops
+        ):
+            from .residual_order_split import build_expanded_request_for_plan
+
+            objective_request = build_expanded_request_for_plan(request, combined)
+        breakdown = apply_planning_objective(objective_request, combined)
         return combined, breakdown
 
     return None

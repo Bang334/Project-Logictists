@@ -3009,7 +3009,19 @@ class MultiStartFleetOptimizer:
                         # one slot periodically refreshes from the newest audited incumbent, and
                         # every 3rd ALNS slot explores an independent fresh start.
                         start_plan = verified_start() or warm_plan
+                    warm_score = (
+                        int((warm_plan.get("planning_objective") or {}).get("selection_score_vnd") or warm_plan.get("total_cost_vnd") or 0)
+                        if isinstance(warm_plan, dict)
+                        else 0
+                    )
+                    start_score = (
+                        int((start_plan.get("planning_objective") or {}).get("selection_score_vnd") or start_plan.get("total_cost_vnd") or 0)
+                        if isinstance(start_plan, dict)
+                        else 0
+                    )
+                    p1_improved = bool(warm_score > 0 and 0 < start_score < int(warm_score * 0.94))
                     joint = bool(joint_payload and start_plan and not constructing and alns_submitted_count % 3 != 0)
+                    used_joint_incumbent = False
                     if joint:
                         # Periodically intensify from the best complete allocation; keep
                         # fresh starts so the first feasible partition cannot lock the fleet.
@@ -3017,6 +3029,7 @@ class MultiStartFleetOptimizer:
                             incumbent = min((p for _, p in joint_plans.values()), key=_rolling_key)
                             if not incumbent.unassigned_orders:
                                 start_plan = incumbent.model_dump()
+                                used_joint_incumbent = True
                     is_refresher = bool(
                         parallel_alns
                         and not constructing
@@ -3027,8 +3040,8 @@ class MultiStartFleetOptimizer:
                     )
                     if is_refresher:
                         # Joint workers run a residual split pass first; give refresher
-                        # slots extra ALNS headroom while keeping deep workers unbounded.
-                        refresher_cap = 65.0 if joint else 45.0
+                        # slots extra ALNS headroom, especially when re-seeding from a cleaner P1 plan.
+                        refresher_cap = (95.0 if (p1_improved and not used_joint_incumbent) else 65.0) if joint else 45.0
                         budget = min(budget, refresher_cap) if budget is not None else refresher_cap
                     fut = executor.submit(
                         _run_hybrid_pool_worker,
@@ -3435,6 +3448,189 @@ class MultiStartFleetOptimizer:
                 _run_cross_seed_and_polish()
             if self._is_cancelled():
                 return self._cancelled_response(total_solver_runs, convergence_progress=monitor.state.to_payload())
+
+            if joint_payload and not phase2_ran and not self._is_cancelled() and stop_reason != "USER_STOP":
+                # Evaluate dynamic Phase 2 residual splitting on the best Phase 1 / Cross-Seed
+                # base BEFORE joint_plans hides those incomplete bases, then let CP-SAT
+                # recombine routes across all complete split seeds and Phase 1 winners.
+                p1_bases = self._collect_phase1_base_plans(
+                    evaluated_runs, rolling_checked_by_sig, is_rolling=is_rolling
+                )
+                rem_for_p2 = (safety_deadline - time.perf_counter()) if safety_deadline is not None else 60.0
+                if p1_bases and rem_for_p2 >= 2.0:
+                    pre_sigs = set(rolling_checked_by_sig) if is_rolling else set()
+                    pre_eval_len = len(evaluated_runs)
+                    p2_cap = min(28.0 if len(self.raw_pruned_request.orders) > 100 else 12.0, max(1.0, rem_for_p2 - 4.0))
+                    self._apply_phase2_residual_and_fallback(
+                        base_plans=p1_bases,
+                        evaluated_runs=evaluated_runs,
+                        rolling_checked_by_sig=rolling_checked_by_sig if is_rolling else None,
+                        is_rolling=is_rolling,
+                        deadline=time.perf_counter() + p2_cap,
+                        allow_presplit_fallback=not bool(joint_plans),
+                    )
+                    phase2_ran = True
+                    new_p2_cands: List[Tuple[SearchStrategy, FleetOptimizationResponse]] = []
+                    if is_rolling:
+                        for sig, (st_p2, pl_p2) in list(rolling_checked_by_sig.items()):
+                            if sig not in pre_sigs and not pl_p2.unassigned_orders and any("::split:" in (sp.allocation_id or "") for r in pl_p2.routes for sp in r.stops):
+                                checked_p2 = _rolling_plan(self.raw_pruned_request, pl_p2)
+                                if checked_p2 is not None and not checked_p2.unassigned_orders:
+                                    new_p2_cands.append((st_p2, checked_p2))
+                    else:
+                        for st_p2, pl_p2, _ in evaluated_runs[pre_eval_len:]:
+                            if not pl_p2.unassigned_orders and any("::split:" in (sp.allocation_id or "") for r in pl_p2.routes for sp in r.stops):
+                                if _is_plan_complete_for_request(
+                                    self.raw_pruned_request,
+                                    pl_p2,
+                                    max_routes_per_day=self.request.policy.max_routes_per_day,
+                                    vehicle_by_id=self_veh_map,
+                                    min_inter_trip_rest_sec=self_rest_gap,
+                                    max_weekly_driving_sec=self_max_weekly,
+                                    driver_by_id=self_drv_map,
+                                ):
+                                    new_p2_cands.append((st_p2, pl_p2))
+                    for st_p2, pl_p2 in new_p2_cands:
+                        joint_plans[_plan_signature(pl_p2)] = (st_p2, pl_p2)
+                    rem_after_p2 = (safety_deadline - time.perf_counter()) if safety_deadline is not None else 30.0
+                    if new_p2_cands and len(self.raw_pruned_request.orders) >= 40 and rem_after_p2 >= 18.0 and not self._is_cancelled():
+                        best_p2_st, best_p2_pl = min(new_p2_cands, key=lambda pair: _rolling_key(pair[1]))
+                        try:
+                            p2_exp_req = build_expanded_request_for_plan(self.raw_pruned_request, best_p2_pl)
+                            p2_budget = min(18.0, max(2.0, rem_after_p2 - 8.0))
+                            p2_opt = PackingAwareHybridALNSOptimizer(
+                                p2_exp_req,
+                                time_budget_seconds=p2_budget,
+                                random_seed=97,
+                                initial_plan=best_p2_pl,
+                                initial_plan_is_verified=True,
+                                include_benchmarks=False,
+                                should_split_orders=False,
+                                diversification_mode="fleet_parallel",
+                            )
+                            p2_polished = p2_opt.solve(hard_deadline=time.perf_counter() + p2_budget + 1.0)
+                            if p2_polished.routes and not self._is_cancelled():
+                                if is_rolling:
+                                    v_p2 = _rolling_plan(self.raw_pruned_request, p2_polished)
+                                    if v_p2 is not None and not v_p2.unassigned_orders:
+                                        joint_plans[_plan_signature(v_p2)] = (
+                                            SearchStrategy(
+                                                "phase2-dynamic-residual-split-polish",
+                                                "Tách động theo sức chứa dư + Polish",
+                                                best_p2_st.first_solution_strategy,
+                                                best_p2_st.local_search_metaheuristic,
+                                            ),
+                                            v_p2,
+                                        )
+                                elif _is_plan_complete_for_request(
+                                    self.raw_pruned_request,
+                                    p2_polished,
+                                    max_routes_per_day=self.request.policy.max_routes_per_day,
+                                    vehicle_by_id=self_veh_map,
+                                    min_inter_trip_rest_sec=self_rest_gap,
+                                    max_weekly_driving_sec=self_max_weekly,
+                                    driver_by_id=self_drv_map,
+                                ):
+                                    apply_planning_objective(build_expanded_request_for_plan(self.raw_pruned_request, p2_polished), p2_polished)
+                                    joint_plans[_plan_signature(p2_polished)] = (
+                                        SearchStrategy(
+                                            "phase2-dynamic-residual-split-polish",
+                                            "Tách động theo sức chứa dư + Polish",
+                                            best_p2_st.first_solution_strategy,
+                                            best_p2_st.local_search_metaheuristic,
+                                        ),
+                                        p2_polished,
+                                    )
+                        except Exception:
+                            pass
+
+            if joint_payload and joint_plans and stop_reason != "USER_STOP" and not self._is_stop_requested() and not self._is_cancelled():
+                rem_joint_cp = (safety_deadline - time.perf_counter()) if safety_deadline is not None else 25.0
+                joint_cands = [
+                    p for _, p in sorted(joint_plans.values(), key=lambda entry: _rolling_key(entry[1]))
+                    if not p.unassigned_orders
+                ]
+                p1_pool_routes: List[OptimizedRoute] = []
+                if is_rolling and rolling_checked_by_sig:
+                    for _, p1_pl in sorted(rolling_checked_by_sig.values(), key=lambda entry: _rolling_key(entry[1]))[:4]:
+                        p1_pool_routes.extend(p1_pl.routes)
+                elif evaluated_runs:
+                    for _, e_pl, _ in sorted(evaluated_runs, key=lambda item: item[2])[:4]:
+                        p1_pool_routes.extend(e_pl.routes)
+                if extra_routes_by_key:
+                    p1_pool_routes.extend(list(extra_routes_by_key.values())[:200])
+                if rem_joint_cp >= 3.5 and (len(joint_cands) >= 2 or (joint_cands and p1_pool_routes)):
+                    raw_expected_items = {o.id: {i.id for i in o.items} for o in self.raw_pruned_request.orders}
+                    cp_cap = min(10.0, max(1.5, rem_joint_cp - (12.0 if rem_joint_cp >= 18.0 else 1.5)))
+                    merged_joint = solve_cross_seed_set_partitioning(
+                        self.raw_pruned_request,
+                        joint_cands,
+                        raw_expected_items,
+                        compare_horizons=False if is_rolling else compare_horizons,
+                        extra_routes=p1_pool_routes,
+                        allow_split_item_cover=True,
+                        time_limit_sec=cp_cap,
+                    )
+                    if merged_joint is not None and not self._is_cancelled():
+                        mj_plan, _mj_obj = merged_joint
+                        valid_mj: Optional[FleetOptimizationResponse] = None
+                        if is_rolling:
+                            checked_mj = _rolling_plan(self.raw_pruned_request, mj_plan)
+                            if checked_mj is not None and not checked_mj.unassigned_orders:
+                                valid_mj = checked_mj
+                        elif _is_plan_complete_for_request(
+                            self.raw_pruned_request,
+                            mj_plan,
+                            max_routes_per_day=self.request.policy.max_routes_per_day,
+                            vehicle_by_id=self_veh_map,
+                            min_inter_trip_rest_sec=self_rest_gap,
+                            max_weekly_driving_sec=self_max_weekly,
+                            driver_by_id=self_drv_map,
+                        ):
+                            apply_planning_objective(build_expanded_request_for_plan(self.raw_pruned_request, mj_plan), mj_plan)
+                            valid_mj = mj_plan
+                        if valid_mj is not None:
+                            mj_strat = SearchStrategy(
+                                "packing-aware-cross-seed-cpsat-split",
+                                "Packing-aware Cross-Seed CP-SAT · Tối ưu cùng đơn tách",
+                                DEFAULT_SEARCH_STRATEGY.first_solution_strategy,
+                                DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
+                            )
+                            joint_plans[_plan_signature(valid_mj)] = (mj_strat, valid_mj)
+                            rem_after_mj = (safety_deadline - time.perf_counter()) if safety_deadline is not None else 20.0
+                            if len(self.raw_pruned_request.orders) >= 40 and rem_after_mj >= 12.0 and not self._is_cancelled():
+                                try:
+                                    mj_exp_req = build_expanded_request_for_plan(self.raw_pruned_request, valid_mj)
+                                    mj_budget = min(16.0, max(2.0, rem_after_mj - 3.0))
+                                    mj_opt = PackingAwareHybridALNSOptimizer(
+                                        mj_exp_req,
+                                        time_budget_seconds=mj_budget,
+                                        random_seed=93,
+                                        initial_plan=valid_mj,
+                                        initial_plan_is_verified=True,
+                                        include_benchmarks=False,
+                                        should_split_orders=False,
+                                        diversification_mode="fleet_parallel",
+                                    )
+                                    mj_polished = mj_opt.solve(hard_deadline=time.perf_counter() + mj_budget + 1.0)
+                                    if mj_polished.routes and not self._is_cancelled():
+                                        if is_rolling:
+                                            v_mj = _rolling_plan(self.raw_pruned_request, mj_polished)
+                                            if v_mj is not None and not v_mj.unassigned_orders:
+                                                joint_plans[_plan_signature(v_mj)] = (mj_strat, v_mj)
+                                        elif _is_plan_complete_for_request(
+                                            self.raw_pruned_request,
+                                            mj_polished,
+                                            max_routes_per_day=self.request.policy.max_routes_per_day,
+                                            vehicle_by_id=self_veh_map,
+                                            min_inter_trip_rest_sec=self_rest_gap,
+                                            max_weekly_driving_sec=self_max_weekly,
+                                            driver_by_id=self_drv_map,
+                                        ):
+                                            apply_planning_objective(build_expanded_request_for_plan(self.raw_pruned_request, mj_polished), mj_polished)
+                                            joint_plans[_plan_signature(mj_polished)] = (mj_strat, mj_polished)
+                                except Exception:
+                                    pass
 
             if joint_payload:
                 if is_rolling:

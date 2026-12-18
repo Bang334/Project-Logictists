@@ -662,7 +662,11 @@ class HybridALNSSolver:
         win = self._route_window_and_driving(vehicle_index, stops, evaluation)
         end_sec = win[1] if win is not None else int(getattr(stops[-1], "departure_time_sec", 0) or 0)
         excess_sec = max(0, int(end_sec) - self._tail_target_end_sec)
-        return round(excess_sec / 3600.0 * rate) if excess_sec > 0 else 0
+        if excess_sec <= 0:
+            return 0
+        day4_over = max(0, excess_sec - 86_400) if self._has_multi_day else 0
+        weighted_excess_sec = excess_sec + 1.5 * day4_over
+        return round(weighted_excess_sec / 3600.0 * rate)
 
     def _has_cross_day_resource_conflict(
         self,
