@@ -43,6 +43,7 @@ import {
   OptimizationJobControlService,
   InvalidOptimizerResultException,
   OptimizerExecutionFailedException,
+  OptimizerTrackingLostException,
   OptimizerCompatibilityException,
   throwIfOptimizationAborted,
 } from './optimization-job-control.service';
@@ -7188,10 +7189,12 @@ export class TripsService {
             await sleepWithAbort(Math.min(4_000, 300 * 2 ** (consecutivePollErrors - 1)));
             continue;
           }
-          if (isTransientPollError(pollErr)) {
-            throw new ServiceUnavailableException('Mất kết nối khi theo dõi lượt tối ưu.');
-          }
-          throw pollErr;
+          throw new OptimizerTrackingLostException(
+            pollErr?.response?.status === 404
+              ? 'Máy chủ tối ưu không còn lưu lượt đang chạy. Hệ thống không tự chạy lại.'
+              : 'Không thể lấy tiến độ từ máy chủ tối ưu. Hệ thống không tự chạy lại.',
+            { cause: pollErr },
+          );
         }
         const data = pollRes.data ?? {};
         const conv = data.progress && typeof data.progress === 'object' ? data.progress : undefined;

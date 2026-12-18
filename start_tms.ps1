@@ -13,6 +13,17 @@ $taskComposeArgs = $baseArgs + @('-f', (Join-Path $taskRoot 'compose.windows.yam
 $taskLocalImages = @('tms-backend:local', 'tms-frontend:local')
 $nativeOptimizer = Join-Path $taskRoot 'windows_optimizer.ps1'
 
+function Assert-TmsQueueIdle {
+    $redis = & docker @taskComposeArgs ps --status running -q redis
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot check the optimization queue.' }
+    if ($redis) {
+        $active = & docker @taskComposeArgs exec -T redis redis-cli LLEN bull:optimization:active
+        if ($LASTEXITCODE -ne 0 -or $active -ne '0') {
+            throw 'Wait for the active optimization job before rebuilding or stopping TMS.'
+        }
+    }
+}
+
 try {
     if (-not (Test-Path -LiteralPath $taskEnv)) { throw 'Missing backend/.env: this is the main configuration file.' }
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { throw 'Install and open Docker Desktop first.' }
@@ -20,9 +31,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Docker Engine is not ready. Open Docker Desktop and try again.' }
 
     if ($Stop) {
+        Assert-TmsQueueIdle
+        & $nativeOptimizer -Stop
         & docker @baseArgs stop
         if ($LASTEXITCODE -ne 0) { throw 'Could not stop all services.' }
-        & $nativeOptimizer -Stop
         Write-Host 'Main services stopped. Containers and data are preserved.' -ForegroundColor Green
         exit 0
     }
@@ -57,7 +69,10 @@ try {
     } else {
         Write-Host 'Reusing existing Docker images (pass -Build to rebuild after code changes).' -ForegroundColor Green
     }
-    if ($Build) { & $nativeOptimizer -Stop }
+    if ($Build) {
+        Assert-TmsQueueIdle
+        & $nativeOptimizer -Stop
+    }
     & $nativeOptimizer
     & docker @taskComposeArgs up -d --no-build --wait --wait-timeout 180
     if ($LASTEXITCODE -ne 0) { throw 'A service is not ready. Check docker compose logs as described in README.' }

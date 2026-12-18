@@ -2689,6 +2689,7 @@ def _replan_daily(
                        shared_waiting_ids=shared_waiting_ids)
         if needs_fleet_solve else None
     )
+    joint_probe = False
     if joint_request is not None and baseline_request is not None:
         joint_seconds = max(1, int((solve_deadline - monotonic()) * 0.53))
         p1_cap = 36.0 if len(joint_request.orders) >= 200 else (32.0 if len(joint_request.orders) >= 80 else 15.0)
@@ -2696,6 +2697,10 @@ def _replan_daily(
             0.5,
             min(float(joint_seconds), 3600.0, p1_cap + min(30.0, max(5.0, joint_seconds * 0.25))),
         )
+        joint_probe = settings.stop_mode == 'CONVERGENCE' and settings.search_time_seconds is None
+        if joint_probe:
+            # Test reopening against the same backlog before starting the full ALNS wait window.
+            joint_seconds = min(joint_seconds, max(1, int(first_verified_cap)))
         joint_request = joint_request.model_copy(
             update={**settings.request_fields(joint_seconds), 'first_verified_timeout_seconds': first_verified_cap},
         )
@@ -2715,20 +2720,31 @@ def _replan_daily(
     if progress_hook is not None and request is not None:
         progress_hook(
             1,
-            f'Bước 2/4 · Tối ưu đợt cuốn chiếu ca Ngày {day}',
+            (f'Bước 2/4 · Thử xếp lại đơn chưa lấy Ngày {day}' if joint_probe
+             else f'Bước 2/4 · Tối ưu đợt cuốn chiếu ca Ngày {day}'),
             f'Đang tối ưu {candidate_count} đơn, gồm {len(released)} đơn chưa lấy được mở lại từ chuyến đang chạy.',
             candidate_count,
         )
     if not _SOLVER_SLOTS.acquire(blocking=False):
         raise HTTPException(429, 'Demo đang bận chạy tối ưu. Vui lòng thử lại.')
     relay = _ReplanConvergenceRelay(convergence_hook)
+    joint_progress = relay.callback(is_followup=False)
+    if joint_probe and convergence_hook is not None:
+        def report_probe(payload: dict[str, Any]) -> None:
+            # This bounded comparison has its own order count and no job-level ALNS timer.
+            convergence_hook({
+                **payload, 'phase': 'EXPLORING', 'stop_reason': None,
+                'patience_sec': 0.0, 'stagnant_sec': 0.0,
+            })
+
+        joint_progress = report_probe
     try:
         batch = (
             _create_multi_start_optimizer(
                 request,
                 cancel_event=cancel_event,
                 stop_event=stop_event,
-                progress_callback=relay.callback(is_followup=False),
+                progress_callback=joint_progress,
             ).solve(max_candidates=1)
             if request is not None else None
         )
@@ -2742,7 +2758,8 @@ def _replan_daily(
             remaining = int(solve_deadline - monotonic())
             if baseline_request is not None and remaining >= 1 and not (stop_event and stop_event.is_set()):
                 baseline_request = baseline_request.model_copy(update=settings.request_fields(remaining))
-                relay.begin_followup_pass()
+                if not joint_probe:
+                    relay.begin_followup_pass()
                 if progress_hook is not None:
                     detail_msg = (
                         f'Đang so sánh với phương án giữ các chuyến đang chạy và xếp {len(baseline_request.orders)} đơn.'
@@ -2757,11 +2774,11 @@ def _replan_daily(
                             else f'Bước 2/4 · Tối ưu giữ các chuyến đang chạy ngày {day}'
                         ),
                         detail_msg,
-                        candidate_count,
+                        len(baseline_request.orders) if joint_probe else candidate_count,
                     )
                 batch = _create_multi_start_optimizer(
                     baseline_request, cancel_event=cancel_event, stop_event=stop_event,
-                    progress_callback=relay.callback(is_followup=True, retained_count=len(released)),
+                    progress_callback=relay.callback(is_followup=not joint_probe, retained_count=len(released)),
                 ).solve(max_candidates=1)
             check_replan_cancelled(cancel_event)
             better = False
@@ -2807,7 +2824,7 @@ def _replan_daily(
                             2,
                             f'Bước 3/4 · Ghép chéo trung chuyển kho Hub Ngày {day}',
                             'Đang thử nghiệm bàn giao trung chuyển kho và đối chiếu chi phí toàn tuyến…',
-                            candidate_count,
+                            None if joint_probe else candidate_count,
                         )
                     day_plan, new_handoffs = refine_plan_with_transfers(
                         request, day_plan, budget_seconds=transfer_budget, max_disjoint_pairs=2, max_trials_per_round=32,
@@ -2842,13 +2859,15 @@ def _replan_daily(
                     candidate_count = max(candidate_count, len(candidates))
 
         check_replan_cancelled(cancel_event)
-        if insertion_budget and not user_stopped:
+        # Stop ends fleet search. The selected departures still need reconciliation
+        # with the editable tails of trips already on the road.
+        if insertion_budget and (not user_stopped or projected):
             if progress_hook is not None:
                 progress_hook(
                     2,
                     f'Bước 3/4 · Chèn đơn vào đuôi chuyến chuyển tiếp Ngày {day}',
                     'Đang thử ghép đơn nhỏ vào các xe đang chạy mà không xê dịch kiện cũ trên sàn…',
-                    candidate_count or None,
+                    None if joint_probe else (candidate_count or None),
                 )
             insertion_deadline = min(deadline, monotonic() + insertion_budget)
             if new_departure_costs:
@@ -2909,7 +2928,7 @@ def _replan_daily(
             3,
             f'Bước 4/4 · Kiểm chứng bảo toàn kiện hàng & giờ lái Ngày {day}',
             'Đang kiểm tra chéo lịch nghỉ tài xế nhiều ngày và dựng sơ đồ đối chiếu…',
-            candidate_count or None,
+            None if joint_probe else (candidate_count or None),
         )
     all_handoffs = previous.handoffs + new_handoffs
     served = planned_order_ids(routes)
@@ -3372,7 +3391,7 @@ def replan_snapshot_key(
     snapshot_key.append(settings.model_dump())
     if daily_dispatch:
         # A rerun from an applied previous day must not reuse an obsolete proposal.
-        snapshot_key.append('joint-threefold-v5')
+        snapshot_key.append('joint-threefold-v9')
     return uuid5(NAMESPACE_URL, json.dumps(snapshot_key)), settings
 
 
@@ -3609,14 +3628,27 @@ class DemoReplanJob:
 
     def view(self, job_id: UUID) -> DemoReplanJobView:
         is_running = self.running()
+        step = self.step_index
+        title, detail = self.stage_title, self.stage_detail
+        convergence = self.convergence or {}
+        if (
+            self.stop_mode == 'CONVERGENCE' and step in (1, 2)
+            and not (step == 2 and self.stop.is_set())
+            and convergence.get('has_verified_solution')
+            and convergence.get('phase') in ('POLISHING_3D', 'CROSS_SEED_RECOMBINATION', 'FINALIZING')
+        ):
+            title = 'Kiểm chứng phương án tốt nhất'
+            if step == 1:
+                detail = 'Đang kiểm tra lịch xe, giờ nghỉ và xếp dỡ 3D trước khi trả phương án.'
+            step = 3
         progress = _compute_live_progress(
             started_at=self.started_at,
             finished_at=self.finished_at,
             search_budget_sec=self.search_budget_sec,
             max_time_sec=self.max_time_sec,
-            step_index=self.step_index,
-            stage_title=self.stage_title,
-            stage_detail=self.stage_detail,
+            step_index=step,
+            stage_title=title,
+            stage_detail=detail,
             pool_order_count=self.pool_order_count,
             is_succeeded=self.result is not None,
             is_running=is_running,
@@ -3624,7 +3656,7 @@ class DemoReplanJob:
             stop_mode=self.stop_mode,
             convergence=self.convergence,
             stop_reason=self.stop_reason,
-            is_stop_requested=self.stop.is_set() and not self.cancel.is_set(),
+            is_stop_requested=step < 2 and self.stop.is_set() and not self.cancel.is_set(),
         )
         if self.cancel.is_set():
             status = 'CANCEL_REQUESTED' if is_running else 'CANCELLED'
@@ -3849,7 +3881,14 @@ def import_rolling_demo(payload: ImportRollingDemo) -> DemoScheduleResult:
     persisted = read_snapshot(seed_id, payload.owner_id, replay)
     if persisted is None:
         raise HTTPException(503, 'Không đọc được phương án ngày 1 đã lưu.')
-    return build_demo(replay, persisted, seed_id)
+    # Each web session needs a distinct previous_snapshot_id for both the job
+    # registry and disk cache. Share the immutable day-one data across tabs.
+    session_id = uuid4()
+    try:
+        os.link(snapshot_path(seed_id), snapshot_path(session_id))
+    except OSError as error:
+        raise HTTPException(503, 'Không mở được phiên mô phỏng ngày 2.') from error
+    return build_demo(replay, persisted, session_id)
 
 
 @router.get('/rolling-snapshots/{snapshot_id}', response_model=DemoScheduleResult)
@@ -3994,6 +4033,13 @@ class DemoJob:
 
 
 _JOBS: dict[UUID, DemoJob] = {}
+
+
+def active_schedule_job_count() -> int:
+    with _JOB_LOCK:
+        return sum(job.running() for job in _REPLAN_JOBS.values()) + sum(
+            job.status in ('RUNNING', 'STOP_REQUESTED', 'CANCEL_REQUESTED') for job in _JOBS.values()
+        )
 
 
 def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:

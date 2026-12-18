@@ -34,6 +34,8 @@ describe('OptimizationJobsService', () => {
   const queue = {
     add: jest.fn(),
     getJob: jest.fn(),
+    toKey: (name: string) => 'bull:optimization:' + name,
+    client: undefined as Promise<{ get: jest.Mock; defineCommand: jest.Mock; runCommand: jest.Mock }> | undefined,
   };
   const outbox = { enqueue: jest.fn() };
   const prisma = {
@@ -56,6 +58,7 @@ describe('OptimizationJobsService', () => {
   let service: OptimizationJobsService;
 
   beforeEach(() => {
+    queue.client = undefined;
     delete process.env.TMS_OUTBOX_INSTANCE_ID;
     jest.clearAllMocks();
     prisma.optimizationResult.findUnique.mockResolvedValue(null);
@@ -166,6 +169,10 @@ describe('OptimizationJobsService', () => {
 
   it('dispatches directly with publishedAt when TMS_OUTBOX_INSTANCE_ID is configured', async () => {
     process.env.TMS_OUTBOX_INSTANCE_ID = 'local-dev-1';
+    const redis = { get: jest.fn(), defineCommand: jest.fn(), runCommand: jest.fn() };
+    queue.client = Promise.resolve(redis);
+    redis.get.mockResolvedValueOnce(null).mockResolvedValueOnce('winning-queue');
+    redis.runCommand.mockResolvedValueOnce(0);
     prisma.optimizationJob.findUnique.mockResolvedValue(null);
     prisma.$transaction.mockImplementation(async (callback: (tx: typeof prisma) => unknown) => {
       prisma.optimizationJob.create.mockResolvedValue(job({ idempotencyKey: 'idem-direct' }));
@@ -177,6 +184,10 @@ describe('OptimizationJobsService', () => {
       { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
       { idempotencyKey: 'idem-direct' },
     );
+    expect(redis.runCommand).toHaveBeenCalledWith('initOptimizationQueueId', ['bull:optimization:installation-id', expect.any(String)]);
+    expect(prisma.optimizationJob.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ parameters: expect.objectContaining({ optimizationQueueId: 'winning-queue' }) }),
+    }));
 
     expect(outbox.enqueue).toHaveBeenCalledWith(
       expect.objectContaining({

@@ -631,6 +631,66 @@ def test_hybrid_alns_solver_skips_greedy_at_50_orders_with_initial_solution(monk
     assert not sol.unassigned_orders
 
 
+def test_rolling_last_order_is_inserted_before_destroy_and_survives_cheaper_partial_move(monkeypatch):
+    from app.hybrid_alns.solver import HybridALNSSolver
+    from app.hybrid_alns.greedy_insertion import solve_greedy
+
+    request = _independent_request(num_orders=50, num_vehicles=4, items_per_order=[1] * 50)
+    vehicles, drivers, orders, policy, dist, dur, node_map = convert_request_to_hybrid(request)
+    warm = solve_greedy(vehicles, drivers, orders[:-1], policy, dist, dur, node_map)
+    assert not warm.unassigned_orders
+    warm.unassigned_orders = [orders[-1].id]
+    solver = HybridALNSSolver(
+        vehicles, drivers, orders, policy, dist, dur, node_map,
+        time_limit_sec=8.0, max_iterations=1, initial_solution=warm,
+        has_verified_plan=True, is_rolling=True,
+    )
+    observed = []
+
+    def failed_repair(routes, pending, removed, operator, deadline):
+        observed.append(list(pending))
+        return routes, list(removed)
+
+    monkeypatch.setattr(solver, '_repair_alns_move', failed_repair)
+    result = solver.solve()
+    assert observed == [[]]
+    assert not result.unassigned_orders
+    assert result.solution_audited and result.is_spatial_valid and result.is_temporally_valid
+
+
+def test_rolling_partial_verified_warm_start_enters_alns_without_reconstructing(monkeypatch):
+    from app.hybrid_alns import solver as solver_mod
+    from app.hybrid_alns.greedy_insertion import solve_greedy
+
+    request = _independent_request(num_orders=50, num_vehicles=4, items_per_order=[1] * 50)
+    vehicles, drivers, orders, policy, dist, dur, node_map = convert_request_to_hybrid(request)
+    warm = solve_greedy(vehicles, drivers, orders[:10], policy, dist, dur, node_map)
+    assert warm.routes and not warm.unassigned_orders
+    warm.unassigned_orders = [order.id for order in orders[10:]]
+
+    def no_rebuild(*args, **kwargs):
+        raise AssertionError('A verified rolling seed must go directly to ALNS')
+
+    monkeypatch.setattr(solver_mod, 'solve_greedy', no_rebuild)
+    monkeypatch.setattr(solver_mod.HybridALNSSolver, '_construct_structured_solutions', no_rebuild)
+    solver = solver_mod.HybridALNSSolver(
+        vehicles, drivers, orders, policy, dist, dur, node_map,
+        time_limit_sec=5.0, max_iterations=1, initial_solution=warm,
+        has_verified_plan=True, is_rolling=True,
+    )
+    repair_calls = []
+    original_repair = solver._repair_alns_move
+
+    def record_repair(*args, **kwargs):
+        repair_calls.append(True)
+        return original_repair(*args, **kwargs)
+
+    monkeypatch.setattr(solver, '_repair_alns_move', record_repair)
+    result = solver.solve()
+    assert repair_calls
+    assert result.routes
+
+
 def test_50_orders_uses_75pct_savings_budget_and_skips_span_append(monkeypatch):
     import app.hybrid_alns_engine as engine_mod
 
@@ -751,3 +811,108 @@ def test_below_50_orders_keeps_greedy_initial_construction(monkeypatch):
     )
     assert sol is not None
     assert greedy_calls
+
+
+def test_multiple_pending_rolling_orders_complete_before_alns_iteration_one(monkeypatch):
+    from app.hybrid_alns.solver import HybridALNSSolver
+    from app.hybrid_alns.greedy_insertion import solve_greedy
+
+    request = _independent_request(num_orders=50, num_vehicles=4, items_per_order=[1] * 50)
+    vehicles, drivers, orders, policy, dist, dur, node_map = convert_request_to_hybrid(request)
+    warm = solve_greedy(vehicles, drivers, orders[:-3], policy, dist, dur, node_map)
+    assert not warm.unassigned_orders
+    warm.unassigned_orders = [order.id for order in orders[-3:]]
+    solver = HybridALNSSolver(
+        vehicles,
+        drivers,
+        orders,
+        policy,
+        dist,
+        dur,
+        node_map,
+        time_limit_sec=10.0,
+        max_iterations=1,
+        initial_solution=warm,
+        has_verified_plan=True,
+        is_rolling=True,
+    )
+    observed = []
+
+    def record_repair(routes, pending, removed, operator, deadline):
+        observed.append(list(pending))
+        return routes, list(removed)
+
+    monkeypatch.setattr(solver, "_repair_alns_move", record_repair)
+    result = solver.solve()
+    assert observed == [[]]
+    assert not result.unassigned_orders
+    assert result.solution_audited and result.is_spatial_valid and result.is_temporally_valid
+
+
+def test_complete_pending_orders_ruins_blockers_when_direct_insert_fails(monkeypatch):
+    from app.hybrid_alns.solver import HybridALNSSolver
+    from app.hybrid_alns.greedy_insertion import solve_greedy
+
+    # Truck 0 (400kg) holds two 200kg orders; pending order (200kg) is restricted to Truck 0 only,
+    # and overlapping pickup [0, 200] + late delivery [2000, 3600] prevent sequential trips on Truck 0.
+    # Pass 1 cannot place pending on Truck 0 or Truck 1; Pass 2 must shift one 200kg order
+    # to idle Truck 1 and place the pending order on Truck 0 so all orders are complete before loop.
+    request = _independent_request(num_orders=3, num_vehicles=2, items_per_order=[1] * 3)
+    vehicles = [
+        v.model_copy(update={"payload_limit_kg": 400.0})
+        for v in request.vehicles
+    ]
+    base_v0_id = vehicles[0].source_vehicle_id or vehicles[0].id
+    orders = [
+        request.orders[0].model_copy(update={
+            "pickup_window_start_sec": 0,
+            "pickup_window_end_sec": 200,
+            "delivery_window_start_sec": 2_000,
+            "delivery_window_end_sec": 3_600,
+            "items": [request.orders[0].items[0].model_copy(update={"weight_kg": 200.0})],
+        }),
+        request.orders[1].model_copy(update={
+            "pickup_window_start_sec": 0,
+            "pickup_window_end_sec": 200,
+            "delivery_window_start_sec": 2_000,
+            "delivery_window_end_sec": 3_600,
+            "items": [request.orders[1].items[0].model_copy(update={"weight_kg": 200.0})],
+        }),
+        request.orders[2].model_copy(update={
+            "allowed_source_vehicle_ids": [base_v0_id],
+            "pickup_window_start_sec": 0,
+            "pickup_window_end_sec": 200,
+            "delivery_window_start_sec": 2_000,
+            "delivery_window_end_sec": 3_600,
+            "items": [request.orders[2].items[0].model_copy(update={"weight_kg": 200.0})],
+        }),
+    ]
+    full_req = request.model_copy(update={"vehicles": vehicles, "orders": orders})
+    h_veh, h_drv, h_ord, policy, dist, dur, node_map = convert_request_to_hybrid(full_req)
+    warm = solve_greedy(h_veh[:1], h_drv[:1], h_ord[:2], policy, dist, dur, node_map)
+    assert len(warm.routes) == 1 and not warm.unassigned_orders
+    warm.unassigned_orders = [h_ord[2].id]
+    solver = HybridALNSSolver(
+        h_veh,
+        h_drv,
+        h_ord,
+        policy,
+        dist,
+        dur,
+        node_map,
+        time_limit_sec=6.0,
+        max_iterations=1,
+        initial_solution=warm,
+        has_verified_plan=True,
+        is_rolling=True,
+    )
+    observed = []
+
+    def record_repair(routes, pending, removed, operator, deadline):
+        observed.append(list(pending))
+        return routes, list(removed)
+
+    monkeypatch.setattr(solver, "_repair_alns_move", record_repair)
+    result = solver.solve()
+    assert observed == [[]]
+    assert not result.unassigned_orders

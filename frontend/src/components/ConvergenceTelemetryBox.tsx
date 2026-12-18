@@ -13,25 +13,31 @@ interface Metrics {
   servedCount?: number;
   orderCount?: number;
   cost?: number | null;
+  costLabel?: string;
   includesLateness?: boolean;
   lastImprovedSecAgo?: number | null;
   hasVerifiedSolution?: boolean;
   stopReason?: string | null;
+  useReportedClock?: boolean;
 }
 
 export function ConvergenceTelemetryBox({
   nowMs, searchRunning, phase, elapsedSec, stagnantSec, patienceSec,
-  activeRoutes, servedCount, orderCount, cost, includesLateness, lastImprovedSecAgo, hasVerifiedSolution, stopReason,
+  activeRoutes, servedCount, orderCount, cost, costLabel, includesLateness, lastImprovedSecAgo, hasVerifiedSolution, stopReason,
+  useReportedClock = false,
 }: Metrics) {
   const hasClock = phase !== 'P1_CONSTRUCT' && phase !== 'CONSTRUCTION_HANDOFF'
     && stagnantSec != null && Number.isFinite(stagnantSec) && stagnantSec >= 0
     && patienceSec != null && Number.isFinite(patienceSec) && patienceSec > 0;
   const frozen = !searchRunning || isFinalizingSearch(phase) || phase === 'COMPLETED' || Boolean(stopReason);
   const running = hasClock && !frozen && (phase === 'ALNS' || !!hasVerifiedSolution);
-  const counter = useEarlyStopClock(hasClock ? stagnantSec : undefined, nowMs, running, elapsedSec);
-  const improved = useEarlyStopClock(lastImprovedSecAgo ?? undefined, nowMs, running, elapsedSec);
+  const interpolate = running && (!useReportedClock || phase === 'ALNS');
+  const counter = useEarlyStopClock(hasClock ? stagnantSec : undefined, nowMs, interpolate, elapsedSec);
+  const improved = useEarlyStopClock(lastImprovedSecAgo ?? undefined, nowMs, interpolate, elapsedSec);
   const limit = hasClock ? Math.max(1, Math.round(patienceSec)) : 1;
-  const seconds = Math.min(Math.floor(counter.elapsedSec), limit);
+  // Only the backend can end a replan search. Keep the last second pending confirmation.
+  const displayed = useReportedClock && hasClock ? Math.max(stagnantSec, counter.elapsedSec) : counter.elapsedSec;
+  const seconds = Math.min(Math.floor(displayed), useReportedClock && interpolate ? limit - 1 : limit);
   const hasCost = hasVerifiedSolution && cost != null && Number.isFinite(cost);
   const trips = hasVerifiedSolution && activeRoutes != null && Number.isSafeInteger(activeRoutes) && activeRoutes > 0
     ? activeRoutes : null;
@@ -43,13 +49,14 @@ export function ConvergenceTelemetryBox({
   return (
     <dl className="run-metrics">
       <div className="run-metric run-metric--cost">
-        <dt><WalletOutlined aria-hidden="true" />Phương án tốt nhất hiện tại</dt>
+        <dt><WalletOutlined aria-hidden="true" />{(useReportedClock || phase === 'P1_CONSTRUCT') && served != null && total != null && served < total
+          ? 'Phương án tạm · Chưa xếp đủ đơn' : 'Phương án tốt nhất hiện tại'}</dt>
         <dd className={hasCost ? '' : 'run-metric__waiting'}>
           {hasCost ? cost.toLocaleString('vi-VN') + ' đ' : !hasVerifiedSolution
             ? 'Chưa có phương án đã kiểm chứng'
             : includesLateness ? 'Chưa có tổng chi phí gồm phạt trễ' : 'Chưa có chi phí vận hành'}
         </dd>
-        {hasCost && <dd className="run-metric__hint">{includesLateness ? 'Chi phí gồm phạt trễ' : 'Chi phí vận hành'}</dd>}
+        {hasCost && <dd className="run-metric__hint">{costLabel ?? (includesLateness ? 'Chi phí gồm phạt trễ' : 'Chi phí vận hành')}</dd>}
         {served != null && (
           <dd className="run-metric__hint">
             {served.toLocaleString('vi-VN')}{total != null && ` / ${total.toLocaleString('vi-VN')}`} đơn đã xếp
@@ -66,7 +73,8 @@ export function ConvergenceTelemetryBox({
           <dd>{seconds} / {limit} giây</dd>
           <dd className="run-metric__bar" aria-hidden="true"><span style={{ width: (seconds / limit) * 100 + '%' }} /></dd>
           {frozen ? <dd className="run-metric__hint">Đã ngừng đếm</dd>
-            : hasVerifiedSolution && seconds < limit && (
+            : useReportedClock && counter.elapsedSec >= limit ? <dd className="run-metric__hint">Đang chờ máy chủ xác nhận</dd>
+            : !useReportedClock && hasVerifiedSolution && seconds < limit && (
               <dd className="run-metric__hint">Bắt đầu hoặc đặt lại khoảng {new Date(counter.startedAtMs).toLocaleTimeString('vi-VN')}</dd>
             )}
           {running && lastImprovedSecAgo != null && seconds > improved.elapsedSec + 2 && (

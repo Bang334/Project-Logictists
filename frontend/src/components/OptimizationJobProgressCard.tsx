@@ -45,6 +45,7 @@ export function OptimizationJobProgressCard({
   const stopPending = isStopping || job.status === 'STOP_REQUESTED' || Boolean(details.stopRequested);
   const cancelPending = isCanceling || job.status === 'CANCEL_REQUESTED';
   const frozen = finalizing || stopPending || cancelPending || Boolean(details.stopReason);
+  const waitingForProgress = stale && details.phase === 'ALNS' && !frozen && job.status === 'RUNNING';
   const clockNow = Number.isFinite(lastUpdate) ? Math.min(now, lastUpdate + PROGRESS_STALE_MS) : now;
   if (!isActive) {
     const title = TERMINAL_TITLES[job.status];
@@ -68,7 +69,10 @@ export function OptimizationJobProgressCard({
   const canShowStop = onStopAndTakeBest && (stopPending || (search && !finalizing && job.status === 'RUNNING'));
 
   return (
-    <OptimizationProgressPanel title={view.title} detail={view.detail} step={view.step}
+    <OptimizationProgressPanel title={waitingForProgress ? 'Đang chờ máy chủ cập nhật tiến độ ALNS' : view.title}
+      detail={waitingForProgress
+        ? 'Đã quá 10 giây chưa có dữ liệu mới. Đồng hồ tạm dừng và sẽ tiếp tục khi nhận được tiến độ.'
+        : view.detail} step={view.step}
       verified={hasVerified} stale={stale} stopping={stopPending} canceling={cancelPending}
       onStop={canShowStop ? onStopAndTakeBest : undefined} onCancel={onCancel}>
       {search && (
@@ -77,7 +81,9 @@ export function OptimizationJobProgressCard({
           searchRunning={!frozen && job.status === 'RUNNING'}
           stagnantSec={details.stagnantSec}
           patienceSec={details.stopMode === 'FIXED_CEILING' ? undefined : details.patienceSec}
-          activeRoutes={details.activeRoutes} cost={details.bestCostWithLateness?.totalVnd}
+          activeRoutes={details.activeRoutes}
+          cost={details.bestScore ?? details.bestCostWithLateness?.totalVnd}
+          costLabel={details.bestScore != null ? 'Tổng chi phí toàn đội' : undefined}
           servedCount={details.servedCount} orderCount={details.orderCount}
           includesLateness hasVerifiedSolution={hasVerified}
         />

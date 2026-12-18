@@ -2393,6 +2393,28 @@ describe('TripsService automatic optimization search budget', () => {
     expect(axiosGet).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { failure: { code: 'ECONNREFUSED' }, reads: 9 },
+    { failure: { response: { status: 404 } }, reads: 1 },
+  ])('does not replay an accepted job after polling fails: $failure', async ({ failure, reads }) => {
+    const { service, axiosPost, axiosGet, reportProgress } = createAsyncFleetPollTestHarness();
+    axiosPost.mockResolvedValueOnce({ data: { id: 'fleet-job-1', status: 'RUNNING' } });
+    axiosGet.mockRejectedValue(Object.assign(new Error('poll failed'), failure));
+    jest.useFakeTimers();
+    try {
+      const check = expect(service.executeAutomaticOptimization(
+        user, { idempotencyKey: 'ffffffff-ffff-4fff-8fff-ffffffffffff', branchId },
+        'job-async-interrupted', reportProgress,
+      )).rejects.toBeInstanceOf(OptimizerExecutionFailedException);
+      await jest.advanceTimersByTimeAsync(30_000);
+      await check;
+      expect(axiosPost).toHaveBeenCalledTimes(1);
+      expect(axiosGet).toHaveBeenCalledTimes(reads);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('retries transient DNS and HTTP errors by polling the same optimizer job', async () => {
     const {
       service,

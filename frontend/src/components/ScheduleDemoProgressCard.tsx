@@ -14,7 +14,7 @@ const INITIAL_STEPS = [
 ];
 
 const REPLAN_STEPS = [
-  { title: 'Khóa chuyến đang chạy' },
+  { title: 'Khóa chuyến & dựng phương án' },
   { title: 'Tối ưu đợt mới' },
   { title: 'Ghép đuôi xe & Hub' },
   { title: 'Kiểm chứng lịch' },
@@ -52,10 +52,11 @@ export default function ScheduleDemoProgressCard({
   onCancel,
 }: ScheduleDemoProgressCardProps) {
   const [startedAtMs] = useState(() => Date.now());
+  const useReportedClock = mode === 'replan';
   const nowMs = useProgressClock();
 
   const localElapsedSec = Math.max(0, Math.floor((nowMs - startedAtMs) / 1000));
-  const elapsedSec = Math.max(localElapsedSec, progress?.elapsed_sec ?? 0);
+  const elapsedSec = useReportedClock ? (progress?.elapsed_sec ?? 0) : Math.max(localElapsedSec, progress?.elapsed_sec ?? 0);
   const searchBudgetSec = progress?.search_budget_sec ?? fallbackSearchBudgetSec;
   const maxTimeSec = Math.max(1, progress?.max_time_sec ?? fallbackMaxTimeSec);
   const stopMode =
@@ -66,6 +67,10 @@ export default function ScheduleDemoProgressCard({
       : 'CONVERGENCE');
   const isConvergence = stopMode === 'CONVERGENCE';
   const hasVerified = Boolean(progress?.has_verified_solution);
+  // The probe and Savings share the solver's search step but use different order pools.
+  const preparing = useReportedClock && isConvergence && (!progress || progress.step_index === 0 ||
+    (progress.step_index === 1 && progress.phase !== 'COMPLETED' && (progress.phase !== 'ALNS' || !hasVerified ||
+      (progress.patience_sec ?? 0) <= 0 || progress.stagnant_sec == null)));
   const stopPending = isStopping || status === 'STOP_REQUESTED';
   const searchPhase = isConvergence && progress?.step_index === 1
     && status === 'RUNNING' && !stopPending && !isCanceling && !pollFailed
@@ -82,6 +87,14 @@ export default function ScheduleDemoProgressCard({
       };
     }
     if (stopPending) {
+      if (mode === 'replan' && progress && progress.step_index >= 2) {
+        return {
+          stepIndex: progress.step_index,
+          percent: progress.progress_percent,
+          title: progress.stage_title,
+          detail: progress.stage_detail,
+        };
+      }
       return {
         stepIndex: progress?.step_index ?? 1,
         percent: Math.max(70, progress?.progress_percent ?? 70),
@@ -98,6 +111,15 @@ export default function ScheduleDemoProgressCard({
       };
     }
     if (progress) {
+      if (preparing && progress.step_index === 1) {
+        const savings = progress.phase === 'ALNS' ? undefined : searchPhase;
+        return {
+          stepIndex: 0,
+          percent: progress.progress_percent,
+          title: savings?.title ?? `Bước 1/4 · Chuẩn bị phương án Ngày ${day}`,
+          detail: savings?.detail ?? 'Đang kiểm tra phương án ban đầu. Đồng hồ dừng sớm sẽ bắt đầu khi ALNS chạy.',
+        };
+      }
       if (isConvergence && progress.step_index === 1) {
         return {
           stepIndex: 1,
@@ -161,6 +183,7 @@ export default function ScheduleDemoProgressCard({
     maxTimeSec,
     mode,
     pollFailed,
+    preparing,
     progress,
     searchPhase,
     searchBudgetSec,
@@ -171,22 +194,33 @@ export default function ScheduleDemoProgressCard({
 
   return (
     <OptimizationProgressPanel demo title={computed.title} detail={computed.detail}
-      step={computed.stepIndex} steps={(mode === 'initial' ? INITIAL_STEPS : REPLAN_STEPS).map(step => step.title)}
+      step={preparing ? 0 : computed.stepIndex} steps={(mode === 'initial' ? INITIAL_STEPS : REPLAN_STEPS).map(step => step.title)}
       percent={isConvergence ? undefined : computed.percent}
       verified={hasVerified} stale={pollFailed} stopping={stopPending}
       canceling={isCanceling || status === 'CANCEL_REQUESTED'}
-      onStop={onStopAndTakeBest} onCancel={onCancel} cancelLabel={mode === 'initial' ? 'Hủy tối ưu' : `Dừng tính lịch ngày ${day}`}
+      onStop={preparing || (useReportedClock && progress?.step_index === 3) ? undefined : onStopAndTakeBest}
+      onCancel={onCancel} cancelLabel={mode === 'initial' ? 'Hủy tối ưu' : `Dừng tính lịch ngày ${day}`}
       context={<>
         <span>Đã chạy {formatElapsedTime(elapsedSec)}</span>
         <span>{isConvergence ? 'Hội tụ tự động' : `Tìm kiếm ~${searchBudgetSec}s · Trần ${maxTimeSec}s`}</span>
-        {progress?.pool_order_count != null && <span>Ứng viên ca {day}: {progress.pool_order_count} đơn</span>}
+        {useReportedClock && !preparing && hasVerified && (
+          <span>{progress?.last_reset_reason === 'SCHEDULE_PENALTY_IMPROVED'
+            ? 'Điểm phạt lịch giảm dù chi phí vận hành có thể tăng'
+            : 'Ưu tiên xếp đủ đơn trước khi giảm chi phí'}</span>
+        )}
+        {!preparing && progress?.pool_order_count != null && <span>Ứng viên ca {day}: {progress.pool_order_count} đơn</span>}
       </>}>
-      {progress && (progress.step_index > 0 || hasVerified) && (
+      {!preparing && progress && (progress.step_index > 0 || hasVerified) && (
         <ConvergenceTelemetryBox
+          useReportedClock={useReportedClock}
           nowMs={nowMs} phase={progress.phase} elapsedSec={progress.elapsed_sec}
           searchRunning={progress.step_index === 1 && status === 'RUNNING' && !stopPending && !isCanceling && !pollFailed}
           stagnantSec={progress.stagnant_sec} patienceSec={isConvergence ? progress.patience_sec : undefined}
-          activeRoutes={progress.active_routes} cost={progress.best_operating_cost_vnd}
+          activeRoutes={progress.active_routes}
+          cost={progress.best_score ?? progress.best_operating_cost_vnd}
+          costLabel={progress.best_score != null ? 'Tổng chi phí toàn đội' : undefined}
+          servedCount={useReportedClock ? progress.served_count : undefined}
+          orderCount={useReportedClock ? progress.pool_order_count ?? undefined : undefined}
           lastImprovedSecAgo={progress.last_improved_sec_ago} hasVerifiedSolution={hasVerified}
           stopReason={progress.stop_reason}
         />

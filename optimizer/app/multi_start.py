@@ -448,24 +448,76 @@ def _joint_split_seed(
         if reduced is None:
             return previous
         plan = reduced
+    is_rolling_req = full.rolling_next_dispatch_sec is not None
+    primary_variant = seed % 3 + 1
     repaired, expanded, summary = assign_residual_orders_dynamically(
-        full, plan, holdout_order_ids=holdouts, allow_non_oversized_unassigned=False,
-        rolling=full.rolling_next_dispatch_sec is not None, deadline=deadline,
-        partition_variant=seed % 3 + 1, should_stop=should_stop,
+        full, plan, holdout_order_ids=holdouts, allow_non_oversized_unassigned=True,
+        rolling=is_rolling_req, deadline=deadline,
+        partition_variant=primary_variant, should_stop=should_stop,
     )
-    if not summary.split_order_ids or (previous and summary.rolled_back_order_ids):
+    if (
+        (not summary.split_order_ids or summary.rolled_back_order_ids)
+        and primary_variant != 0
+        and time.perf_counter() < deadline
+        and not (should_stop and should_stop())
+    ):
+        if summary.split_order_ids and summary.rolled_back_order_ids:
+            retry_holdouts = set(summary.rolled_back_order_ids)
+            retry_plan = repaired
+        else:
+            retry_holdouts = set(holdouts)
+            retry_plan = plan
+        retry_repaired, retry_expanded, retry_summary = assign_residual_orders_dynamically(
+            full, retry_plan, holdout_order_ids=retry_holdouts, allow_non_oversized_unassigned=True,
+            rolling=is_rolling_req, deadline=deadline,
+            partition_variant=0, should_stop=should_stop,
+        )
+        if retry_summary.split_order_ids and (
+            not summary.split_order_ids
+            or len(retry_summary.rolled_back_order_ids) < len(summary.rolled_back_order_ids)
+        ):
+            repaired, expanded, summary = retry_repaired, retry_expanded, retry_summary
+    if previous is not None and (not summary.split_order_ids or summary.rolled_back_order_ids):
         return previous
-    # Keep unplaced oversize sources for the final rescue, never feed impossible
-    # whole loads back to the native search or count an unserved fragment.
-    remaining = {o.id for o in expanded.orders if o.id in holdouts
-                 and (o.source_order_id or o.id) in summary.rolled_back_order_ids}
-    search, _ = partition_phase1_request(expanded, remaining)
-    if search is None:
-        return None
+    # If frozen Savings routes cannot directly absorb every oversized holdout, keep
+    # those holdouts pre-split in the request as pending orders so ALNS can rearrange
+    # routes and place 100% of orders before iteration 1 instead of dropping them.
+    if summary.rolled_back_order_ids:
+        rolled_sources = set(summary.rolled_back_order_ids)
+    elif not summary.split_order_ids:
+        rolled_sources = set(holdouts)
+    else:
+        rolled_sources = set()
+    remaining = {
+        o.id for o in expanded.orders
+        if (o.source_order_id or o.id) in rolled_sources and "::split:" not in o.id
+    }
     if remaining:
-        repaired.unassigned_orders = [u for u in repaired.unassigned_orders if u.order_id not in remaining]
-        repaired.status = "PARTIAL" if repaired.unassigned_orders else "SUCCESS"
-    return search, repaired
+        presplit = split_orders_within_deadline(
+            expanded,
+            force_split_order_ids=remaining,
+            target_order_ids=remaining,
+            deadline=max(deadline, time.perf_counter() + 4.0),
+        )
+        expanded = presplit.request
+    placed_ids = {
+        (s.allocation_id or s.order_id)
+        for r in repaired.routes
+        for s in r.stops
+        if s.stop_type == "PICKUP" and (s.allocation_id or s.order_id)
+    }
+    missing_orders = [o for o in expanded.orders if o.id not in placed_ids]
+    repaired.unassigned_orders = [
+        UnassignedOrder(
+            order_id=o.id,
+            order_number=o.order_number,
+            reason_code="UNASSIGNED",
+            reason_message="Chờ ALNS sắp xếp trước vòng đầu.",
+        )
+        for o in missing_orders
+    ]
+    repaired.status = "PARTIAL" if repaired.unassigned_orders else "SUCCESS"
+    return expanded, repaired
 
 
 def _solve_hybrid_worker_bundle(
@@ -512,7 +564,8 @@ def _solve_hybrid_worker_bundle(
         joint_start = None
         if joint_holdouts and initial_plan is not None:
             now = time.perf_counter()
-            split_deadline = now + min(16.0, (worker_deadline - now) * 0.4) if worker_deadline else now + 16.0
+            split_cap = min(40.0, max(16.0, len(joint_holdouts) * 7.0))
+            split_deadline = now + min(split_cap, (worker_deadline - now) * 0.45) if worker_deadline else now + split_cap
             joint = _joint_split_seed(
                 objective_request, initial_plan, joint_holdouts, seed, split_deadline,
                 stop_event_proxy.is_set if stop_event_proxy is not None else None,
@@ -534,6 +587,8 @@ def _solve_hybrid_worker_bundle(
                     if base_live_cb is None or payload.get("verified") is not True:
                         return
                     if int(payload.get("unassigned_count", 0)) > 0:
+                        return
+                    if objective_request.rolling_next_dispatch_sec is None and missing_sources > 0:
                         return
                     base_live_cb(
                         {
@@ -2132,6 +2187,7 @@ class MultiStartFleetOptimizer:
         staged_search = self.request.use_savings_initialization or self.request.construction_patience_seconds is not None
         constructing = staged_search
         handoff_at: Optional[float] = None
+        alns_entered_at: Optional[float] = None
         phase_last_improved_at = job_started_at
         warm_plan: Optional[dict] = None
         if staged_search:
@@ -2939,6 +2995,17 @@ class MultiStartFleetOptimizer:
                     continue
                 tier_key = (missing_req, un_cnt) if is_rolling else (un_cnt, extra_tr)
                 previous_low = monitor.state.lowest_operating_cost_vnd
+                staged_total_orders = len(self.request.orders)
+                effective_phase = phase_str
+                if not constructing and phase_str == "ALNS" and served_cnt < staged_total_orders:
+                    rolling_grace_elapsed = (
+                        is_rolling
+                        and handoff_at is not None
+                        and (time.perf_counter() - job_started_at - handoff_at)
+                        >= min(25.0, max(8.0, conv_policy.patience_seconds * 0.35))
+                    )
+                    if not rolling_grace_elapsed:
+                        effective_phase = "CONSTRUCTION_HANDOFF"
                 imp, _sig = monitor.observe_live_best(
                     tier_key=tier_key,
                     score=est_sel,
@@ -2949,7 +3016,7 @@ class MultiStartFleetOptimizer:
                     is_complete=is_complete,
                     verified=is_verified,
                     balance_peak_sec=(int(bal_peak) if isinstance(bal_peak, (int, float)) else None),
-                    phase="P1_CONSTRUCT" if constructing else phase_str,
+                    phase="P1_CONSTRUCT" if constructing else effective_phase,
                     record_history=record_history,
                     cost_with_lateness=(
                         cost_with_lateness if isinstance(cost_with_lateness, PlanCostWithLateness) else None
@@ -3136,6 +3203,16 @@ class MultiStartFleetOptimizer:
                                 p1_complete_workers += 1
                             has_v_now, t_k, s_v, tie_now, op_now, srv_now, cand_now, verified_plan = _current_verified_summary()
                             if has_v_now and t_k is not None and s_v is not None and verified_plan is not None:
+                                bundle_phase = "P1_CONSTRUCT" if constructing else "ALNS"
+                                if not constructing and srv_now < len(self.request.orders):
+                                    rolling_grace = (
+                                        is_rolling
+                                        and handoff_at is not None
+                                        and (now_perf - job_started_at - handoff_at)
+                                        >= min(25.0, max(8.0, conv_policy.patience_seconds * 0.35))
+                                    )
+                                    if not rolling_grace:
+                                        bundle_phase = "CONSTRUCTION_HANDOFF"
                                 bundle_imp, _ = monitor.observe_live_best(
                                     tier_key=t_k,
                                     score=s_v,
@@ -3144,7 +3221,7 @@ class MultiStartFleetOptimizer:
                                     served_count=srv_now,
                                     active_routes=(tie_now[1] if tie_now and len(tie_now) >= 2 else monitor.state.active_routes),
                                     is_complete=True,
-                                    phase="P1_CONSTRUCT" if constructing else "ALNS",
+                                    phase=bundle_phase,
                                     record_history=(not stop_explicit),
                                     cost_with_lateness=plan_cost_with_lateness(verified_plan),
                                 )
@@ -3208,10 +3285,15 @@ class MultiStartFleetOptimizer:
                                 constructing = False
                                 phase_last_improved_at = now_perf
                                 monitor.last_significant_at = now_perf
-                                if monitor.first_complete_at is not None:
+                                if monitor.first_complete_at is not None and monitor.state.served_count >= len(self.request.orders):
+                                    alns_entered_at = now_perf
                                     monitor.state.patience_sec = conv_policy.patience_seconds
                                     monitor.state.stagnant_sec = 0.0
                                     monitor.set_phase("ALNS")
+                                elif monitor.first_complete_at is not None:
+                                    monitor.state.patience_sec = 0.0
+                                    monitor.state.stagnant_sec = 0.0
+                                    monitor.set_phase("CONSTRUCTION_HANDOFF")
                                 else:
                                     monitor.state.patience_sec = 0.0
                                     monitor.state.stagnant_sec = 0.0
@@ -3224,20 +3306,40 @@ class MultiStartFleetOptimizer:
                             if monitor.last_significant_at != previous_significant:
                                 phase_last_improved_at = now_perf
                             first_verified_at = monitor.first_complete_at
-                            if first_verified_at is not None:
-                                phase_last_improved_at = max(phase_last_improved_at, first_verified_at)
+                            rolling_grace_ready = (
+                                is_rolling
+                                and handoff_at is not None
+                                and (now_perf - job_started_at - handoff_at)
+                                >= min(25.0, max(8.0, conv_policy.patience_seconds * 0.35))
+                            )
+                            alns_ready = first_verified_at is not None and (
+                                monitor.state.served_count >= len(self.request.orders)
+                                or rolling_grace_ready
+                            )
+                            if alns_ready:
+                                if alns_entered_at is None:
+                                    alns_entered_at = now_perf
+                                    phase_last_improved_at = max(phase_last_improved_at, alns_entered_at)
+                                else:
+                                    phase_last_improved_at = max(phase_last_improved_at, first_verified_at, alns_entered_at)
                                 idle = max(0.0, now_perf - phase_last_improved_at)
                                 monitor.last_significant_at = phase_last_improved_at
                                 monitor.state.patience_sec = conv_policy.patience_seconds
                                 monitor.state.stagnant_sec = round(min(idle, conv_policy.patience_seconds), 2)
                                 monitor.set_phase("ALNS")
+                            elif first_verified_at is not None:
+                                idle = 0.0
+                                monitor.last_significant_at = now_perf
+                                monitor.state.patience_sec = 0.0
+                                monitor.state.stagnant_sec = 0.0
+                                monitor.set_phase("CONSTRUCTION_HANDOFF")
                             else:
                                 idle = 0.0
                                 monitor.last_significant_at = now_perf
                                 monitor.state.patience_sec = 0.0
                                 monitor.state.stagnant_sec = 0.0
                                 monitor.set_phase("FINDING_FIRST_SOLUTION")
-                            if not safety_expired and not first_cap_expired and first_verified_at is not None and idle >= conv_policy.patience_seconds:
+                            if not safety_expired and not first_cap_expired and alns_ready and idle >= conv_policy.patience_seconds:
                                 tick_action = "STOP_CONVERGED"
                             elif not safety_expired and not first_cap_expired and not self._is_stop_requested():
                                 if parallel_alns:

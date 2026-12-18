@@ -170,7 +170,9 @@ export default function DemoOptimizationProgressCard({
           nowMs={nowMs} phase={progress.phase} elapsedSec={progress.elapsed_sec}
           searchRunning={progress.step_index === 1 && status === 'RUNNING' && !stopPending && !isCanceling && !pollFailed}
           stagnantSec={progress.stagnant_sec} patienceSec={isConvergence ? progress.patience_sec : undefined}
-          activeRoutes={progress.active_routes} cost={progress.best_operating_cost_vnd}
+          activeRoutes={progress.active_routes}
+          cost={progress.best_score ?? progress.best_operating_cost_vnd}
+          costLabel={progress.best_score != null ? 'Tổng chi phí toàn đội' : undefined}
           lastImprovedSecAgo={progress.last_improved_sec_ago} hasVerifiedSolution={hasVerified}
           stopReason={progress.stop_reason}
         />

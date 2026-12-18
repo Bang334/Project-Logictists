@@ -15,6 +15,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { createHash } from 'crypto';
 import { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
+import { belongsToQueue, optimizationQueueId } from './optimization-queue-scope';
 import { resolveBranchScope } from '../auth/branch-scope';
 import { RunAutomaticOptimizationDto } from './dto/run-automatic-optimization.dto';
 import { TripsService } from './trips.service';
@@ -250,6 +251,7 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
     }
 
     let job;
+    const queueId = await optimizationQueueId(this.queue);
     let supersededQueuedIds: string[] = [];
     let supersededRunningIds: string[] = [];
     try {
@@ -266,6 +268,7 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
               })) ?? [])
             : [];
         const branchWideStale = staleCandidates.filter((row) => {
+          if (!belongsToQueue(row.parameters, queueId)) return false;
           const params =
             row.parameters && typeof row.parameters === 'object' && !Array.isArray(row.parameters)
               ? (row.parameters as Record<string, unknown>)
@@ -321,6 +324,7 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
             policyVersion: effectiveSettings?.policyVersion ?? null,
             parameters: {
               ...request,
+              ...(queueId ? { optimizationQueueId: queueId } : {}),
               policyVersion: effectiveSettings?.policyVersion ?? null,
               progress: {
                 stage: 'QUEUED',

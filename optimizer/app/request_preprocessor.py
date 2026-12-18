@@ -972,6 +972,7 @@ def split_orders_within_deadline(
     request: FleetOptimizationRequest,
     force_split_order_ids: Optional[Set[str]] = None,
     deadline: Optional[float] = None,
+    target_order_ids: Optional[Set[str]] = None,
 ) -> OrderSplitOutcome:
     """Same reduction as ``split_infeasible_orders_across_fleet`` with a time cap.
 
@@ -994,7 +995,15 @@ def split_orders_within_deadline(
         if probe.is_deadline_hit_for_order:
             unchecked_order_count += 1
             probe.is_deadline_hit_for_order = False
-        if len(order.items) <= 1 or "::split:" in order.id:
+        if (
+            len(order.items) <= 1
+            or "::split:" in order.id
+            or (
+                target_order_ids is not None
+                and order.id not in target_order_ids
+                and (order.source_order_id or order.id) not in target_order_ids
+            )
+        ):
             new_orders.append(order)
             order_origin_indices.append(order_idx)
             continue

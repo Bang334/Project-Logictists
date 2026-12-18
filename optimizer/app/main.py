@@ -54,7 +54,7 @@ from .multi_start import MultiStartFleetOptimizer
 from .planning_objective import plan_cost_with_lateness
 from .schedule_demo_transfers import refine_batch_candidates_with_transfers
 from .demo import router as demo_router
-from .schedule_demo import router as schedule_demo_router
+from .schedule_demo import active_schedule_job_count, router as schedule_demo_router
 from .stacking import validate_stop_actions
 from .route_timeline import build_unload_paths
 from .inprogress_evaluator import evaluate_inprogress_trip
@@ -154,8 +154,11 @@ def schedule_manual(request: ManualScheduleRequest):
 
 
 def health():
+    with _ACTIVE_JOB_LOCK:
+        active = len(_ACTIVE_JOB_EVENTS)
     return {
         "status": "ok",
+        "active_jobs": active + active_schedule_job_count(),
         "service": "optimizer",
         "engine": "Packing-aware Hybrid ALNS + OR-Tools CP-SAT + Dynamic 3D/2D Spatial Validator",
     }

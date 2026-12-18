@@ -67,7 +67,11 @@ script `backend/tests/start-web-role-demo.cjs` chuyển sang launcher Docker ch�
 1. Mở Docker Desktop và chờ Engine sẵn sàng.
 2. Cấu hình PostgreSQL qua `DATABASE_URL` và `DIRECT_URL`, JWT và CORS trong **`backend/.env`**. Frontend dùng hai biến public `VITE_API_URL` và `VITE_SOCKET_URL`. Docker chạy sẵn Valhalla cho tuyến đường, còn bản đồ Web Admin dùng MapLibre với nền OpenFreeMap từ dữ liệu OpenStreetMap.
 3. Nhấp đúp **`start_tms.bat`**. Lần đầu cần tải image/dependency và build; các lần sau tái sử dụng cache. Script đợi healthcheck rồi mở **http://localhost:5173**.
-4. Nhóm **`project-logictists`** chạy web, backend, Redis và Valhalla. Backend gọi `host.docker.internal:18000`. Optimizer chỉ lắng nghe trên loopback Windows. Xem log tại `logs/optimizer-windows.log`. Đợi các job kết thúc trước khi dùng `-Stop`, `-Build` hoặc chuyển chế độ vì các thao tác này có thể dừng tiến trình đang tính.
+4. Nhóm **`project-logictists`** chạy web, backend, Redis và Valhalla. Backend gọi `host.docker.internal:18000`. Optimizer chỉ lắng nghe trên loopback Windows. Launcher dùng WMI để khởi chạy độc lập với cửa sổ lệnh và kiểm tra tiến trình giữ cổng. Nếu cổng đang do một bản Uvicorn chạy thủ công giữ, hãy chờ bản đó xử lý xong rồi đóng nó trước khi chạy launcher.
+
+Xem `active_jobs` tại `/health` và lịch sử khởi động, dừng, mã thoát tại `logs/optimizer-windows.log`. Đợi hết job trước khi dùng `-Stop`, `-Build` hoặc chuyển chế độ. Khi Python thoát bất thường, tiến trình giám sát thử khởi động lại dịch vụ tối đa ba lần liên tiếp với khoảng chờ 1, 2 và 4 giây. Bộ đếm lỗi đặt lại sau 5 phút chạy ổn định. Dịch vụ mới không khôi phục được trạng thái ALNS chỉ có trong RAM.
+
+Khi bật `TMS_OUTBOX_INSTANCE_ID` như cấu hình Compose, mỗi hàng đợi tối ưu lưu một mã riêng trong Redis. Job mới mang mã này để các backend dùng chung PostgreSQL nhưng khác Redis không nhận nhầm job của nhau. Giữ volume Redis khi tạo lại container và cập nhật đồng bộ các backend dùng chung database. Job cũ chưa có mã vẫn dùng cơ chế tương thích trước đây.
 
 | Dịch vụ chính | Địa chỉ |
 |---|---|

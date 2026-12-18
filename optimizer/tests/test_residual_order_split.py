@@ -1307,3 +1307,99 @@ def test_joint_worker_keeps_convergence_budget_and_remaps_live_telemetry(monkeyp
     assert ev["unassigned_count"] == 0
     assert ev["est_sel_score"] == 250_000
 
+
+def test_joint_split_seed_presplit_keeps_rolled_back_holdout_when_routes_lack_room(monkeypatch):
+    import app.multi_start as ms_mod
+    from app.residual_order_split import ResidualSplitSummary
+
+    depot = _loc("d0", 10.75, 106.65)
+    p1 = _loc("p1", 10.76, 106.66)
+    d1 = _loc("d1", 10.80, 106.70)
+    p2 = _loc("p2", 10.765, 106.665)
+    d2 = _loc("d2", 10.81, 106.71)
+    vehicles = [
+        _make_vehicle("v1", payload_kg=500.0, length_cm=150.0, width_cm=120.0, height_cm=120.0, depot=depot, end_sec=3_600),
+        _make_vehicle("v2", payload_kg=500.0, length_cm=150.0, width_cm=120.0, height_cm=120.0, depot=depot, end_sec=3_600),
+    ]
+    orders = [
+        OrderPair(
+            id="small",
+            order_number="ORD-S",
+            pickup_location=p1,
+            delivery_location=d1,
+            items=[CargoItem(id="s1", order_id="small", length_cm=50.0, width_cm=50.0, height_cm=50.0, weight_kg=100.0)],
+            pickup_window_start_sec=0,
+            pickup_window_end_sec=2_000,
+            delivery_window_start_sec=0,
+            delivery_window_end_sec=3_200,
+            service_time_sec=60,
+        ),
+        OrderPair(
+            id="big",
+            order_number="ORD-B",
+            pickup_location=p2,
+            delivery_location=d2,
+            items=[
+                CargoItem(id="b1", order_id="big", length_cm=100.0, width_cm=100.0, height_cm=90.0, weight_kg=350.0),
+                CargoItem(id="b2", order_id="big", length_cm=100.0, width_cm=100.0, height_cm=90.0, weight_kg=350.0),
+            ],
+            pickup_window_start_sec=0,
+            pickup_window_end_sec=2_000,
+            delivery_window_start_sec=0,
+            delivery_window_end_sec=3_200,
+            service_time_sec=60,
+        ),
+    ]
+    coords = [
+        (depot.latitude, depot.longitude), (depot.latitude, depot.longitude),
+        (p1.latitude, p1.longitude), (d1.latitude, d1.longitude),
+        (p2.latitude, p2.longitude), (d2.latitude, d2.longitude),
+    ]
+    dist, dur = _distance_duration_matrices(coords)
+    req = FleetOptimizationRequest(
+        job_id="joint-presplit-test",
+        vehicles=vehicles,
+        drivers=[_make_driver("d1", end_sec=3_600), _make_driver("d2", end_sec=3_600)],
+        orders=orders,
+        policy=CostPolicy(fuel_price_per_liter_vnd=23_000, monthly_working_minutes=10_560),
+        demo_stacking=DemoStackingPolicy(max_tiers=3, lift_clearance_cm=5.0, owner_mode="ANY_CUSTOMER"),
+        distance_matrix_meters=dist,
+        duration_matrix_seconds=dur,
+    )
+    p1_plan = MultiStartFleetOptimizer(
+        req.model_copy(
+            update={
+                "vehicles": [vehicles[0]],
+                "orders": [orders[0]],
+                "distance_matrix_meters": [[dist[0][0], dist[0][2], dist[0][3]], [dist[2][0], dist[2][2], dist[2][3]], [dist[3][0], dist[3][2], dist[3][3]]],
+                "duration_matrix_seconds": [[dur[0][0], dur[0][2], dur[0][3]], [dur[2][0], dur[2][2], dur[2][3]], [dur[3][0], dur[3][2], dur[3][3]]],
+            }
+        ),
+        _include_benchmarks=False,
+    ).solve(max_candidates=1).candidates[0].result
+
+    variants = []
+
+    def fake_dyn(full, plan, **kwargs):
+        variants.append(kwargs.get("partition_variant"))
+        return (
+            plan.model_copy(deep=True),
+            full.model_copy(deep=True),
+            ResidualSplitSummary(
+                split_order_ids=(),
+                whole_rescued_order_ids=(),
+                rolled_back_order_ids=("big",),
+                extra_split_parts=0,
+            ),
+        )
+
+    monkeypatch.setattr(ms_mod, "assign_residual_orders_dynamically", fake_dyn)
+    joint = _joint_split_seed(req, p1_plan, {"big"}, 2, time.perf_counter() + 8.0, None)
+    assert joint is not None
+    expanded, repaired = joint
+    assert variants == [3, 0]
+    assert {o.source_order_id or o.id for o in expanded.orders} == {"small", "big"}
+    big_parts = [o for o in expanded.orders if (o.source_order_id or o.id) == "big"]
+    assert len(big_parts) >= 2
+    assert {u.order_id for u in repaired.unassigned_orders} == {o.id for o in big_parts}
+

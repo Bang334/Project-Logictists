@@ -2,7 +2,7 @@ import { BadRequestException, GatewayTimeoutException, Logger } from '@nestjs/co
 import { UnrecoverableError } from 'bullmq';
 import { Role } from '@prisma/client';
 import { OptimizationProcessor } from '../../src/trips/optimization.processor';
-import { InvalidOptimizerResultException, OptimizerCompatibilityException, OptimizerExecutionFailedException } from '../../src/trips/optimization-job-control.service';
+import { InvalidOptimizerResultException, OptimizerCompatibilityException, OptimizerExecutionFailedException, OptimizerTrackingLostException } from '../../src/trips/optimization-job-control.service';
 import { MapboxMatrixRateLimitException } from '../../src/mapbox/mapbox.service';
 
 function persistedJob(status = 'PENDING') {
@@ -68,6 +68,16 @@ describe('OptimizationProcessor', () => {
     }));
   });
 
+  it('marks lost tracking terminal even when the queue has retries left', async () => {
+    prisma.optimizationJob.findUnique.mockResolvedValue(persistedJob());
+    prisma.optimizationJob.updateMany.mockResolvedValue({ count: 1 });
+    trips.executeAutomaticOptimization.mockRejectedValue(new OptimizerTrackingLostException());
+    await expect(processor.process(queueJob() as never)).rejects.toBeInstanceOf(UnrecoverableError);
+    expect(prisma.optimizationJob.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'FAILED', errorCode: 'OPTIMIZER_TRACKING_LOST' }),
+    }));
+  });
+
   it('stops queue retries when Python reports terminal failure', async () => {
     prisma.optimizationJob.findUnique.mockResolvedValue(persistedJob());
     prisma.optimizationJob.updateMany.mockResolvedValue({ count: 1 });
@@ -107,6 +117,15 @@ describe('OptimizationProcessor', () => {
     expect(prisma.optimizationJob.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ status: 'FAILED', errorCode: 'OPTIMIZER_VERSION_MISMATCH' }),
     }));
+  });
+
+  it('ignores a job copied from a different optimization queue before claiming its lease', async () => {
+    prisma.optimizationJob.findUnique.mockResolvedValue({
+      ...persistedJob(), parameters: { optimizationQueueId: 'other' },
+    });
+    await processor.process(queueJob() as never);
+    expect(prisma.optimizationJob.updateMany).not.toHaveBeenCalled();
+    expect(trips.executeAutomaticOptimization).not.toHaveBeenCalled();
   });
 
   it('allows only one worker to claim the PostgreSQL job', async () => {

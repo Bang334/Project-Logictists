@@ -6,6 +6,12 @@ Trong demo cuốn chiếu, ngày 1 chọn tối đa 4 lần năng lực ước t
 
 Khi có đơn bắt buộc, mỗi tiến trình Savings dựng một phương án, ghép chuỗi đơn bắt buộc trước rồi chèn đơn chờ. ALNS nhận toàn bộ tập ứng viên. Phương án giữ lịch cũ dùng cùng danh sách đơn chờ để đối chiếu.
 
+Từ ngày 2, ở chế độ tự hội tụ, nếu có hai cách lập lịch thì lượt thử mở lại các đơn chưa lấy chạy trước với ngân sách giới hạn. Đồng hồ hội tụ hiển thị trong lượt tối ưu chính và lấy thời gian từ bộ giải. Khi bộ giải chốt dừng, tác vụ chuyển sang kiểm chứng, so các phương án đã tìm được theo số đơn chờ được xếp rồi đến chi phí toàn tuyến và lưu đề xuất.
+
+ALNS trên tập lớn dùng trực tiếp nghiệm cuốn chiếu đã kiểm chứng kể cả khi còn đơn chờ. Các lượt gỡ và chèn có giới hạn thời gian riêng để tránh dùng hết khoảng chờ hội tụ cho một lần dựng hoặc chèn lại.
+
+Khi chỉ còn một đơn chưa xếp và không có nhóm tách, ALNS thử chèn trên từng xe trong thời gian còn lại. Lượt sửa tăng số đơn được ưu tiên và lượt làm giảm số đơn bị loại. Nghiệm thiếu đơn vẫn là kết quả một phần. Giao diện giữ bước chuẩn bị trong lúc thử phương án và dựng lịch bằng Savings. Khi ALNS có phương án và ngưỡng dừng, bước 2 hiện số liệu cùng đồng hồ đếm giữa các bản tin. Máy chủ xác nhận thời điểm dừng.
+
 ### Tối ưu tất cả trên trang tối ưu và demo ngày 17/12/2026
 
 Tính cả chặng về kho xuất phát trong 48 giờ lái mỗi tuần của từng tài xế. Nếu không đủ giờ đi và về thì dùng tài xế khác còn giờ hoặc xếp vào ca hợp lệ từ thứ Hai kế tiếp. Giữ giới hạn ngày, nghỉ và ca thực tế. Chế độ theo đợt giữ quy tắc riêng.
@@ -47,6 +53,10 @@ Giới hạn 151 kiện lấy theo mẫu lớn hơn trong [đối chiếu 30 đ�
 - Backend truyền `week_start_sec` là số giây từ gốc thời gian kế hoạch tới 00:00 thứ Hai đầu tuần chứa gốc. Nếu gốc nằm giữa tuần thì giá trị âm. Bộ giải có thể suy ra mốc từ các ca liên tiếp có `calendar_week_index` đổi tuần trong dữ liệu cũ. Nếu dữ liệu cũ thiếu cả hai thông tin thì ngày 0 được coi là thứ Hai.
 
 ## Quy tắc điều phối cuốn chiếu đã chốt ngày 05/12/2026
+
+Khi dừng tìm kiếm và lấy phương án ngày 2, nếu có chuyến mới và chuyến đang chạy, hệ thống vẫn thử ghép vào phần lịch sau điểm khóa trong ngân sách đã dành cho bước này. Lịch có thể giữ nguyên nếu không có cách ghép hợp lệ tốt hơn. Nút hủy vẫn hủy toàn bộ lượt tính.
+
+**18/12/2026 — Tải lại Demo tối ưu ngày 2.** Sau F5, khi mở lại demo từ Điều phối tự động, hệ thống giữ phương án ngày 1 và tạo mã phiên mới. Bấm Tối ưu ngày 2 sẽ tính lại kể cả khi cấu hình không đổi. Gửi lại yêu cầu trong cùng phiên vẫn dùng chung kết quả. Việc đổi phiên vô hiệu hóa cache đối với trang mới, giữ nguyên dữ liệu của tab khác và lịch đã áp dụng.
 
 **Cập nhật 16/12/2026 — điều phối cuốn chiếu.** Ưu tiên số đơn được phục vụ. Khi bằng nhau, xếp hạng theo chi phí trực tiếp, lương cứng theo lịch đã đối trừ phần lương phân bổ và phạt trễ áp dụng. Mốc miễn phạt bằng giờ đặt gốc cộng số ngày đi đường (km trực tiếp lấy–giao chia cho km trung bình mỗi ngày, tính cả phần lẻ) và số ngày miễn phạt của chi nhánh. Mỗi đơn gốc dùng giờ đến điểm giao cuối cùng. Nếu chưa cấu hình phạt tài chính, điểm xếp hạng cộng mức quy đổi theo phần ngày trễ. Nếu đã tính phạt tài chính trong chuyến, không cộng trùng mức quy đổi. Không cộng ước tính trễ của đơn chưa xếp. Đồng hồ hội tụ đặt lại khi nghiệm đã kiểm chứng phục vụ thêm đơn hoặc giảm điểm đủ ngưỡng. Quy tắc này thay quy tắc chỉ hiển thị phạt quy đổi để tham khảo.
 

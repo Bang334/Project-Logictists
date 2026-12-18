@@ -13,6 +13,57 @@ from app.hybrid_alns.models import (
 from app.hybrid_alns.solver import HybridALNSSolver
 
 
+def test_rolling_repair_attempts_removed_and_required_orders_without_losing_deferred_orders(monkeypatch):
+    import random
+    from types import SimpleNamespace
+
+    from app.hybrid_alns import solver as solver_module
+
+    solver = object.__new__(HybridALNSSolver)
+    solver.is_rolling = True
+    solver.orders = [SimpleNamespace(id=f'order-{i}', source_order_id=None) for i in range(120)]
+    solver.order_by_id = {order.id: order for order in solver.orders}
+    solver._split_groups = {}
+    solver._required_source_ids = {'order-0'}
+    solver.rng = random.Random(4)
+    backlog = [order.id for order in solver.orders[:40]]
+    removed = ['order-100', 'order-101']
+    monkeypatch.setattr(solver_module, 'time', SimpleNamespace(perf_counter=lambda: 40.0))
+
+    def repair(routes, pool, operator, deadline):
+        assert operator == 'regret2'
+        assert deadline == 48.0
+        assert {'order-0', *removed} <= set(pool)
+        assert len(pool) == 5
+        return routes, [pool[-1]]
+
+    monkeypatch.setattr(solver, '_repair', repair)
+    _, remaining = solver._repair_alns_move([], backlog, removed, 'regret2', 80.0)
+
+    assert len(remaining) == len(set(remaining)) == 38
+    assert set(remaining) <= set(backlog) - {'order-0'}
+
+
+def test_rolling_repair_limits_move_time_when_only_a_few_orders_are_waiting(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.hybrid_alns import solver as solver_module
+
+    solver = object.__new__(HybridALNSSolver)
+    solver.is_rolling = True
+    solver.orders = [None] * 138
+    solver._split_groups = {}
+    monkeypatch.setattr(solver_module, 'time', SimpleNamespace(perf_counter=lambda: 40.0))
+
+    def repair(routes, pool, operator, deadline):
+        assert pool == ['waiting', 'removed']
+        assert deadline == 48.0
+        return routes, []
+
+    monkeypatch.setattr(solver, '_repair', repair)
+    assert solver._repair_alns_move([], ['waiting'], ['removed'], 'greedy', 80.0) == ([], [])
+
+
 def test_vehicle_reassignment_swaps_to_cheaper_idle_vehicle():
     """Verify _best_vehicle_reassignment moves a route to a cheaper vehicle when idle."""
     v_expensive = FleetVehicle(

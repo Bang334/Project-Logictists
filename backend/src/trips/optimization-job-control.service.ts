@@ -11,6 +11,8 @@ export class OptimizationCancelledError extends Error {
 export class InvalidOptimizerResultException extends ServiceUnavailableException {}
 
 export class OptimizerExecutionFailedException extends ServiceUnavailableException {}
+// The optimizer accepted the POST. A failed status read must never replay that POST.
+export class OptimizerTrackingLostException extends OptimizerExecutionFailedException {}
 
 export class OptimizerCompatibilityException extends ServiceUnavailableException {
   constructor() {

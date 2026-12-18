@@ -120,6 +120,7 @@ def test_http_polling_endpoints_and_cached_succeeded_json(monkeypatch):
         health_res = api.get("/health")
         assert health_res.status_code == 200
         assert health_res.json()["status"] == "ok"
+        assert health_res.json()["active_jobs"] >= 1
 
         running_res = api.get(f"/optimize-fleet/jobs/{job_id}")
         assert running_res.status_code == 200

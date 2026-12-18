@@ -1298,6 +1298,7 @@ class HybridALNSSolver:
         min_full_best_delta: Optional[int] = None,
         max_delta: Optional[int] = None,
         distinct_vehicles: bool = False,
+        max_evals: Optional[int] = None,
     ) -> List[_Insertion]:
         """Return cheapest packing-feasible insertions on explicit vehicles.
 
@@ -1636,7 +1637,8 @@ class HybridALNSSolver:
                 _evaluate_prescreen_entry(prescreen_ranked[idx])
             _run_tier1_on_quick()
             total_evaluated = len(first_indices)
-            eval_cap = min(56, max(28, target_limit * 18)) if len(self.orders) >= 120 else max(72, target_limit * 24)
+            default_eval_cap = min(56, max(28, target_limit * 18)) if len(self.orders) >= 120 else max(72, target_limit * 24)
+            eval_cap = max(1, int(max_evals)) if max_evals is not None else default_eval_cap
             rem_cursor = 0
             while (
                 rem_cursor < len(remaining_indices)
@@ -1744,6 +1746,159 @@ class HybridALNSSolver:
                     break
             return deduped
         return options[:limit]
+
+    def _complete_pending_orders(
+        self, routes: List[List[ScheduledStop]], pending: List[str], deadline: float,
+    ) -> bool:
+        """Complete leftover warm-start orders before iteration 1 without rebuilding from scratch."""
+        if not pending:
+            return False
+        now = time.perf_counter()
+        if math.isfinite(deadline):
+            rem = max(0.0, deadline - now)
+            if rem < 0.05:
+                return False
+            end = now + min(rem, min(14.0, max(2.5, rem * 0.45)))
+        else:
+            end = now + 12.0
+
+        def _order_priority(oid: str) -> Tuple[int, float, int, str]:
+            order = self.order_by_id[oid]
+            src_id = order.source_order_id or oid
+            is_req = 0 if src_id in self._required_source_ids else 1
+            return (is_req, -float(order.total_weight_kg), int(order.delivery_window_end_sec), oid)
+
+        ordered_pending = sorted(dict.fromkeys(pending), key=_order_priority)
+        changed = False
+        remaining: List[str] = []
+        # Pass 1: direct per-vehicle scan (active trucks first, then idle slots), no destroy.
+        for pos, oid in enumerate(ordered_pending):
+            now = time.perf_counter()
+            if now >= end or self._should_abort_search():
+                remaining.extend(ordered_pending[pos:])
+                break
+            left = max(1, len(ordered_pending) - pos)
+            order_end = min(end, now + max(0.15, (end - now) / left))
+            best_opt: Optional[_Insertion] = None
+            active_indices = [idx for idx, r in enumerate(routes) if r]
+            if active_indices:
+                per_truck = max(0.04, (order_end - now) * 0.7 / len(active_indices))
+                for idx in active_indices:
+                    t_now = time.perf_counter()
+                    if t_now >= order_end or self._should_abort_search():
+                        break
+                    options = self._insertions_on_vehicles(
+                        oid, routes, [idx], min(order_end, t_now + per_truck), 1, max_evals=120,
+                    )
+                    if options:
+                        cand = options[0]
+                        if best_opt is None or (cand.delta_cost, cand.evaluation.distance_km) < (
+                            best_opt.delta_cost, best_opt.evaluation.distance_km,
+                        ):
+                            best_opt = cand
+                            if cand.delta_cost <= 0:
+                                break
+            if best_opt is None:
+                empty_indices = self._representative_empty_vehicle_indices(routes)
+                if empty_indices and time.perf_counter() < order_end and not self._should_abort_search():
+                    empty_opts = self._insertions_on_vehicles(
+                        oid, routes, empty_indices[:14], order_end, 1, max_evals=32,
+                    )
+                    if empty_opts:
+                        best_opt = empty_opts[0]
+            if best_opt is not None:
+                routes[best_opt.vehicle_index] = best_opt.stops
+                changed = True
+            else:
+                remaining.append(oid)
+
+        pending[:] = remaining
+
+        # Pass 2: for small stubborn leftovers (e.g. 1..12 orders blocked by neighboring
+        # stops on tight 3D/schedule routes), locally ruin neighbors and place pending FIRST.
+        if pending and len(pending) <= 12 and time.perf_counter() < end - 0.15:
+            max_attempts = min(10, max(4, len(pending) * 3))
+            prev_empty_comp = self._allow_empty_insertion_competition
+            self._allow_empty_insertion_competition = True
+            try:
+                attempt = 0
+                while pending and attempt < max_attempts and not self._should_abort_search():
+                    now = time.perf_counter()
+                    if now >= end - 0.15:
+                        break
+                    attempt += 1
+                    target_id = pending[(attempt - 1) % len(pending)]
+                    target_order = self.order_by_id.get(target_id)
+                    assigned = self._assigned_order_ids(routes)
+                    if not assigned or target_order is None:
+                        break
+                    compatible_assigned = [
+                        aid for aid in assigned
+                        if any(
+                            self._order_vehicle_compatible(self.order_by_id[aid], self.vehicles[vi])
+                            for vi, r in enumerate(routes)
+                            if r and self._order_vehicle_compatible(target_order, self.vehicles[vi])
+                        )
+                    ]
+                    pool_ids = compatible_assigned or assigned
+                    pool_ids.sort(key=lambda aid: self._relatedness(target_id, aid))
+                    q = min(len(pool_ids), 4 + (attempt % 3) * 3)
+                    removed = pool_ids[:q]
+                    cand_routes = self._remove_orders(routes, set(removed))
+                    step_end = min(end, now + max(0.25, (end - now) / max(1, max_attempts - attempt + 1)))
+                    mid_end = now + (step_end - now) * 0.45
+                    cand_routes, still_pending = self._repair(cand_routes, list(pending), "regret2", mid_end)
+                    if len(still_pending) >= len(pending):
+                        continue
+                    cand_routes, unplaced_removed = self._repair(cand_routes, removed, "regret2", step_end)
+                    if unplaced_removed and time.perf_counter() < step_end:
+                        cand_routes, unplaced_removed = self._repair(cand_routes, unplaced_removed, "greedy", step_end)
+                    cand_unassigned = list(dict.fromkeys([*still_pending, *unplaced_removed]))
+                    if len(cand_unassigned) < len(pending):
+                        routes[:] = cand_routes
+                        pending[:] = cand_unassigned
+                        changed = True
+            finally:
+                self._allow_empty_insertion_competition = prev_empty_comp
+
+        return changed
+
+    def _complete_last_rolling_order(
+        self, routes: List[List[ScheduledStop]], pending: List[str], deadline: float,
+    ) -> bool:
+        if not self.is_rolling or len(pending) != 1 or self._split_groups:
+            return False
+        return self._complete_pending_orders(routes, pending, deadline)
+
+    def _repair_alns_move(
+        self,
+        routes: List[List[ScheduledStop]],
+        unassigned: List[str],
+        removed: List[str],
+        operator: str,
+        deadline: float,
+    ) -> Tuple[List[List[ScheduledStop]], List[str]]:
+        if not (self.is_rolling and len(self.orders) >= 120):
+            return self._repair(routes, list(dict.fromkeys(unassigned + removed)), operator, deadline)
+
+        deadline = min(deadline, time.perf_counter() + 8.0)
+        if len(unassigned) <= 8 or self._split_groups:
+            return self._repair(routes, list(dict.fromkeys(unassigned + removed)), operator, deadline)
+
+        required = []
+        waiting = []
+        for order_id in unassigned:
+            order = self.order_by_id[order_id]
+            if (order.source_order_id or order_id) in self._required_source_ids:
+                required.append(order_id)
+            else:
+                waiting.append(order_id)
+        # Keep each move small enough to score several alternatives before the next convergence check.
+        sample_size = min(len(waiting), max(2, min(6, len(removed))))
+        pool = list(dict.fromkeys([*required, *removed, *self.rng.sample(waiting, sample_size)]))
+        attempted = set(pool)
+        repaired, missing = self._repair(routes, pool, operator, deadline)
+        return repaired, [*missing, *(order_id for order_id in unassigned if order_id not in attempted)]
 
     def _repair(
         self,
@@ -4946,13 +5101,18 @@ class HybridALNSSolver:
         )
         has_complete_warm_start = self.initial_solution is not None and not self.initial_solution.unassigned_orders
         refine_warm_start = has_complete_warm_start and (self.early_stop_patience > 0 or self.audit_on_improvement)
+        verified_rolling_start = bool(
+            self.is_rolling and self.has_verified_plan and len(self.orders) >= 50
+            and self.initial_solution is not None and self.initial_solution.routes
+        )
         # Khởi tạo nghiệm xuất phát bằng Greedy Insertion nhanh cho lô < 50 đơn.
         # Khi đã có initial_solution đủ/gần đủ đơn ở lô >= 50 đơn (từ Savings) hoặc
         # budget ngắn, dùng trực tiếp để tránh mất ngân sách chạy lại solve_greedy.
         use_initial_directly = bool(
             self.initial_solution is not None
             and (
-                (
+                verified_rolling_start
+                or (
                     not self.initial_solution.unassigned_orders
                     and ((self.time_limit_sec is not None and self.time_limit_sec < 8.0) or refine_warm_start or self.max_iterations == 0)
                 )
@@ -5358,7 +5518,9 @@ class HybridALNSSolver:
 
         # Với nghiệm chưa đủ đơn, ưu tiên dựng lại khả thi. Với nghiệm đầy đủ
         # nhưng còn nhiều tuyến, dành một phần budget cho gom tuyến có định hướng.
-        if current_unassigned:
+        # An audited rolling plan can legitimately defer orders. Rebuilding it here
+        # would consume the shared convergence window before the first ALNS move.
+        if current_unassigned and not verified_rolling_start:
             struct_deadline = min(
                 phase_deadline,
                 started_at + min(max(0.6, budget_ref * 0.10), budget_ref * 0.18),
@@ -5637,6 +5799,16 @@ class HybridALNSSolver:
                         current_routes = copy.deepcopy(split_routes)
                         current_unassigned = list(split_unassigned)
 
+        if (
+            current_unassigned
+            and not self._skip_consolidation
+            and (self.max_iterations > 0 or self.has_verified_plan)
+            and (verified_rolling_start or self.initial_solution is not None)
+            and self._complete_pending_orders(
+                current_routes, current_unassigned, deadline if deadline is not None else math.inf,
+            )
+        ):
+            current_cost = self._plan_cost(current_routes, current_unassigned)
         fallback_compact_routes = copy.deepcopy(current_routes)
         fallback_compact_unassigned = list(current_unassigned)
         best_routes = copy.deepcopy(current_routes)
@@ -5782,6 +5954,8 @@ class HybridALNSSolver:
             if candidate_unassigned:
                 if not (run_live and self.is_rolling):
                     return False
+                if iteration < 3 and (now_obs - alns_started_at) < 10.0 and self.max_iterations > 0:
+                    return False
                 cand_un_set = set(candidate_unassigned)
                 if len(cand_un_set) >= len(self.orders):
                     return False
@@ -5902,7 +6076,8 @@ class HybridALNSSolver:
             unbounded_infeasible_cycles = 0
             return observe_candidate(best_routes, best_unassigned, force_live_audit=True)
 
-        observe_candidate(best_routes, best_unassigned, force_live_audit=True)
+        if not best_unassigned or self.max_iterations == 0:
+            observe_candidate(best_routes, best_unassigned, force_live_audit=True)
 
         while not self._is_stopped() and iteration < self.max_iterations and (
             alns_deadline is None
@@ -6167,10 +6342,10 @@ class HybridALNSSolver:
             destroyed, removed = self.destroy_operators[destroy_name](
                 self._clone_routes(current_routes), remove_count
             )
-            pool = list(dict.fromkeys(current_unassigned + removed))
-            candidate_routes, candidate_unassigned = self._repair(
+            candidate_routes, candidate_unassigned = self._repair_alns_move(
                 destroyed,
-                pool,
+                current_unassigned,
+                removed,
                 repair_name,
                 alns_deadline if alns_deadline is not None else math.inf,
             )
@@ -6179,14 +6354,23 @@ class HybridALNSSolver:
                 if any(0 < len(missing.intersection(ids)) < len(ids) for ids in self._split_groups.values()):
                     # Never let a partially served source replace the incumbent.
                     continue
+            if self.is_rolling and best_unassigned and len(candidate_unassigned) == 1:
+                self._complete_last_rolling_order(
+                    candidate_routes, candidate_unassigned,
+                    alns_deadline if alns_deadline is not None else math.inf,
+                )
             candidate_cost = self._plan_cost(candidate_routes, candidate_unassigned)
             cand_nonempty = sum(1 for r in candidate_routes if r)
             delta = candidate_cost - current_cost
             if delta > 0 and len(positive_deltas) < 24:
                 positive_deltas.append(delta)
-            accepted = delta <= 0 or self.rng.random() < math.exp(
-                -delta / max(1.0, temperature)
-            )
+            if self.is_rolling and len(candidate_unassigned) != len(current_unassigned):
+                # Annealing may trade cost, but must not reopen a served order for savings.
+                accepted = len(candidate_unassigned) < len(current_unassigned)
+            else:
+                accepted = delta <= 0 or self.rng.random() < math.exp(
+                    -delta / max(1.0, temperature)
+                )
             score = 0.2
             improved_best = False
             if accepted:

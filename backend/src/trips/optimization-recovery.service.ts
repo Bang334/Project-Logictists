@@ -9,6 +9,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { EventsGateway } from '../events/events.gateway';
 import { PrismaService } from '../prisma/prisma.service';
+import { belongsToQueue, optimizationQueueId } from './optimization-queue-scope';
 import {
   OPTIMIZATION_JOB_NAME,
   OPTIMIZATION_QUEUE,
@@ -57,6 +58,7 @@ export class OptimizationRecoveryService
     this.recovering = true;
     try {
       const now = new Date();
+      const queueId = await optimizationQueueId(this.queue);
       const pendingBefore = isBootstrap
         ? now
         : new Date(now.getTime() - PENDING_OUTBOX_GRACE_MS);
@@ -72,6 +74,7 @@ export class OptimizationRecoveryService
 
       let finalizedCancelCount = 0;
       for (const cancelledJob of abandonedCancels) {
+        if (!belongsToQueue(cancelledJob.parameters, queueId)) continue;
         const queuedJob = await this.queue.getJob(cancelledJob.id).catch(() => undefined);
         const state = queuedJob ? await queuedJob.getState().catch(() => null) : null;
         if (state === 'active' && !isBootstrap) {
@@ -109,18 +112,38 @@ export class OptimizationRecoveryService
             { status: 'RUNNING', leaseUntil: { lt: now } },
           ],
         },
-        select: { id: true, status: true },
+        select: { id: true, status: true, parameters: true, branchId: true, updatedAt: true },
         take: 100,
         orderBy: { createdAt: 'asc' },
       });
 
       let recoveredCount = 0;
       for (const job of recoverable) {
+        if (!belongsToQueue(job.parameters, queueId)) continue;
         if (job.status === 'RUNNING') {
-          await this.prisma.optimizationJob.updateMany({
-            where: { id: job.id, status: 'RUNNING', leaseUntil: { lt: now } },
-            data: { status: 'RETRYING', leaseUntil: null, leaseOwner: null },
+          const params = job.parameters;
+          const config = params && typeof params === 'object' && !Array.isArray(params) ? params : null;
+          const progress = config?.progress;
+          const stage = progress && typeof progress === 'object' && !Array.isArray(progress)
+            ? progress.stage : null;
+          // A lost worker cannot reconstruct the solver's in-memory search from progress metrics.
+          const interrupted = stage === 'SEARCHING_SOLUTIONS' || stage === 'BUILDING_ROUTE_GEOMETRY'
+            || stage === 'SAVING_RESULTS';
+          const changed = await this.prisma.optimizationJob.updateMany({
+            where: { id: job.id, status: 'RUNNING', updatedAt: job.updatedAt, leaseUntil: { lt: now } },
+            data: interrupted ? {
+              status: 'FAILED', leaseUntil: null, leaseOwner: null, completedAt: now,
+              errorCode: 'OPTIMIZER_TRACKING_LOST',
+              errorMessage: 'Tiến trình tối ưu đã ngừng cập nhật. Hệ thống không tự chạy lại.',
+            } : { status: 'RETRYING', leaseUntil: null, leaseOwner: null },
           });
+          if (changed.count !== 1) continue;
+          if (interrupted) {
+            this.events?.emitOptimizationJobUpdate(config?.companyWide === true ? 'ALL' : job.branchId, {
+              jobId: job.id, status: 'FAILED',
+            });
+            continue;
+          }
         }
         const existing = await this.queue.getJob(job.id).catch(() => undefined);
         if (existing) {

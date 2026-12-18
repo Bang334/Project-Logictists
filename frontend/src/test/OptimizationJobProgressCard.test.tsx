@@ -55,6 +55,24 @@ function searching(details: NonNullable<AutomaticOptimizationResponseUI['progres
 }
 
 describe('OptimizationJobProgressCard', () => {
+  it('báo rõ khi ALNS mất bản tin rồi nhận lại tiến độ', () => {
+    vi.useFakeTimers();
+    try {
+      const sample = (stagnantSec: number) => searching({
+        phase: 'ALNS', stagnantSec, patienceSec: 80, elapsedSec: 396 + stagnantSec, hasVerifiedSolution: true,
+      });
+      const { rerender } = render(<OptimizationJobProgressCard job={sample(37)} />);
+      act(() => vi.advanceTimersByTime(18_000));
+      expect(screen.getByRole('status')).toHaveTextContent('Đang chờ máy chủ cập nhật tiến độ ALNS');
+      expect(screen.getByText('47 / 80 giây')).toBeInTheDocument();
+      rerender(<OptimizationJobProgressCard job={sample(55)} />);
+      expect(screen.getByRole('status')).toHaveTextContent('ALNS · Cải thiện phương án');
+      expect(screen.getByText('55 / 80 giây')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('hiện bốn bước và đánh dấu bước dựa trên trạng thái máy chủ', () => {
     const { rerender } = render(<OptimizationJobProgressCard job={makeRunningJob()} />);
     expect(screen.getByRole('list', { name: 'Các bước tiến trình tối ưu' }).children).toHaveLength(4);
@@ -139,7 +157,7 @@ describe('OptimizationJobProgressCard', () => {
     }
   });
 
-  it('chỉ bật dừng với phương án đã kiểm chứng và hiện chi phí của cùng phương án', () => {
+  it('chỉ bật dừng với phương án đã kiểm chứng và hiện tổng chi phí toàn đội nhất quán', () => {
     const onStopAndTakeBest = vi.fn();
     const { rerender } = render(
       <OptimizationJobProgressCard job={searching({ phase: 'ALNS' })} onStopAndTakeBest={onStopAndTakeBest} />,
@@ -155,16 +173,40 @@ describe('OptimizationJobProgressCard', () => {
     rerender(<OptimizationJobProgressCard job={job} onStopAndTakeBest={onStopAndTakeBest} />);
     const bestPlan = screen.getByText('Phương án tốt nhất hiện tại');
     expect(screen.getByText('29 chuyến')).toBeInTheDocument();
-    expect(screen.getByText('Chi phí gồm phạt trễ')).toBeInTheDocument();
-    expect(bestPlan.nextElementSibling).toHaveTextContent('1.226.104.586 đ');
+    expect(screen.getByText('Tổng chi phí toàn đội')).toBeInTheDocument();
+    expect(bestPlan.nextElementSibling).toHaveTextContent('1.235.959.954 đ');
+    expect(screen.queryByText('1.226.104.586 đ')).not.toBeInTheDocument();
     expect(screen.queryByText('1.166.104.586 đ')).not.toBeInTheDocument();
     expect(screen.queryByText(/Chi tiết lượt chạy|Điểm chọn phương án|Mã lượt|Đã tìm|Đã chạy/)).not.toBeInTheDocument();
-    expect(screen.queryByText('1.235.959.954 đ')).not.toBeInTheDocument();
     expect(screen.queryByText('1.100.000.000 đ')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Dừng và lấy phương án' }));
     expect(onStopAndTakeBest).toHaveBeenCalledTimes(1);
     rerender(<OptimizationJobProgressCard job={{ ...job, status: 'STOP_REQUESTED' }} onStopAndTakeBest={onStopAndTakeBest} />);
     expect(screen.getByRole('button', { name: /Đang chốt phương án/ })).toBeDisabled();
+  });
+
+  it('gắn nhãn phương án tạm khi Savings thiếu đơn và chỉ giảm khi điểm toàn đội giảm dù chi phí chuyến biến động', () => {
+    const { rerender } = render(<OptimizationJobProgressCard job={searching({
+      phase: 'P1_CONSTRUCT', hasVerifiedSolution: true, servedCount: 239, orderCount: 244,
+      bestScore: 580_000_000,
+    })} />);
+    expect(screen.getByText('Phương án tạm · Chưa xếp đủ đơn')).toBeInTheDocument();
+
+    rerender(<OptimizationJobProgressCard job={searching({
+      phase: 'ALNS', hasVerifiedSolution: true, servedCount: 244, orderCount: 244,
+      bestScore: 550_000_000,
+      bestCostWithLateness: { totalVnd: 537_540_402, latePenaltyVnd: 0, operationalLatePenaltyVnd: 0 },
+    })} />);
+    expect(screen.getByText('Phương án tốt nhất hiện tại')).toBeInTheDocument();
+    expect(screen.getByText('550.000.000 đ')).toBeInTheDocument();
+
+    rerender(<OptimizationJobProgressCard job={searching({
+      phase: 'ALNS', hasVerifiedSolution: true, servedCount: 244, orderCount: 244,
+      bestScore: 545_000_000,
+      bestCostWithLateness: { totalVnd: 550_996_674, latePenaltyVnd: 0, operationalLatePenaltyVnd: 0 },
+    })} />);
+    expect(screen.getByText('545.000.000 đ')).toBeInTheDocument();
+    expect(screen.queryByText('550.996.674 đ')).not.toBeInTheDocument();
   });
 
   it('hiển thị tổng đã gồm phạt tài chính theo phản hồi máy chủ', () => {

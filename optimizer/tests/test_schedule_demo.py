@@ -1148,6 +1148,24 @@ def test_rolling_seed_continues_day_one_with_remaining_order_on_day_two(tmp_path
     assert applied.plan == proposal.plan
     assert schedule_demo.get_rolling_snapshot(applied.snapshot_id, 'demo-user', source_job_id) == applied
 
+    # Reloading the web page imports the same candidate again.
+    reopened = api.post(f'{ENDPOINT}/rolling-seeds', json=payload.model_dump(mode='json'))
+    assert reopened.status_code == 200, reopened.text
+    fresh = schedule_demo.DemoScheduleResult.model_validate(reopened.json())
+    assert fresh.plan == day_one_result.plan
+    assert fresh.snapshot_id != day_one_result.snapshot_id
+    retry = replan_request.model_copy(update={'previous_snapshot_id': fresh.snapshot_id})
+    from unittest.mock import patch
+    with patch.object(schedule_demo, 'replan', wraps=schedule_demo.replan) as solve:
+        result = api.post(f'{ENDPOINT}/replan', json=retry.model_dump(mode='json'))
+        repeated = api.post(f'{ENDPOINT}/replan', json=retry.model_dump(mode='json'))
+        assert solve.call_count == 1
+    assert result.status_code == 200, result.text
+    assert repeated.json() == result.json()
+    assert result.json()['snapshot_id'] != str(proposal.snapshot_id)
+    assert result.json()['day'] == 2
+    assert schedule_demo.get_rolling_snapshot(applied.snapshot_id, 'demo-user', source_job_id) == applied
+
 
 def test_to_schedule_exports_3d_packing_without_service_windows():
     replay = load_replay('rolling_500_20_30')
@@ -1217,6 +1235,37 @@ def test_to_schedule_exports_3d_packing_without_service_windows():
     assert len(packing.steps) == 2
     assert len(packing.steps[0].placed_items) == len(order.items)
     assert packing.steps[1].placed_items == []
+
+
+def test_stopping_replan_keeps_active_suffix_stage_visible():
+    job = schedule_demo.DemoReplanJob(
+        owner_id='u1', snapshot_key=schedule_demo.uuid4(), day=2, step_index=2,
+        stage_title='Ghép đuôi xe', convergence={'phase': 'FINALIZING', 'has_verified_solution': True},
+    )
+    job.stop.set()
+    view = job.view(schedule_demo.uuid4())
+    assert view.status == 'STOP_REQUESTED'
+    assert view.progress.step_index == 2
+    assert view.progress.stage_title == 'Ghép đuôi xe'
+
+
+def test_replan_progress_enters_verification_on_backend_phase():
+    job = schedule_demo.DemoReplanJob(
+        owner_id='u1', snapshot_key=schedule_demo.uuid4(), day=2, step_index=1,
+        convergence={
+            'phase': 'POLISHING_3D', 'stagnant_sec': 80.02, 'patience_sec': 80.0,
+            'has_verified_solution': True, 'served_count': 130, 'best_operating_cost_vnd': 424_255_121,
+        },
+    )
+
+    pending = job.view(schedule_demo.uuid4())
+
+    assert pending.status == 'RUNNING'
+    assert pending.progress is not None
+    assert pending.progress.step_index == 3
+    assert pending.progress.phase == 'POLISHING_3D'
+    assert pending.progress.stagnant_sec == 80.02
+    assert pending.progress.best_operating_cost_vnd == 424_255_121
 
 
 def test_replan_two_pass_keeps_baseline_telemetry_and_clears_intermediate_converged():
@@ -1470,7 +1519,8 @@ def test_to_schedule_splits_saved_long_wait_segments_into_wait_and_daily_sleep()
     ]
 
 
-def test_replan_daily_switches_cleanly_to_baseline_when_joint_pass_finds_no_plan(monkeypatch):
+@pytest.mark.parametrize('stop_after_search', [False, True])
+def test_replan_daily_switches_cleanly_to_baseline_when_joint_pass_finds_no_plan(monkeypatch, stop_after_search):
     from types import SimpleNamespace
     from app.models import OptimizedRoute, SpatialValidationResult
     from test_benchmark_contract import comparison_request
@@ -1527,6 +1577,7 @@ def test_replan_daily_switches_cleanly_to_baseline_when_joint_pass_finds_no_plan
     issued = []
     progress_events = []
     convergence_events = []
+    stop = schedule_demo.Event()
 
     class FleetSolver:
         def __init__(self, request, *, cancel_event=None, stop_event=None, progress_callback=None):
@@ -1561,6 +1612,8 @@ def test_replan_daily_switches_cleanly_to_baseline_when_joint_pass_finds_no_plan
                     'patience_sec': 80.0,
                     'stagnant_sec': 0.0,
                 })
+            if stop_after_search:
+                stop.set()
             route = make_route(1, pairs(['wait-1', 'wait-2']), replay.window(2)[0])
             return SimpleNamespace(candidates=[SimpleNamespace(result=SimpleNamespace(routes=[route]))])
 
@@ -1568,26 +1621,35 @@ def test_replan_daily_switches_cleanly_to_baseline_when_joint_pass_finds_no_plan
                         lambda *, required_order_count, **kwargs: (3, 2) if required_order_count else (2, 1))
     monkeypatch.setattr(schedule_demo, 'MultiStartFleetOptimizer', FleetSolver)
     monkeypatch.setattr(schedule_demo, 'refine_plan_with_transfers', lambda _request, plan, **_: (plan, ()))
-    monkeypatch.setattr(schedule_demo, '_optimize_active_onboard_routes', lambda _replay, routes, *_, **__: (routes, set()))
+    editable = []
+
+    def capture_suffix(_replay, routes, day, orders, *args, **kwargs):
+        editable.extend(order.id for order in orders)
+        return routes, set()
+
+    monkeypatch.setattr(schedule_demo, '_optimize_active_onboard_routes', capture_suffix)
 
     result = schedule_demo.replan(
         replay,
         previous,
         2,
         (),
-        schedule_demo.DemoSolverSettings(max_time_seconds=30),
+        schedule_demo.DemoSolverSettings(max_time_seconds=600),
+        stop_event=stop,
         progress_hook=lambda stage, title, detail, cand_cnt=0: progress_events.append((stage, title, detail, cand_cnt)),
         convergence_hook=lambda payload: convergence_events.append(dict(payload)),
     )
 
     assert len(issued) == 2
     assert issued[0].first_verified_timeout_seconds is not None
-    assert 0.5 <= issued[0].first_verified_timeout_seconds <= 15.0
+    assert issued[0].safety_limit_seconds < 80
     assert issued[1].first_verified_timeout_seconds is None
 
+    assert 'released' in editable
+    assert not {'onboard', 'locked'}.intersection(editable)
     stage_one_counts = [cand for stage, _title, _detail, cand in progress_events if stage == 1]
     assert stage_one_counts == [3, 2]
-    assert convergence_events[0]['phase'] == 'FINDING_FIRST_SOLUTION'
+    assert convergence_events[0]['phase'] == 'EXPLORING'
     assert convergence_events[0]['patience_sec'] == 0.0
     assert convergence_events[-1]['phase'] == 'ALNS'
     assert convergence_events[-1]['has_verified_solution'] is True

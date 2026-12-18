@@ -6,9 +6,10 @@ import {
   Logger,
   Optional,
 } from '@nestjs/common';
-import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { InjectQueue, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Prisma } from '@prisma/client';
-import { Job, UnrecoverableError } from 'bullmq';
+import { Job, Queue, UnrecoverableError } from 'bullmq';
+import { belongsToQueue, optimizationQueueId } from './optimization-queue-scope';
 import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -29,6 +30,7 @@ import {
   OptimizationJobControlService,
   InvalidOptimizerResultException,
   OptimizerExecutionFailedException,
+  OptimizerTrackingLostException,
   OptimizerCompatibilityException,
 } from './optimization-job-control.service';
 import { extractCandidateCostBreakdown } from './optimizer-contract';
@@ -49,6 +51,7 @@ export class OptimizationProcessor extends WorkerHost {
     private readonly tripsService: TripsService,
     private readonly events: EventsGateway,
     @Optional() private readonly jobControl?: OptimizationJobControlService,
+    @InjectQueue(OPTIMIZATION_QUEUE) private readonly queue?: Queue,
   ) {
     super();
   }
@@ -62,6 +65,7 @@ export class OptimizationProcessor extends WorkerHost {
       include: { createdBy: true },
     });
     if (!optimizationJob || ['CANCELLED', 'CANCEL_REQUESTED', 'APPLIED'].includes(optimizationJob.status)) return;
+    if (!belongsToQueue(optimizationJob.parameters, this.queue && await optimizationQueueId(this.queue))) return;
 
     const snapshot = optimizationJob.requestSnapshot;
     const input = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) ? snapshot : {};
@@ -95,7 +99,13 @@ export class OptimizationProcessor extends WorkerHost {
         id: optimizationJob.id,
         OR: [
           { status: { in: ['PENDING', 'RETRYING'] } },
-          { status: 'RUNNING', leaseUntil: { lt: new Date() } },
+          // A stalled BullMQ delivery may reclaim preparation, never an in-flight search.
+          {
+            status: 'RUNNING', leaseUntil: { lt: new Date() },
+            OR: ['LOADING_INPUT', 'BUILDING_MATRIX'].map(stage => ({
+              parameters: { path: ['progress', 'stage'], equals: stage },
+            })),
+          },
         ],
       },
       data: {
@@ -154,6 +164,7 @@ export class OptimizationProcessor extends WorkerHost {
           },
           data: {
             parameters: progressParameters(update),
+            leaseUntil: new Date(Date.now() + OPTIMIZATION_LEASE_DURATION_MS),
           },
         });
         if (changed.count === 1) {
@@ -534,6 +545,7 @@ export class OptimizationProcessor extends WorkerHost {
   }
 
   private errorCode(error: unknown) {
+    if (error instanceof OptimizerTrackingLostException) return 'OPTIMIZER_TRACKING_LOST';
     if (error instanceof OptimizerExecutionFailedException) return 'OPTIMIZER_EXECUTION_FAILED';
     if (error instanceof InvalidOptimizerResultException) return 'OPTIMIZER_INVALID_RESULT';
     if (error instanceof OptimizerCompatibilityException) return 'OPTIMIZER_VERSION_MISMATCH';
