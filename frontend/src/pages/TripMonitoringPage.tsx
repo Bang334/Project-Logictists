@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Progress, Badge, Button, Card, Collapse, Empty, Input, Modal, Pagination, Popconfirm, Select, Space, Spin, Table, Tag, Typography } from 'antd';
+import { Alert, Progress, Badge, Button, Card, Collapse, Empty, Input, Modal, Pagination, Popconfirm, Popover, Select, Space, Spin, Table, Tag, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { ArrowLeftOutlined, CarOutlined, ClockCircleOutlined, FilterOutlined, ReloadOutlined, RightOutlined, UserOutlined } from '@ant-design/icons';
 import { useAuth } from '../context/AuthContext';
@@ -12,7 +12,7 @@ import { monitoringApi, MonitoringDetail, MonitoringEvents, MonitoringPage, Moni
 import HubMonitoringEvidence from '../components/HubMonitoringEvidence';
 import TripCosts from '../components/TripCosts';
 import TripDriverReplacement from '../components/TripDriverReplacement';
-import { TripFieldReports, TripPhotos } from '../components/TripFieldReports';
+import { TripFieldReports, StopPhotos } from '../components/TripFieldReports';
 import TripDriverIncidents from '../components/TripDriverIncidents';
 import { buildRouteProfile } from '../utils/geoSimulation';
 import { tripRouteProgress } from '../utils/tripRouteProgress';
@@ -164,13 +164,29 @@ function GpsWarning({ health }: { health: Health }) {
   </div>;
 }
 
-export function TripWarnings({ row }: { row:  { gpsHealth?: Health } & Pick<MonitoringRow, 'gpsStatus' | 'pendingDriverIncidentCount' | 'activeReportCount' | 'urgentReportCount'> }) {
+export function TripWarnings({ row, actions }: {
+  row: Pick<MonitoringRow, 'gpsStatus' | 'pendingDriverIncidentCount' | 'activeReportCount' | 'urgentReportCount'> & { gpsHealth?: Health };
+  actions?: React.ReactNode;
+}) {
+  const level = row.gpsHealth?.level;
   const warnings = [
     !row.gpsHealth && gpsWarning(row.gpsStatus),
     row.activeReportCount ? `${row.urgentReportCount ? 'Ưu tiên · ' : ''}${row.activeReportCount} sự cố chuyến chưa đóng` : null,
     row.pendingDriverIncidentCount ? `${row.pendingDriverIncidentCount} sự cố kiện` : null,
   ].filter(Boolean);
-  return <><GpsWarning health={row.gpsHealth} />{warnings.length ? <span className="trip-monitor-warning"><Badge status="error" />{warnings.join(' · ')}</span> : null}</>;
+  return <>
+    {level && level !== 'INACTIVE' && level !== 'OK' && (
+      <Popover trigger="click" content={<Space direction="vertical">
+        <GpsWarning health={row.gpsHealth} />
+        {actions}
+      </Space>}>
+        <Button type="text" size="small" aria-label="Xem cảnh báo GPS" style={{ alignSelf: 'flex-start' }}>
+          <Badge status={level === 'HIGH' || level === 'WARNING' ? 'error' : 'default'} text="GPS" />
+        </Button>
+      </Popover>
+    )}
+    {warnings.length ? <span className="trip-monitor-warning"><Badge status="error" />{warnings.join(' · ')}</span> : null}
+  </>;
 }
 
 export function TripPosition({ trip, canManage=false }: { canManage?: boolean; trip: Pick<MonitoringDetail, 'id' | 'status' | 'vehicle' | 'stops' | 'routeGeometry'> }) {
@@ -450,8 +466,7 @@ export default function TripMonitoringPage() {
   const scopeLabel = user?.branches.find(branch => branch.id === branchId)?.name
     ?? (isCompanyAdmin(user) ? 'Toàn công ty' : 'Các chi nhánh được cấp');
   const detailSections = [
-    ...(detail?.executionSource === 'HUB_WAREHOUSE' ? [{ id: 'trip-monitor-reports', label: 'Sự cố trong chuyến' },
-      { id: 'trip-monitor-photos', label: 'Ảnh tài xế' }] : []),
+    ...(detail?.executionSource === 'HUB_WAREHOUSE' ? [{ id: 'trip-monitor-reports', label: 'Sự cố trong chuyến' }] : []),
     { id: 'trip-monitor-route', label: 'Lộ trình' },
     ...(detail?.executionSource === 'HUB_WAREHOUSE' ? [{ id: 'trip-monitor-evidence', label: 'Giao nhận và sự cố kiện' }] : []),
     { id: 'trip-monitor-costs', label: 'Chi phí' },
@@ -467,9 +482,18 @@ export default function TripMonitoringPage() {
     </div> },
     { title: 'Xe / tài xế', key: 'resources', width: '17%', render: (_, row) => <div className="trip-monitor-cell">
       <strong>{row.vehicle.plateNumber}</strong>
-      {row.assignments.length ? row.assignments.map(assignment => <span key={assignment.id} className="trip-monitor-secondary">
+      {row.assignments.length ? row.assignments.map(assignment => <div key={assignment.id} className="trip-monitor-secondary">
         {assignment.driver.fullName}{' '}<span className="trip-monitor-assignment-state">· {status(assignment.status)}</span>
-      </span>) : <span className="trip-monitor-secondary">Chưa phân công</span>}
+        {operationalView && row.managingBranch && canRespond(row.managingBranch.id) &&
+          row.executionSource === 'HUB_WAREHOUSE' && row.status === 'DISPATCHED' && !row.actualStartTime &&
+          assignment.role === 'PRIMARY' && assignment.status === 'REJECTED' && assignment.rejectionReason &&
+          <div style={{ marginTop: 6 }}>
+            <TripDriverReplacement key={row.version} tripId={row.id} version={row.version}
+              rejectedDriverId={assignment.driver.id} onChange={refreshReports} onViewTrip={() => navigate('trip', row.id)}
+              pastStart={!!data && Date.parse(row.plannedStartTime) <= Date.parse(data.fetchedAt)}
+              context={{ tripNumber: row.tripNumber, driverName: assignment.driver.fullName, reason: assignment.rejectionReason }} />
+          </div>}
+      </div>) : <span className="trip-monitor-secondary">Chưa phân công</span>}
     </div> },
     { title: 'Trạng thái', dataIndex: 'status', width: '12%', render: (value: string) => <TripStatus value={value} /> },
     { title: 'Kế hoạch', key: 'planned', width: '13%', render: (_, row) => <TimeCell start={row.plannedStartTime} end={row.plannedEndTime} /> },
@@ -481,9 +505,8 @@ export default function TripMonitoringPage() {
     </div> },
     ...(dispatcher ? [{ title: 'Sự cố phát sinh', key: 'driver-incidents', width: 150,
       render: (_: unknown, row: MonitoringRow) => <div className="trip-monitor-cell">
-        <TripWarnings row={row} />
-        {row.managingBranch && canRespond(row.managingBranch.id) &&
-          <GpsActions health={row.gpsHealth} tripId={row.id} reload={refreshReports} />}
+        <TripWarnings row={row} actions={row.managingBranch && canRespond(row.managingBranch.id) &&
+          <GpsActions health={row.gpsHealth} tripId={row.id} reload={refreshReports} />} />
         {canConfirmIncident(row) && (row.pendingDriverIncidentCount ?? 0) > 0 &&
           <Button size="small" onClick={() => setIncidentTrip(row)}>Xác nhận ({row.pendingDriverIncidentCount})</Button>}
         {!(row.gpsHealth ? !['OK','INACTIVE'].includes(row.gpsHealth.level) : gpsWarning(row.gpsStatus)) && !row.activeReportCount && !row.pendingDriverIncidentCount && '—'}
@@ -547,10 +570,6 @@ export default function TripMonitoringPage() {
           <div><label htmlFor="trip-monitor-to">{dateFilterLabel} đến trước</label><Input id="trip-monitor-to" type="datetime-local" onChange={e => navigate('to', e.target.value ? new Date(e.target.value + '+07:00').toISOString() : undefined)} value={localDate(query.get('to'))} /></div>
         </>}
       </div>
-      {!error && data && ((data.gpsHighTotal ?? 0)+(data.gpsWarningTotal ?? 0)>0) && <Alert showIcon
-        type={data.gpsHighTotal ? 'error' : 'warning'}
-        message={'GPS · '+(data.gpsHighTotal ?? 0)+' chuyến ưu tiên liên hệ · '+(data.gpsWarningTotal ?? 0)+' chuyến cần kiểm tra'}
-        action={<Button size="small" onClick={()=>navigate('gpsAttention','true')}>Xem cảnh báo</Button>} />}
       <Table className="trip-monitor-table" rowKey="id" size="middle" tableLayout="fixed" dataSource={data?.items ?? []} columns={columns}
         scroll={{ x: 965 }} loading={busy && !data} locale={{ emptyText: !data && (!error || busy)
           ? <Typography.Text type="secondary" role="status">Đang tải danh sách chuyến…</Typography.Text>
@@ -613,16 +632,19 @@ export default function TripMonitoringPage() {
           <span>Phiên bản {detail.version}</span><span>Cập nhật lúc {time(detail.updatedAt)}</span><span>Tải dữ liệu lúc {time(detail.fetchedAt)}</span>
         </div>
         {rejectedDriver && <Alert type="warning" showIcon style={{ marginTop: 12 }}
-          message="Tài xế chính đã từ chối chuyến"
+          message="Cần phân công lại tài xế chính"
           description={rejectedDriver.rejectionReason}
           action={canReplace && <TripDriverReplacement key={`${detail.id}:${detail.version}:${rejectedDriver.id}`}
             tripId={detail.id} version={detail.version} rejectedDriverId={rejectedDriver.driver.id}
+            pastStart={Date.parse(detail.plannedStartTime) <= Date.parse(detail.fetchedAt)}
             onChange={() => setRefresh(n => n + 1)} onCancelTrip={requestTripCancellation} />} />}
         {detail.status === 'PLANNED' && detail.assignments.some(a => a.role === 'FORMER_PRIMARY') &&
           <Alert type="info" showIcon style={{ marginTop: 12 }} message="Đã lưu tài xế thay thế"
             description="Trưởng chi nhánh duyệt phiên bản kế hoạch mới trước khi điều phối viên phát hành lại. Cần rà soát dự toán cho tài xế mới nếu chuyến có dự toán." />}
         {awaitingDriver && !rejectedDriver && <Alert type="warning" showIcon
           message="Chờ tài xế chính nhận chuyến" />}
+        {canComplete && completion.error && <Alert type="error" showIcon message={completion.error}
+          action={<Button onClick={() => { completion.clearError(); setRefresh(n => n + 1); }}>Tải lại chuyến</Button>} />}
         <div className="trip-controls">
         {can('trips.plan') && canOpenTab(user, 'dispatch-manual', can, branchId) && <Button href="/dispatch-manual">Mở bàn điều phối</Button>}
         {canCancel && <>
@@ -638,16 +660,15 @@ export default function TripMonitoringPage() {
             <Input.TextArea aria-label="Lý do hủy chuyến" value={cancelReason} maxLength={2000} onChange={event => setCancelReason(event.target.value)} />
           </Modal>
         </>}
-        {canComplete && <div>
-          {completion.error && <Alert type="error" showIcon message={completion.error}
-            action={<Button onClick={() => { completion.clearError(); setRefresh(n => n + 1); }}>Tải lại chuyến</Button>} />}
+        {canComplete &&
           <Popconfirm title="Kết thúc chuyến và giải phóng xe, tài xế?" okText="Xác nhận kết thúc"
             disabled={completion.saving || !stopsReady || awaitingDriver} onConfirm={completeTrip}>
             <Button type="primary" loading={completion.saving} disabled={!stopsReady || awaitingDriver}>Kết thúc chuyến</Button>
-          </Popconfirm>
-          {!stopsReady && <Typography.Paragraph type="secondary">Cần hoàn tất bàn giao, xác nhận rời từng điểm và đến điểm kết thúc.</Typography.Paragraph>}
-        </div>}
+          </Popconfirm>}
         </div>
+        {canComplete && !stopsReady && <Typography.Paragraph className="trip-controls-hint" type="secondary">
+          Cần hoàn tất bàn giao, xác nhận rời từng điểm và đến điểm kết thúc.
+        </Typography.Paragraph>}
       </Card>
       {detail.executionSource === 'HUB_WAREHOUSE' && <div className="trip-monitor-section" id="trip-monitor-reports" tabIndex={-1}>
         <TripFieldReports key={detail.id} tripId={detail.id} revision={refresh} canRespond={canRespond} onChanged={refreshReports}/>
@@ -666,7 +687,7 @@ export default function TripMonitoringPage() {
           ]} />,
       }]} /> : null}
       {!detail.stops.length && <Empty description="Chưa có điểm dừng" />}
-      <Collapse items={detail.stops.map(stop => {
+      <Collapse key={detail.id} destroyOnHidden items={detail.stops.map(stop => {
         const timing = stop.timing && timingLabels[stop.timing.status];
         return { key: stop.id, label: <Space wrap>
           <span>{stop.sequence}. {stop.address} · {status(stop.status)}</span>
@@ -696,11 +717,10 @@ export default function TripMonitoringPage() {
             <Space wrap>{result.deliveryAttempt.podFiles.map(file => <Button key={file.id} disabled={file.uploadStatus !== 'UPLOADED' || !!file.discardedAt} onClick={() => setPod(file)}>{file.discardedAt ? 'POD không còn khả dụng' : file.uploadStatus === 'UPLOADED' ? 'Mở POD đã xác minh' : `POD: ${status(file.uploadStatus)}`}</Button>)}</Space>
           </div>)}
         </Card>)}
+        {detail.executionSource === 'HUB_WAREHOUSE' &&
+          <StopPhotos tripId={detail.id} stopId={stop.id} sequence={stop.sequence} revision={refresh} />}
       </> }; })} />
       {detail.executionSource === 'HUB_WAREHOUSE' && <>
-        <div id="trip-monitor-photos" className="trip-monitor-section" tabIndex={-1}>
-          <TripPhotos key={'photos-'+detail.id} detail={detail} revision={refresh}/>
-        </div>
         <div id="trip-monitor-evidence" className="trip-monitor-section" tabIndex={-1}>
           <HubMonitoringEvidence key={detail.id} detail={detail} reload={refreshReports} openPod={setPod} />
         </div>

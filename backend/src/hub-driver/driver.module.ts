@@ -1,3 +1,4 @@
+import { AssignmentExpiry } from './assignment-expiry';
 import { GpsAlertController } from './gps-alert.controller';
 import { GpsAlerts } from '../trip-monitoring/gps-alerts';
 import { TripIncidentInboxController, TripMonitoringController } from './trip-monitoring.controller';
@@ -14,6 +15,6 @@ import { PrivateDriverProofStorage } from './private-proof-storage';
 @Module({
   imports: [AuthModule, PrismaModule, HubModule],
   controllers: [GpsAlertController, HubDriverController, TripMonitoringController, TripIncidentInboxController],
-  providers: [GpsAlerts, TripMonitoringService, HubDriverService, HubCommandService, PrivateDriverProofStorage],
+  providers: [AssignmentExpiry, GpsAlerts, TripMonitoringService, HubDriverService, HubCommandService, PrivateDriverProofStorage],
 })
 export class HubDriverModule {}

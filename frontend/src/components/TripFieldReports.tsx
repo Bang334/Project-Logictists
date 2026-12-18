@@ -1,8 +1,8 @@
 import { isAxiosError } from 'axios';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Input, Modal, Pagination, Select, Space, Spin, Table, Tag } from 'antd';
+import { Alert, Button, Input, Modal, Pagination, Select, Space, Spin, Tag } from 'antd';
 import { CameraOutlined, WarningOutlined } from '@ant-design/icons';
-import { monitoringApi, type MonitoringDetail, type TripReport } from '../api/monitoring';
+import { monitoringApi, type TripReport } from '../api/monitoring';
 import { useHubMutation, useHubResource } from '../utils/useHubResource';
 
 const time = (value:string) => new Date(value).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'short'});
@@ -21,14 +21,15 @@ function photoError(error: unknown) {
   }
 }
 
-export function ProofButton({tripId,proof}:{tripId:string;proof?:{id:string;capturedAt:string;isCurrent?:boolean}|null}) {
+export function ProofButton({tripId,proof,preview}:{tripId:string;preview?:string;proof?:{id:string;capturedAt:string;isCurrent?:boolean}|null}) {
   const [open,setOpen]=useState(false);
   const [url,setUrl]=useState('');
   const [error,setError]=useState('');
   const [attempt,retry]=useState(0);
   const id=proof?.id;
+  const load = open || !!preview;
   useEffect(()=>{
-    if(!open || !id) return;
+    if(!load || !id) return;
     const controller = new AbortController();
     let src:string|undefined;
     setError('');
@@ -39,61 +40,81 @@ export function ProofButton({tripId,proof}:{tripId:string;proof?:{id:string;capt
       setUrl(src);
     }).catch((cause: unknown)=>{if(!controller.signal.aborted) setError(photoError(cause));});
     return ()=>{controller.abort(); if(src) URL.revokeObjectURL(src);};
-  },[open,id,tripId,attempt]);
+  },[load,id,tripId,attempt]);
   if(!proof) return proof===null ? <span>Không đính kèm ảnh</span> : null;
+  const failure = <Alert type="error" showIcon message={error}
+    action={<Button onClick={()=>retry(n=>n+1)}>Thử lại</Button>}/>;
+  const unreadable = () => setError('Trình duyệt không đọc được định dạng ảnh này.');
   return <>
-    <Button size="small" icon={<CameraOutlined />} onClick={()=>setOpen(true)}>Xem ảnh</Button>
-    <Modal open={open} footer={null} onCancel={()=>{setOpen(false);setUrl('');}} width={760}
-      title={(proof.isCurrent===false?'Ảnh đã thay thế · ':'Ảnh tài xế · ')+time(proof.capturedAt)}>
-      {error ? <Alert type="error" showIcon message={error}
-        action={<Button onClick={()=>retry(n=>n+1)}>Thử lại</Button>}/> :
-        url ? <img alt="Ảnh kiện hàng do tài xế chụp" src={url} style={{width:'100%',maxHeight:'70vh',objectFit:'contain'}} onError={()=>setError('Trình duyệt không đọc được định dạng ảnh này.')}/> : <Spin/>}
+    {preview ? error ? failure : url ?
+      <button type="button" className="trip-proof-preview" onClick={()=>setOpen(true)} aria-label={'Phóng to ' + preview}>
+        <img src={url} alt={preview} onError={unreadable}/>
+      </button> : <Spin/> :
+      <Button size="small" icon={<CameraOutlined />} onClick={()=>setOpen(true)}>Xem ảnh</Button>}
+    <Modal open={open} footer={null} onCancel={()=>{setOpen(false);if(!preview)setUrl('');}} width={760}
+      title={(preview || (proof.isCurrent===false?'Ảnh đã thay thế':'Ảnh tài xế'))+' · '+time(proof.capturedAt)}>
+      {error ? failure : url ? <img alt={preview || 'Ảnh kiện hàng do tài xế chụp'} src={url}
+        style={{width:'100%',maxHeight:'70vh',objectFit:'contain'}} onError={unreadable}/> : <Spin/>}
     </Modal>
   </>;
 }
 
-export function TripPhotos({detail,revision}:{detail:MonitoringDetail;revision:number}) {
+export function StopPhotos({tripId,stopId,sequence,revision}:{
+  tripId:string; stopId:string; sequence:number; revision:number;
+}) {
   const [page,setPage]=useState(1);
-  const [stopId,stop]=useState<string>();
   const [kind,setKind]=useState<string>();
   const [history,setHistory]=useState(false);
   const action=kind==='INCIDENT' ? undefined : kind;
   const purpose=kind==='INCIDENT' ? 'INCIDENT' : kind ? 'HANDOVER' : undefined;
   const [packageCode,search]=useState('');
-  const photos=useHubResource(useCallback(()=>monitoringApi.photos(detail.id,{page,pageSize:8,stopId,action,purpose,view:history?'HISTORY':undefined,packageCode:packageCode||undefined}),
-    [detail.id,page,stopId,action,purpose,history,packageCode]),revision);
-  return <Card className="field-photos" title="Ảnh tài xế" extra={<Button loading={photos.loading} onClick={photos.reload}>Tải lại</Button>}>
-    <Space wrap style={{marginBottom:16}}>
-      <Select placeholder="Tất cả điểm" aria-label="Điểm ghé" style={{width:230}} allowClear value={stopId}
-        options={detail.stops.map(s=>({value:s.id,label:'Điểm '+s.sequence+' · '+s.address}))} onChange={v=>{stop(v);setPage(1);}}/>
-      <Select placeholder="Tất cả loại ảnh" aria-label="Loại ảnh" style={{width:185}} allowClear value={kind}
-        options={[{value:'LOAD',label:'Nhận hàng'},{value:'UNLOAD',label:'Bàn giao'},{value:'INCIDENT',label:'Báo hư hỏng'}]}
-        onChange={v=>{setKind(v);setPage(1);}}/>
+  const pageSize=4;
+  const photos=useHubResource(useCallback(()=>monitoringApi.photos(tripId,{page,pageSize,stopId,action,purpose,
+    view:history?'HISTORY':undefined,packageCode:packageCode||undefined}),
+    [tripId,page,stopId,action,purpose,history,packageCode]),revision);
+  const filtered=!!(kind || packageCode || history);
+  return <section aria-label={'Ảnh bằng chứng tại điểm '+sequence}>
+    <Space wrap>
+      <strong><CameraOutlined /> Ảnh bằng chứng</strong>
+      <Button loading={photos.loading} onClick={photos.reload}>Tải lại</Button>
       <Button aria-pressed={history} type={history?'primary':'default'} onClick={()=>{setHistory(!history);setPage(1);}}>
         {history?'Ẩn ảnh đã thay thế':'Xem cả ảnh đã thay thế'}
       </Button>
+      {(filtered || (photos.data?.total ?? 0)>pageSize) && <>
+      <Select placeholder="Tất cả loại ảnh" aria-label="Loại ảnh" style={{width:185}} allowClear value={kind}
+        options={[{value:'LOAD',label:'Nhận hàng'},{value:'UNLOAD',label:'Bàn giao'},{value:'INCIDENT',label:'Báo hư hỏng'}]}
+        onChange={v=>{setKind(v);setPage(1);}}/>
       <Input.Search maxLength={100} aria-label="Tìm mã kiện" placeholder="Tìm mã kiện" allowClear onSearch={v=>{search(v.trim());setPage(1);}}/>
+      </>}
     </Space>
-    {photos.error && <Alert type="error" message={photos.error}/>}
-    <Table rowKey="id" size="small" loading={photos.loading} dataSource={photos.data?.items??[]} scroll={{x:860}}
-      locale={{emptyText:photos.error?null:'Chưa có ảnh phù hợp'}} pagination={{current:page,total:photos.data?.total,pageSize:8,onChange:setPage,showSizeChanger:false,hideOnSinglePage:true}}
-      columns={[
-        {title:'Điểm / loại ảnh',width:165,render:(_,r)=><Space direction="vertical" size={4}>
-          <strong>Điểm {r.sequence}</strong>
-          {r.purpose==='INCIDENT'?<Tag color="volcano">Báo hư hỏng</Tag>:r.action==='LOAD'
-            ?<Tag color="blue">Nhận hàng</Tag>:<Tag color="cyan">Bàn giao</Tag>}
-          {!r.isCurrent && <Tag>Đã thay thế</Tag>}
-        </Space>},
-        {title:'Kiện hàng / tài xế',render:(_,r)=><><strong>{r.packageCode}</strong><div>{r.driverName}</div></>},
-        {title:'Thời gian',width:225,render:(_,r)=><>Chụp · {time(r.capturedAt)}<div>Đã tải · {r.uploadedAt?time(r.uploadedAt):'Chưa ghi nhận'}</div></>},
-        {title:'Báo hư hỏng',render:(_,r)=>r.incidentEvents.length ? r.incidentEvents.map(e=><div key={e.id}>
-          <strong>Ghi nhận · {time(e.occurredAt)}</strong>
-          {e.observedAt && <div>Phát hiện · {time(e.observedAt)}</div>}
-          <div style={{overflowWrap:'anywhere'}}>{e.note}</div>
-        </div>) : '—'},
-        {title:'Ảnh',width:125,render:(_,r)=><ProofButton tripId={detail.id} proof={r}/>},
-      ]} />
-  </Card>;
+    {photos.error ? <Alert type="error" message={photos.error}/> : photos.loading ? <Spin/> :
+      photos.data && (photos.data.total===0 ?
+        <p>{filtered?'Chưa có ảnh phù hợp':'Chưa có ảnh tại điểm này.'}</p> :
+        <div className="trip-proof-grid">
+          {photos.data.items.map(r=>{
+            const actionLabel=r.action==='LOAD'?'Nhận hàng':'Bàn giao';
+            const label=r.purpose==='INCIDENT'?'Báo hư hỏng khi '+actionLabel.toLowerCase():actionLabel;
+            return <figure key={r.id}>
+              <ProofButton tripId={tripId} proof={r} preview={`Điểm ${sequence} · ${label} · ${r.packageCode}${r.isCurrent?'':' · Đã thay thế'}`}/>
+              <figcaption>
+                <Tag color={r.purpose==='INCIDENT'?'volcano':'blue'}>{label}</Tag>
+                {!r.isCurrent && <Tag>Đã thay thế</Tag>}
+                <strong>{r.packageCode}</strong>
+                <div>{r.driverName} · Chụp {time(r.capturedAt)}</div>
+                <small>Đã tải lên · {r.uploadedAt?time(r.uploadedAt):'Chưa ghi nhận'}</small>
+                {r.incidentEvents.map(e=><div key={e.id}>
+                  Ghi nhận · {time(e.occurredAt)}
+                  {e.observedAt && <div>Phát hiện · {time(e.observedAt)}</div>}
+                  <div>{e.note}</div>
+                </div>)}
+              </figcaption>
+            </figure>;
+          })}
+        </div>)}
+    {photos.data && photos.data.total>pageSize &&
+      <Pagination size="small" current={page} total={photos.data.total} pageSize={pageSize}
+        onChange={setPage} showSizeChanger={false}/>}
+  </section>;
 }
 
 type ReportProps = {

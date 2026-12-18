@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { monitoringApi } from '../api/monitoring';
 import { TripPosition, TripWarnings } from '../pages/TripMonitoringPage';
@@ -12,6 +12,25 @@ vi.mock('../components/MapboxMap', () => ({
   default: ({ markers }: { markers: { latitude: number }[] }) => <span>{markers[0]?.latitude}</span>,
 }));
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
+
+it('keeps the GPS row compact until the dispatcher opens the warning', async () => {
+  const asOf = '2026-12-18T15:00:00Z';
+  const row = {
+    gpsStatus: 'MISSING' as const, activeReportCount: 0, pendingDriverIncidentCount: 0, urgentReportCount: 0,
+    gpsHealth: {
+      level: 'HIGH' as const, asOf, ageSec: 720, lastMeasuredAt: null, lastReceivedAt: null,
+      legStartedAt: '2026-12-18T14:48:00Z', sessionState: 'ACTIVE', reason: null,
+      alertId: 'a', version: 1, lastReminderAt: asOf, driverSeenAt: null, dispatcherAckAt: null,
+    },
+  };
+  const { container } = render(<TripWarnings row={row} actions={<button>Tiếp nhận</button>} />);
+  expect(container.textContent).toBe('GPS');
+  expect(container.querySelector('.ant-badge-status-error')).toBeTruthy();
+  expect(screen.queryByText('Tiếp nhận')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Xem cảnh báo GPS' }));
+  expect(await screen.findByText(/12 phút chưa cập nhật/)).toBeTruthy();
+  expect(screen.getByText('Tiếp nhận')).toBeTruthy();
+});
 
 it('shows unresolved reports and missing fixes, clearing the dot when recovered', () => {
   const row = { gpsStatus: 'MISSING' as const, activeReportCount: 1, pendingDriverIncidentCount: 2, urgentReportCount: 0 };
@@ -48,16 +67,19 @@ it('reloads only the selected trip on a GPS event, polls and stops after unmount
   expect(gps).toHaveBeenCalledTimes(3);
 });
 
-it('prioritizes leg health over legacy stale GPS without hiding incidents', () => {
+it('prioritizes leg health over legacy stale GPS without hiding incidents', async () => {
   const row = { gpsStatus:'STALE' as const, activeReportCount:0, pendingDriverIncidentCount:0, urgentReportCount:0 };
   const asOf = new Date().toISOString();
   const reading = {alertId:null,version:null,driverSeenAt:null,dispatcherAckAt:null,lastReminderAt:null,asOf,legStartedAt:asOf,sessionState:'ACTIVE',lastMeasuredAt:null,lastReceivedAt:null,reason:'NO_SAMPLE'};
   const view = render(<TripWarnings row={{...row,gpsHealth:{...reading,level:'WARNING',ageSec:300}}}/>);
-  expect(view.container.querySelector('.ant-badge-status-warning')).toBeTruthy();
-  expect(screen.getByText(/5 phút chưa cập nhật/)).toBeTruthy();
+  expect(view.container.textContent).toBe('GPS');
+  expect(view.container.querySelector('.ant-badge-status-error')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Xem cảnh báo GPS' }));
+  expect(await screen.findByText(/5 phút chưa cập nhật/)).toBeTruthy();
+  expect(document.querySelector('.ant-popover .ant-badge-status-warning')).toBeTruthy();
   view.rerender(<TripWarnings row={{...row,gpsHealth:{...reading,level:'HIGH',ageSec:600}}}/>);
   expect(view.container.querySelector('.ant-badge-status-error')).toBeTruthy();
-  expect(screen.getByText('Ưu tiên liên hệ tài xế')).toBeTruthy();
+  expect(await screen.findByText('Ưu tiên liên hệ tài xế')).toBeTruthy();
   view.rerender(<TripWarnings row={{...row,gpsHealth:{level:'INACTIVE',asOf}}}/>);
   expect(view.container.textContent).toBe('');
   view.rerender(<TripWarnings row={{...row,activeReportCount:1,gpsHealth:{level:'INACTIVE',asOf}}}/>);

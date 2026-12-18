@@ -12,6 +12,7 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
   configure();
   // The fixture controls scan timing explicitly, independent of the local demo worker.
   process.env.TMS_GPS_ALERT_WORKER = 'false';
+  process.env.TMS_ASSIGNMENT_EXPIRY_WORKER = 'false';
   process.env.DRIVER_PROOF_SUPABASE_URL = '';
   process.env.DRIVER_PROOF_SUPABASE_KEY = '';
   process.env.DRIVER_PROOF_STORAGE_ROOT = await mkdtemp(join(tmpdir(), 'tv3-proof-qa-'));
@@ -485,6 +486,44 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
     assert.deepEqual(await request(route+'/proof-history/'+evidence.evidenceId+'/content',200,fresh),pixels);
     await request(route+'/proof-history/'+evidence.evidenceId+'/content',404,other.token);
     await request(startRoute,409,fresh,acceptedVersion);
+    const { AssignmentExpiry, responseExpired } = require('../dist/src/hub-driver/assignment-expiry');
+    const expiry = app.get(AssignmentExpiry);
+    assert.equal(responseExpired(from, new Date(+from + 1799999)), false);
+    assert.equal(responseExpired(from, new Date(+from + 1800000)), true);
+    const offer = await db.trip.create({data:{
+      tripNumber:'TV3-EXP-'+randomUUID(), managingBranchId:branch.id, vehicleId:vehicle.id,
+      status:'DISPATCHED', plannedStartTime:from, plannedEndTime:to,
+      stops:{create:{...at(origin),sequence:1,stopType:'PICKUP',tasks:{create:{
+        orderId:order.id,action:'LOAD',plannedQuantity:1,
+      }}}},
+      assignments:{create:{driverId, startTime:from, endTime:to}},
+    },include:{assignments:true}});
+    const pending = offer.assignments[0];
+    const reservation = {tripId:offer.id, startsAt:from, endsAt:to, status:'ACTIVE'};
+    const held = await db.resourceReservation.create({data:{...reservation,driverId}});
+    const truck = await db.resourceReservation.create({data:{...reservation,vehicleId:vehicle.id}});
+    assert.equal(await expiry.scan(),0);
+    await db.driverAssignment.update({where:{id:pending.id},data:{offeredAt:new Date(Date.now()-1801000)}});
+    const late = await request('/hub/driver/assignments/'+offer.id+'/'+pending.id+'/response',409,fresh,{
+      decision:'ACCEPT',expectedTripVersion:offer.version,expectedAssignmentVersion:pending.version,
+    });
+    assert.equal(late.code,'ASSIGNMENT_RESPONSE_NOT_ALLOWED');
+    await request('/hub/trips/'+offer.id+'/accept',409,fresh,{version:offer.version});
+    await db.$transaction(async tx=>{
+      await tx.$queryRaw`SELECT id FROM trips WHERE id=${offer.id} FOR UPDATE`;
+      assert.equal(await expiry.scan(),0);
+    });
+    assert.deepEqual((await Promise.all([expiry.scan(),expiry.scan()])).sort(),[0,1]);
+    const expired = await db.driverAssignment.findUniqueOrThrow({where:{id:pending.id}});
+    assert.equal(expired.status,'REJECTED');
+    assert.equal(expired.version,pending.version+1);
+    assert.match(expired.rejectionReason,/30 phút/);
+    assert.ok(expired.respondedAt);
+    assert.equal((await db.resourceReservation.findUniqueOrThrow({where:{id:held.id}})).status,'RELEASED');
+    assert.equal((await db.resourceReservation.findUniqueOrThrow({where:{id:truck.id}})).status,'ACTIVE');
+    assert.equal((await db.trip.findUniqueOrThrow({where:{id:offer.id}})).status,'DISPATCHED');
+    assert.equal(await db.auditLog.count({where:{entityId:pending.id,action:'DRIVER_ASSIGNMENT_EXPIRED'}}),1);
+    assert.equal(await db.outboxEvent.count({where:{aggregateId:offer.id,eventType:'HUB_TRIP_UPDATED'}}),1);
   } finally {
     if (app) await app.close();
     await db.$disconnect();

@@ -158,7 +158,8 @@ export class MonitoringService {
         const own = stops.filter(s => s.tripId === t.id);
         const packages = new Set(own.flatMap(s => s.tasks.flatMap(task => task.packageId || task.allocation?.packageId ? [task.packageId || task.allocation?.packageId] : [])));
         const deliveredCount = hubIds.includes(t.id) ? new Set(received.filter(r => r.tripId === t.id).map(r => r.packageId)).size : new Set(delivered.filter(r => r.stopTask.tripStop.tripId === t.id && r.deliveryAttempt.tripStopId === r.stopTask.tripStop.id && r.packageId === (r.stopTask.packageId || r.stopTask.allocation?.packageId)).map(r => r.packageId)).size;
-        return { ...t, gpsHealth: levels.get(t.id), gpsStatus: gpsStatus(t, fixes.get(t.id), now), stopCount: own.length, completedStopCount: own.filter(s => s.status === 'COMPLETED').length, packageCount: packages.size, deliveredCount,
+        return { ...t, executionSource: hubIds.includes(t.id) ? 'HUB_WAREHOUSE' : undefined,
+          gpsHealth: levels.get(t.id), gpsStatus: gpsStatus(t, fixes.get(t.id), now), stopCount: own.length, completedStopCount: own.filter(s => s.status === 'COMPLETED').length, packageCount: packages.size, deliveredCount,
           activeReportCount: reports.filter(r=>r.tripId===t.id).reduce((n,r)=>n+r._count,0),
           urgentReportCount: reports.filter(r=>r.tripId===t.id && (r.kind==='ACCIDENT'||r.continuation==='STOP_REQUIRED')).reduce((n,r)=>n+r._count,0),
           pendingDriverIncidentCount: own.reduce((sum, stop) => sum + stop._count.hubIncidents, 0) };

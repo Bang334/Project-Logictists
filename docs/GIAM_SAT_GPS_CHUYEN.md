@@ -1,6 +1,6 @@
 # Giám sát GPS trên Web
 
-Danh sách Giám sát chuyến hiển thị cảnh báo GPS trong cột **Sự cố phát sinh** cho điều phối viên và cạnh mã chuyến cho các vai trò xem khác. Banner đếm các chuyến WARNING và HIGH trong phạm vi được cấp theo bộ lọc chuyến, trước phân trang. Chọn Xem cảnh báo để đưa HIGH lên đầu. Sự cố chuyến hoặc kiện chưa đóng vẫn có chấm đỏ riêng khi GPS phục hồi.
+Danh sách Giám sát chuyến hiển thị GPS trong cột **Sự cố phát sinh** cho điều phối viên và cạnh mã chuyến cho các vai trò xem khác. Chấm đỏ báo WARNING hoặc HIGH, chấm xám báo WATCH hoặc UNKNOWN. Bấm **GPS** để xem chi tiết và thao tác theo quyền. Dùng bộ lọc **Cần kiểm tra GPS** để xem các chuyến có cảnh báo. Sự cố chuyến hoặc kiện chưa đóng vẫn có chấm đỏ riêng khi GPS phục hồi.
 
 ## Trạng thái theo chặng
 

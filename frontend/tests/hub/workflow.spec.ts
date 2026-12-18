@@ -1552,8 +1552,8 @@ test('dispatcher closes an eligible trip after reviewing the recorded depot arri
       executionSource: 'HUB_WAREHOUSE', warehouseReceipts: [], stops: [
         { id: 'pickup', sequence: 1, stopType: 'PICKUP', address: 'Kho nguồn', status: 'COMPLETED', plannedArrivalTime: stamp,
           plannedDepartureTime: stamp, actualArrivalTime: stamp, actualDepartureTime: stamp, tasks: [] },
-        { id: 'end', sequence: 2, stopType: 'DEPOT_END', address: 'Kho kết thúc', status: 'COMPLETED', plannedArrivalTime: stamp,
-          plannedDepartureTime: null, actualArrivalTime: stamp, actualDepartureTime: null, tasks: [] },
+        { id: 'end', sequence: 2, stopType: 'DEPOT_END', address: 'Kho kết thúc', status: accepted ? 'COMPLETED' : 'PENDING', plannedArrivalTime: stamp,
+          plannedDepartureTime: null, actualArrivalTime: accepted ? stamp : null, actualDepartureTime: null, tasks: [] },
       ],
     } });
   });
@@ -1574,7 +1574,13 @@ test('dispatcher closes an eligible trip after reviewing the recorded depot arri
     await expect(overview.getByText('TRIP-0D6A6921-934D-4802-A98C-E6C67661DD31')).toBeVisible();
   }
   await page.setViewportSize({ width: 1280, height: 900 });
-  await expect(page.getByRole('button', { name: 'Kết thúc chuyến', exact: true })).toBeDisabled();
+  const completion = overview.getByRole('button', { name: 'Kết thúc chuyến', exact: true });
+  await expect(completion).toBeDisabled();
+  await expect(overview.getByText('Cần hoàn tất bàn giao, xác nhận rời từng điểm và đến điểm kết thúc.')).toBeVisible();
+  const dispatch = await overview.getByRole('link', { name: 'Mở bàn điều phối' }).boundingBox();
+  const finish = await completion.boundingBox();
+  expect(dispatch?.y).toBe(finish?.y);
+  expect(dispatch?.height).toBe(finish?.height);
   accepted = true;
   await page.reload();
   await expect(page.getByText('Chờ tài xế chính nhận chuyến', { exact: true })).toHaveCount(0);

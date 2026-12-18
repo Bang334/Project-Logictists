@@ -905,11 +905,15 @@ Migration thêm cột duyệt nullable và danh mục vai trò. Chuyến đã ph
 
 ### Thay tài xế khi từ chối chuyến đã phát hành (13/12/2026)
 
+**Cập nhật 19/12/2026 — hạn nhận chuyến liên kho.** Tài xế chính có 30 phút kể từ `offeredAt` khi phát hành hoặc phân công lại. Từ đúng phút thứ 30, hai API nhận chuyến chặn phản hồi muộn bằng HTTP 409. Backend tự chuyển phân công chưa phản hồi sang `REJECTED`, ghi lý do quá hạn, giải phóng lịch tài xế và thông báo cho Web qua outbox. Chuyến vẫn ở `DISPATCHED`, giữ nguyên xe, đơn và quy trình thay tài xế. Không ghi nhận đây là hành động thủ công của tài xế.
+
+Đặt `TMS_ASSIGNMENT_EXPIRY_WORKER=true` trong `backend/.env` trên một Backend dùng chung và tạo lại container Backend. Tác vụ quét khi khởi động và 30 giây sau mỗi lượt, kể cả phân công cũ đã quá hạn. Phân công đang khóa được xét lại ở lượt sau. Nếu lịch giữ không khớp, giao dịch hoàn tác và ghi lỗi để đối soát. Xem nhật ký `DRIVER_ASSIGNMENT_EXPIRED` theo mã phân công. Cờ này độc lập với worker GPS. Khi tắt worker, API vẫn chặn nhận muộn.
+
 **Nghiệp vụ đã chốt.** Áp dụng khi tài xế chính từ chối chuyến đã phát hành trước khi xe khởi hành. Hệ thống lưu thời điểm, lý do từ chối và giải phóng lịch giữ của tài xế đã từ chối.
 
 - App tài xế nhận chuyến từ lúc Điều phối viên phát hành. Kho chỉ được xác nhận lần rời đầu tiên khi tài xế chính đã nhận chuyến. Khi tài xế nhận hoặc từ chối, Web tải lại trạng thái chuyến và điểm kho từ server.
 - Giờ giao chuyến cho tài xế chính được ghi tại lần phát hành phiên bản đó. Web dùng cùng mã yêu cầu khi kiểm tra lại một lệnh phát hành bị mất phản hồi.
-- Web Admin đề xuất tài xế đủ điều kiện cho chuyến. Hệ thống kiểm tra hạng bằng, lịch làm việc, thời gian nghỉ, xung đột lịch và khả năng đến kho nhận xe đúng giờ.
+- Tại Giám sát chuyến, điều phối viên có quyền phát hành chọn **Thay tài xế** trong cột **Xe / tài xế** hoặc mở chi tiết chuyến. Web gợi ý tài xế sau khi kiểm tra hạng bằng, lịch làm việc, thời gian nghỉ, xung đột lịch và khả năng đến kho nhận xe đúng giờ. Nếu đã quá giờ khởi hành, chọn **Xem cách xử lý** để rà soát chuyến trước khi lập lại kế hoạch. Hệ thống không tự chọn tài xế thay thế.
 - Điều phối viên chọn tài xế thay thế. Hệ thống kiểm tra lại điều kiện tại thời điểm chọn. Khi tài xế thay thế đáp ứng lịch hiện tại, giữ mã chuyến, xe, đơn hàng và tuyến. Trưởng chi nhánh duyệt phiên bản đã đổi tài xế, Điều phối viên phát hành lại và tài xế mới phản hồi trên app.
 - Nếu danh sách trống, Web Admin báo **Chưa có tài xế phù hợp với lịch chuyến**. Với chuyến đủ điều kiện hủy, Điều phối viên hủy chuyến để các kiện đủ điều kiện về hàng chờ rồi lập kế hoạch mới cho các đơn bị ảnh hưởng. Nếu hàng đã lên xe, đối soát và xử lý hàng thực tế trước khi thay đổi chuyến.
 - Danh sách ưu tiên người đủ điều kiện có thời gian di chuyển đến kho ngắn hơn, theo điểm sẵn sàng trong ca. Dự toán đã duyệt của tài xế trước đó thuộc về phiên bản cũ. Điều phối viên có thể nhập lại dự toán của phiên bản mới trước khi Trưởng chi nhánh duyệt.

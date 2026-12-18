@@ -1,3 +1,4 @@
+import { assignmentResponseTime } from '../hub-driver/assignment-expiry';
 import { isHubOrder } from '../orders/hub-order-mode';
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
@@ -93,7 +94,7 @@ export class HubExecutionService {
       if (assignment.status === 'ACCEPTED') {
         return hubJson({ id: tripId, version: trip.version, assignmentId: assignment.id, status: assignment.status, respondedAt: assignment.respondedAt });
       }
-      const respondedAt = new Date();
+      const respondedAt = await assignmentResponseTime(tx, assignment.offeredAt);
       const updatedAssignment = await tx.driverAssignment.updateMany({
         where: { id: assignment.id, status: 'ASSIGNED', version: assignment.version },
         data: { status: 'ACCEPTED', respondedAt, version: { increment: 1 } },

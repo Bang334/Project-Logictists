@@ -917,6 +917,10 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         const tripEvents = { aggregateId: trip.id, eventType: { in: ['HUB_TRIP_UPDATED', 'WAREHOUSE_UPDATED'] } };
         const priorEventIds = (await db.outboxEvent.findMany({ where: tripEvents, select: { id: true } })).map(event => event.id);
         await call(response, originalToken, { ...reject, reason }, 201);
+        const listed = await call('/trip-monitoring?search=' + encodeURIComponent(trip.tripNumber), dispatcher, undefined, 200, undefined, 'GET');
+        const rejectedRow = listed.items.find(row => row.id === trip.id);
+        assert.equal(rejectedRow.executionSource, 'HUB_WAREHOUSE');
+        assert.ok(rejectedRow.assignments.some(a => a.role === 'PRIMARY' && a.status === 'REJECTED' && a.rejectionReason === reason));
         const events = await db.outboxEvent.findMany({ where: { ...tripEvents, id: { notIn: priorEventIds } } });
         assert.deepEqual(events.map(event => event.eventType).sort(), ['HUB_TRIP_UPDATED', 'WAREHOUSE_UPDATED']);
         assert.equal(await db.executionEvent.count({ where: { tripId: trip.id, eventType: 'driver.assignment.rejected' } }), 1);

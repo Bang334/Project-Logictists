@@ -8,10 +8,13 @@ type Props = {
   version: number;
   rejectedDriverId: string;
   onChange: () => void;
-  onCancelTrip: () => void;
+  onCancelTrip?: () => void;
+  onViewTrip?: () => void;
+  context?: { tripNumber: string; driverName: string; reason: string };
+  pastStart?: boolean;
 };
 
-export default function TripDriverReplacement({ tripId, version, rejectedDriverId, onChange, onCancelTrip }: Props) {
+export default function TripDriverReplacement({ tripId, version, rejectedDriverId, onChange, onCancelTrip, onViewTrip, context, pastStart }: Props) {
   const [open, setOpen] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -22,7 +25,7 @@ export default function TripDriverReplacement({ tripId, version, rejectedDriverI
   const submitting = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || pastStart) return;
     const request = new AbortController();
     setLoading(true);
     setError(undefined);
@@ -41,10 +44,10 @@ export default function TripDriverReplacement({ tripId, version, rejectedDriverI
       if (!request.signal.aborted) setLoading(false);
     });
     return () => request.abort();
-  }, [open, refresh, rejectedDriverId, tripId, version]);
+  }, [open, refresh, rejectedDriverId, tripId, version, pastStart]);
 
   async function replace() {
-    if (!driverId || !data?.candidates.some(candidate => candidate.id === driverId) || submitting.current) return;
+    if (pastStart || !driverId || !data?.candidates.some(candidate => candidate.id === driverId) || submitting.current) return;
     submitting.current = true;
     setSaving(true);
     setError(undefined);
@@ -60,14 +63,24 @@ export default function TripDriverReplacement({ tripId, version, rejectedDriverI
     }
   }
 
+  if (pastStart) return <Space direction="vertical" size={4}>
+    <Typography.Text type="warning">Đã quá giờ khởi hành</Typography.Text>
+    {onViewTrip ? <Button size="small" onClick={onViewTrip}>Xem cách xử lý</Button> :
+      <Typography.Text>Không thể thay tài xế theo lịch cũ. Kiểm tra bàn giao tại kho trước khi hủy chuyến và lập kế hoạch mới.</Typography.Text>}
+  </Space>;
+
   return <>
-    <Button type="primary" onClick={() => setOpen(true)}>Tìm tài xế thay thế</Button>
+    <Button type="primary" size={context ? 'small' : 'middle'} onClick={() => setOpen(true)}>
+      {context ? 'Thay tài xế' : 'Tìm tài xế thay thế'}
+    </Button>
     <Modal title="Đổi tài xế" open={open} onCancel={() => { if (!saving) setOpen(false); }}
       maskClosable={!saving} keyboard={!saving} cancelButtonProps={{ disabled: saving }}
       onOk={replace} okText="Lưu và chờ duyệt" confirmLoading={saving} okButtonProps={{ disabled: !driverId || !!error }}>
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+        {context && <Alert type="warning" message={context.tripNumber}
+          description={<><strong>{context.driverName}</strong> · {context.reason}</>} />}
         <Typography.Paragraph style={{ margin: 0 }}>
-          Giữ nguyên mã chuyến, xe, hàng, tuyến và lịch chạy. Trưởng chi nhánh cần duyệt lại trước khi điều phối viên phát hành cho tài xế mới.
+          Giữ nguyên mã chuyến, xe, hàng, tuyến và lịch chạy. Trưởng chi nhánh cần duyệt lại trước khi điều phối viên phát hành cho tài xế mới. Tài xế mới có 30 phút để phản hồi kể từ lúc phát hành lại.
         </Typography.Paragraph>
         {loading && <Space><Spin size="small" /> Đang kiểm tra hồ sơ, lịch và thời gian đến kho</Space>}
         {error && <Alert type="error" showIcon message={error} action={<Button size="small" onClick={() => {
@@ -76,7 +89,7 @@ export default function TripDriverReplacement({ tripId, version, rejectedDriverI
         }}>Tải lại</Button>} />}
         {!!data?.candidates.length && <Select
           aria-label="Tài xế thay thế" placeholder="Chọn tài xế thay thế" style={{ width: '100%' }}
-          value={driverId} disabled={saving} onChange={setDriverId}
+          value={driverId} disabled={saving} onChange={setDriverId} showSearch optionFilterProp="label"
           options={data.candidates.map(candidate => ({ value: candidate.id,
             label: `${candidate.fullName} · Hạng ${candidate.licenseClass} · ${Math.ceil(candidate.travelSeconds / 60)} phút đến kho` }))}
         />}
@@ -84,7 +97,8 @@ export default function TripDriverReplacement({ tripId, version, rejectedDriverI
           message="Chưa có tài xế phù hợp với lịch chuyến"
           description={<Space direction="vertical">
             <span>Nếu đủ điều kiện hủy chuyến, đưa các kiện đủ điều kiện về hàng chờ và lập lại kế hoạch cho các đơn bị ảnh hưởng. Nếu đã bàn giao kiện, đối soát tại kho trước.</span>
-            <Button danger onClick={() => { setOpen(false); onCancelTrip(); }}>Mở thao tác hủy chuyến</Button>
+            {onCancelTrip && <Button danger onClick={() => { setOpen(false); onCancelTrip(); }}>Mở thao tác hủy chuyến</Button>}
+            {onViewTrip && <Button onClick={onViewTrip}>Xem chi tiết chuyến</Button>}
           </Space>} />}
       </Space>
     </Modal>

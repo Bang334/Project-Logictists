@@ -17,6 +17,7 @@ import { assignmentSelect, projectStop, stopSelect, tripSelect } from './driver.
 import { driverIdentity, hubTripWhere, primary, singleOwner } from './driver.scope';
 
 import { releaseRejectedDriverReservation } from './driver-reservation';
+import { assignmentResponseTime } from './assignment-expiry';
 import { driverGpsFreshnessMs, driverTimestampFutureToleranceMs, GpsBatchDto, GpsSample, normalizeGpsBatch } from './gps.boundary';
 import { incidentPage, IncidentPage, incidentTime, ReportTripIncident } from './trip-incidents';
 import { checkProofAction, proofPermissions } from './package-proof-policy';
@@ -218,7 +219,7 @@ export class HubDriverService {
         throw new ConflictException({ code: 'ASSIGNMENT_ALREADY_STARTED' });
       }
       const accepted = dto.decision === 'ACCEPT';
-      const respondedAt = new Date();
+      const respondedAt = await assignmentResponseTime(tx, data.assignment.offeredAt);
       const write = await tx.driverAssignment.updateMany({
         where: { id: assignmentId, driverId: data.driver.id, role: 'PRIMARY', status: 'ASSIGNED', version: dto.expectedAssignmentVersion },
         data: {
