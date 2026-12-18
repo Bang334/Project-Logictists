@@ -29,8 +29,35 @@ const freshness: Decoder<'FRESH' | 'STALE'> = value => {
   if (value === 'FRESH' || value === 'STALE') return value;
   throw new Error('Trạng thái GPS không hợp lệ.');
 };
-const gpsPosition = object({ latitude: coordinate(90), longitude: coordinate(180), measuredAt: gpsTime, receivedAt: gpsTime, freshness });
-const gps = object({ position: nullable(gpsPosition) });
+const gpsVertex: Decoder<[number,number]> = v => {
+  if (!Array.isArray(v) || v.length!==2) throw new Error('Điểm GPS không hợp lệ');
+  return [coordinate(180)(v[0]),coordinate(90)(v[1])];
+};
+const gpsPosition = object({ accuracyM:optional(nullable(num)), latitude: coordinate(90), longitude: coordinate(180), measuredAt: gpsTime, receivedAt: gpsTime, freshness });
+const gpsStatus = optional(nullable(value => {
+  if (value === 'WAITING' || value === 'MISSING') return value;
+  return freshness(value);
+}));
+const gpsLevel = (v: unknown) => {
+  if (v === 'OK' || v === 'WATCH' || v === 'WARNING' || v === 'HIGH' || v === 'INACTIVE' || v === 'UNKNOWN') return v;
+  throw new Error('Mức cảnh báo GPS không hợp lệ');
+};
+const gpsHealth = optional((value: unknown) => {
+  const { level, asOf } = object({ level: gpsLevel, asOf: gpsTime })(value);
+  if (level === 'INACTIVE' || level === 'UNKNOWN') return { level, asOf } as const;
+  const reading = object({ ageSec: num, lastMeasuredAt: nullable(gpsTime), lastReceivedAt: nullable(gpsTime),
+    legStartedAt: gpsTime, sessionState: str, reason: nullable(str) })(value);
+  if (!Number.isSafeInteger(reading.ageSec) || reading.ageSec < 0 ||
+      !['ACTIVE','NONE','REVOKED','EXPIRED','UNKNOWN'].includes(reading.sessionState)) throw new Error('Dữ liệu GPS không hợp lệ');
+  const alert = object({alertId:optional(nullable(str)), version:optional(nullable(num)),
+    lastReminderAt:optional(nullable(gpsTime)), driverSeenAt:optional(nullable(gpsTime)),
+    dispatcherAckAt:optional(nullable(gpsTime))})(value);
+  if (alert.alertId && (!alert.version || !Number.isSafeInteger(alert.version) || alert.version<1 || !alert.lastReminderAt))
+    throw new Error('Thiếu dữ liệu cảnh báo GPS');
+  return { level, asOf, ...reading, ...alert } as const;
+});
+export type GpsHealth = ReturnType<typeof gpsHealth>;
+const gps = object({ trail:optional(array(array(gpsVertex))), gpsHealth, position: nullable(gpsPosition), gpsStatus });
 export type MonitoringGps = ReturnType<typeof gpsPosition>;
 const event = object({ id: str, eventType: str, tripStopId: nullable(str), stopTaskId: nullable(str), occurredAt: str, receivedAt: str, sourceSnapshotId: nullable(str) });
 const pod = object({ id: str, uploadStatus: str, mediaType: str, sizeBytes: nullable(num), capturedAt: nullable(str), uploadedAt: nullable(str), discardedAt: nullable(str) });
@@ -40,9 +67,10 @@ const header = {
   managingBranch: nullable(named), vehicle: object({ id: str, plateNumber: str }),
   assignments: array(object({ id: str, status: str, role: str, startTime: str, endTime: str, actualEndTime: nullable(str), respondedAt: nullable(str), rejectionReason: nullable(str), startStopId: nullable(str), endStopId: nullable(str), driver: object({ id: str, fullName: str }) })),
 };
-const row = object({ ...header, stopCount: num, completedStopCount: num, packageCount: num, deliveredCount: num, pendingDriverIncidentCount: optional(num), activeReportCount: optional(num), urgentReportCount: optional(num) });
-const page = object({ activeReportTotal: optional(num), items: array(row), total: num, page: num, pageSize: num, fetchedAt: str });
-const detail = object({ ...header, fetchedAt: str, routeGeometry: nullable(str),
+const row = object({ ...header, gpsHealth, gpsStatus, stopCount: num, completedStopCount: num, packageCount: num, deliveredCount: num, pendingDriverIncidentCount: optional(num), activeReportCount: optional(num), urgentReportCount: optional(num) });
+const page = object({ gpsHighTotal:optional(num), gpsWarningTotal:optional(num), activeReportTotal: optional(num), items: array(row), total: num, page: num, pageSize: num, fetchedAt: str });
+const detail = object({ ...header,
+  gpsHistory:optional(array(object({id:str,occurredAt:gpsTime,action:str,level:str,reason:str}))), fetchedAt: str, routeGeometry: nullable(str),
   executionSource: optional(str),
   hubRelayLeg: optional(nullable(str)),
   timeline: optional(array(object({
@@ -54,7 +82,7 @@ const detail = object({ ...header, fetchedAt: str, routeGeometry: nullable(str),
     items: array(object({ id: str, packageId: str, result: str, condition: nullable(str), discrepancyReason: nullable(str) })),
   }))),
   snapshot: nullable(object({ id: str, sourceTripVersion: num, createdAt: str })),
-  stops: array(object({ id: str, sequence: num, stopType: str, address: str, status: str,
+  stops: array(object({ latitude:optional(coordinate(90)), longitude:optional(coordinate(180)), id: str, sequence: num, stopType: str, address: str, status: str,
     plannedArrivalTime: nullable(str), plannedDepartureTime: nullable(str), actualArrivalTime: nullable(str), actualDepartureTime: nullable(str),
     timing: optional(nullable(object({
       status: str, eta: nullable(str), basedOnDepartureAt: nullable(str), includedRestSec: optional(num),
@@ -160,6 +188,13 @@ export const monitoringApi = {
     (await apiClient.get<unknown>(`${driverReplacementPath(id)}/candidates`, { signal, timeout: 45000 })).data),
   replaceDriver: async (id: string, version: number, driverId: string) => {
     await apiClient.post(driverReplacementPath(id), { expectedVersion: version, driverId }, { timeout: 30000 });
+  },
+  gpsAction: async (trip:string, alert:string, action:'ACK'|'REMIND', version:number, key:string) => {
+    const result = object({alertId:str,version:num,action:str,occurredAt:gpsTime})((await apiClient.post(
+      '/trip-monitoring/'+encodeURIComponent(trip)+'/gps-alerts/'+encodeURIComponent(alert)+'/actions',
+      {action,version},{headers:{'Idempotency-Key':key},timeout:15000})).data);
+    if(result.action!==action || result.alertId!==alert) throw new Error('Sai phản hồi cảnh báo GPS');
+    return result;
   },
   gps: async (id: string, signal: AbortSignal) => gps((await apiClient.get<unknown>(`/trip-monitoring/${encodeURIComponent(id)}/gps`, { signal, timeout: 12000 })).data),
   reportBreakdown: async (tripId: string, data: { taskId: string; note: string }, key: string) => {

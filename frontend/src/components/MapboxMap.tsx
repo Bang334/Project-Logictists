@@ -56,6 +56,11 @@ interface MapboxMapProps {
 
   // Realtime Simulation Props
   enableSimulation?: boolean;
+  preserveViewport?: boolean;
+  gpsTrail?: [number, number][][];
+  followGps?: boolean;
+  overviewRequest?: number;
+  onManualPan?: () => void;
   autoPlaySimulation?: boolean;
   followSimulationVehicle?: boolean;
   showControls?: boolean;
@@ -150,6 +155,7 @@ const ROUTE_COLOR_EXPRESSION = [
   MAP_ROUTE_COLORS[0],
 ];
 
+const EMPTY_ROUTE: [number, number][] = [];
 const EMPTY_MAP_MARKERS: MapMarker[] = [];
 const EMPTY_MILESTONES: readonly number[] = [];
 function updateSharedStopPin(pin: HTMLElement, visits: MapMarker[], completed: number) {
@@ -176,6 +182,8 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
   groupCoincidentStops = false,
   completedStopSequence = 0,
   enableSimulation = false,
+  preserveViewport = false,
+  gpsTrail, followGps = false, overviewRequest = 0, onManualPan,
   autoPlaySimulation = false,
   followSimulationVehicle = false,
   showControls = true,
@@ -194,6 +202,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
   const mapContainer = useRef<HTMLDivElement>(null);
   const [mapLoadError, setMapLoadError] = useState(false);
   const [isMapReady, setIsMapReady] = useState(false);
+  const lastOverview = useRef(overviewRequest);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
   const zonePopupRef = useRef<maplibregl.Popup | null>(null);
@@ -270,7 +279,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
       return markers.map((m) => [m.longitude, m.latitude] as [number, number]);
     }
 
-    return [];
+    return EMPTY_ROUTE;
   }, [routeGeometry, markers, connectMarkers]);
 
   const allRouteCoordinates = useMemo<[number, number][]>(() => {
@@ -509,6 +518,10 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
         sharedStopsRef.current.push({ pin, visits });
       } else if (marker.type === 'DEPOT') {
         pin.innerHTML = DEPOT_SVG_HTML;
+      } else if (marker.type === 'VEHICLE' && preserveViewport) {
+        pin.style.background = routeColor;
+        pin.style.borderColor = 'white';
+        pin.innerHTML = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 17V5h12v12H8m7-8h4l3 4v4h-2m-5 0h1"/><circle cx="6" cy="17" r="2"/><circle cx="18" cy="17" r="2"/></svg>';
       } else if (marker.type === 'WAREHOUSE') {
         pin.innerHTML = WAREHOUSE_SVG_HTML;
       } else if (marker.type === 'PICKUP_POINT') {
@@ -774,7 +787,7 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
 
       if (map.getSource('traveled-route')) {
         if (!enableSimulation) map.getSource<maplibregl.GeoJSONSource>('traveled-route')?.setData(emptyLine);
-      } else if (routeCoordinates.length > 1) {
+      } else if (routeCoordinates.length > 1 || gpsTrail) {
         map.addSource('traveled-route', {
           type: 'geojson',
           data: emptyLine,
@@ -818,9 +831,19 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
         });
       }
 
+      if (gpsTrail && !enableSimulation) {
+        map.getSource<maplibregl.GeoJSONSource>('traveled-route')?.setData({
+          type: 'MultiLineString', coordinates: gpsTrail,
+        });
+        gpsTrail.forEach(line => line.forEach(p => bounds.extend(p)));
+      }
       allRouteCoordinates.forEach((coordinate) => bounds.extend(coordinate));
+      if (overviewRequest !== lastOverview.current) {
+        lastOverview.current = overviewRequest;
+        hasFramedRouteRef.current = false;
+      }
 
-      if (!simulationFocusRef.current && (!enableSimulation || !hasFramedRouteRef.current) && !bounds.isEmpty()) {
+      if (!simulationFocusRef.current && ((!enableSimulation && !preserveViewport) || !hasFramedRouteRef.current) && !bounds.isEmpty()) {
         hasFramedRouteRef.current = true;
         map.fitBounds(bounds, { padding: 50, maxZoom: 14.5, duration: 1000 });
       }
@@ -855,8 +878,25 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
     onMarkerClick,
     groupCoincidentStops,
     enableSimulation,
+    preserveViewport,
+    gpsTrail, overviewRequest,
     restrictedZones,
   ]);
+
+  const vehicle = followGps ? markers.find(m => m.type === 'VEHICLE') : undefined;
+  const vehicleLng = vehicle?.longitude, vehicleLat = vehicle?.latitude;
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !isMapReady || vehicleLng == null || vehicleLat == null) return;
+    map.easeTo({ center: [vehicleLng, vehicleLat], zoom: Math.max(14, map.getZoom()), duration: 650 });
+  }, [isMapReady, vehicleLng, vehicleLat, routeCoordinates]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !followGps || !onManualPan) return;
+    map.on('dragstart', onManualPan);
+    return () => { map.off('dragstart', onManualPan); };
+  }, [followGps, onManualPan, routeCoordinates, loading]);
 
   // Cập nhật vị trí xe và các đoạn đường theo tiến độ mô phỏng.
   const updateTruckPosition = useCallback(

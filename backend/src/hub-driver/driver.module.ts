@@ -1,3 +1,5 @@
+import { GpsAlertController } from './gps-alert.controller';
+import { GpsAlerts } from '../trip-monitoring/gps-alerts';
 import { TripIncidentInboxController, TripMonitoringController } from './trip-monitoring.controller';
 import { TripMonitoringService } from './trip-monitoring.service';
 import { Module } from '@nestjs/common';
@@ -11,7 +13,7 @@ import { PrivateDriverProofStorage } from './private-proof-storage';
 
 @Module({
   imports: [AuthModule, PrismaModule, HubModule],
-  controllers: [HubDriverController, TripMonitoringController, TripIncidentInboxController],
-  providers: [TripMonitoringService, HubDriverService, HubCommandService, PrivateDriverProofStorage],
+  controllers: [GpsAlertController, HubDriverController, TripMonitoringController, TripIncidentInboxController],
+  providers: [GpsAlerts, TripMonitoringService, HubDriverService, HubCommandService, PrivateDriverProofStorage],
 })
 export class HubDriverModule {}

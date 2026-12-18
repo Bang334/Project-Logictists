@@ -15,6 +15,7 @@ function setup() {
   const stop = { id: 'stop', locationId: 'warehouse', sequence: 1, tasks: [task] };
   const receipt = { id: 'receipt', tripStopId: 'stop', locationId: 'warehouse', status: 'CONFIRMED', items: [{ id: 'line', packageId: 'p', result: 'RECEIVED', condition: 'GOOD' }] };
   const db = {
+    gpsAlertEvent: { findMany: jest.fn().mockResolvedValue([{id:'a',action:'CLOSE',reason:'RECOVERED'}]) },
     trip: { findFirst: jest.fn().mockResolvedValue({ id: 'trip', version: 2 }), findUniqueOrThrow: jest.fn().mockResolvedValue({ routeGeometry: null }) },
     stopTask: { count: jest.fn().mockResolvedValue(1) }, tripStop: { findMany: jest.fn().mockResolvedValue([stop]) },
     warehouseReceipt: { findMany: jest.fn().mockResolvedValue([receipt]) }, loadPlan: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -57,7 +58,8 @@ describe('warehouse evidence on trip monitoring', () => {
   it('returns real receipt evidence without querying absent legacy mobile tables', async () => {
     const { db, service } = setup();
     const result = await service.detail(actor, 'trip');
-    expect(result).toMatchObject({ executionSource: 'HUB_WAREHOUSE', snapshot: null, warehouseReceipts: [{ id: 'receipt' }] });
+    expect(db.gpsAlertEvent.findMany).toHaveBeenCalledWith(expect.objectContaining({where:{alert:{tripId:'trip'}},take:20}));
+    expect(result).toMatchObject({ gpsHistory:[{id:'a',reason:'RECOVERED'}], executionSource: 'HUB_WAREHOUSE', snapshot: null, warehouseReceipts: [{ id: 'receipt' }] });
     expect(result.stops[0].tasks[0]).toMatchObject({ pickupResult: null, deliveryState: null, deliveryResults: [] });
     expect(db.tripExecutionSnapshot.findUnique).not.toHaveBeenCalled();
     const select = JSON.stringify(db.tripStop.findMany.mock.calls[0]);

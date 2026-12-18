@@ -89,7 +89,7 @@ export class EventsGateway implements OnGatewayInit, OnModuleDestroy {
     } catch { return { ok: false, code: 'PERMISSION_DENIED' }; }
   }
   // Only invalidation metadata is sent; authorized clients reload the scoped HTTP snapshot.
-  async emitTripUpdate(input: { id: string }) {
+  async emitTripUpdate(input: { id: string }, event: 'trip:updated' | 'trip:gps' = 'trip:updated') {
     const trip = await this.prisma.trip.findUnique({ where: { id: input.id }, select: { id: true, managingBranchId: true, version: true } });
     if (!trip?.managingBranchId) return;
     for (const client of this.server.sockets.sockets.values()) {
@@ -97,7 +97,7 @@ export class EventsGateway implements OnGatewayInit, OnModuleDestroy {
       try {
         await this.emitAuthorized(client, async (user, db) => {
           await this.access.trip(user, trip.id, 'trips.read', db);
-          client.emit('trip:updated', { id: trip.id, version: trip.version });
+          client.emit(event, { id: trip.id, version: trip.version });
         });
       } catch {
         await client.leave(`branch:${trip.managingBranchId}`);

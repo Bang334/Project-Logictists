@@ -28,7 +28,7 @@ export async function hubDeliveredPackages(db: Prisma.TransactionClient, ids: st
 
 export async function hubMonitoringDetail(db: Prisma.TransactionClient, tripId: string, status: string, now: Date) {
   const stops = await db.tripStop.findMany({ where: { tripId }, orderBy: { sequence: 'asc' }, select: {
-    id: true, locationId: true, sequence: true, stopType: true, address: true, status: true,
+    id: true, locationId: true, sequence: true, stopType: true, address: true, status: true, latitude:true, longitude:true,
     plannedArrivalTime: true, plannedDepartureTime: true, actualArrivalTime: true, actualDepartureTime: true,
     tasks: { orderBy: { operationSequence: 'asc' }, select: { id: true, action: true, plannedQuantity: true, actualQuantity: true, cancelledAt: true,
       package: { select: { id: true, packageCode: true } }, order: { select: { id: true, orderNumber: true } },

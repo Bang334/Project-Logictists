@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Collapse, Empty, Input, Modal, Pagination, Popconfirm, Select, Space, Spin, Table, Tag, Typography } from 'antd';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Progress, Badge, Button, Card, Collapse, Empty, Input, Modal, Pagination, Popconfirm, Select, Space, Spin, Table, Tag, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { ArrowLeftOutlined, CarOutlined, ClockCircleOutlined, FilterOutlined, ReloadOutlined, RightOutlined, UserOutlined } from '@ant-design/icons';
 import { useAuth } from '../context/AuthContext';
@@ -8,17 +8,26 @@ import { apiErrorMessage } from '../api/client';
 import { hubApi } from '../api/hub';
 import { useHubMutation } from '../utils/useHubResource';
 import { getRealtimeSocket } from '../api/realtime';
-import { monitoringApi, MonitoringDetail, MonitoringEvents, MonitoringGps, MonitoringPage, MonitoringPod, MonitoringRow } from '../api/monitoring';
+import { monitoringApi, MonitoringDetail, MonitoringEvents, MonitoringPage, MonitoringPod, MonitoringRow } from '../api/monitoring';
 import HubMonitoringEvidence from '../components/HubMonitoringEvidence';
 import TripCosts from '../components/TripCosts';
 import TripDriverReplacement from '../components/TripDriverReplacement';
 import { TripFieldReports, TripPhotos } from '../components/TripFieldReports';
 import TripDriverIncidents from '../components/TripDriverIncidents';
+import { buildRouteProfile } from '../utils/geoSimulation';
+import { tripRouteProgress } from '../utils/tripRouteProgress';
 import MapboxMap from '../components/MapboxMap';
 import axios from 'axios';
 import './TripMonitoringPage.css';
 
 const labels: Record<string, string> = { DRAFT: 'Nháp', PLANNED: 'Đã lập kế hoạch', DISPATCHED: 'Đã phát hành', IN_PROGRESS: 'Đang chạy', COMPLETED: 'Hoàn tất', CANCELLED: 'Đã hủy', ASSIGNED: 'Đã phân công', ACCEPTED: 'Đã nhận', REJECTED: 'Từ chối', PENDING: 'Chờ xử lý', ARRIVED: 'Đã đến', SKIPPED: 'Bỏ qua', LOAD: 'Lấy hàng', UNLOAD: 'Giao hàng', LOADED: 'Đã lấy/xếp lên xe', NOT_COLLECTED: 'Chưa lấy', ON_VEHICLE: 'Trên xe', UNLOADED: 'Đã dỡ, chưa bàn giao', DELIVERED: 'Đã giao', FAILED: 'Thất bại', UPLOADING: 'Đang xử lý / chưa xác minh', UPLOADED: 'Server đã xác minh', PACKAGE_RELOADED: 'Đã xếp lại', TRIP_STARTED: 'Bắt đầu chuyến', STOP_ARRIVED: 'Đến điểm', PACKAGE_UNLOADED: 'Dỡ kiện', PACKAGE_DELIVERED: 'Bàn giao kiện', PACKAGE_DELIVERY_FAILED: 'Giao thất bại' };
+const gpsEvents:Record<string,string> = {
+  AUTO_REMIND:'Đã tạo nhắc nhở tự động', ESCALATE:'Ưu tiên liên hệ tài xế',
+  ACK:'Điều phối đã tiếp nhận', REMIND:'Điều phối đã nhắc lại', SEEN:'Tài xế đã xem',
+  RECOVERED:'Đã có vị trí mới', REST:'Tài xế bắt đầu nghỉ', ARRIVED:'Đã đến kho',
+  LEG_CHANGED:'Đã chuyển chặng', VEHICLE_CHANGED:'Đã đổi xe', ASSIGNMENT_CHANGED:'Đã đổi phân công',
+  COMPLETED:'Chuyến đã hoàn tất', CANCELLED:'Chuyến đã hủy', SCOPE_UNKNOWN:'Cần xác minh chặng',
+};
 const timingLabels: Record<string, { text: string; color: string }> = {
   ON_TIME: { text: 'Đến đúng mốc kế hoạch', color: 'green' },
   LATE: { text: 'Đến trễ so với kế hoạch', color: 'red' },
@@ -86,7 +95,7 @@ const errorMessage = (error: unknown) => {
   }
   return error instanceof Error && /^(Contract|POD:)/.test(error.message) ? error.message : apiErrorMessage(error);
 };
-const monitoringFilterKeys = ['search', 'status', 'vehicleId', 'driverId', 'from', 'to', 'timeBasis', 'page'] as const;
+const monitoringFilterKeys = ['gpsLevel', 'gpsAttention', 'search', 'status', 'vehicleId', 'driverId', 'from', 'to', 'timeBasis', 'page'] as const;
 const advancedFilterKeys = ['vehicleId', 'driverId', 'from', 'to', 'timeBasis'] as const;
 const queryFromUrl = () => {
   const urlQuery = new URLSearchParams(window.location.search);
@@ -98,60 +107,170 @@ const queryFromUrl = () => {
   return query;
 };
 const localDate = (value: string | null) => value && Number.isFinite(Date.parse(value)) ? new Date(Date.parse(value) + 7 * 3600000).toISOString().slice(0, 16) : '';
-function routeGeometry(value: string | null): { type: 'LineString'; coordinates: number[][] } | null {
+function routeGeometry(value: string | null): { type: 'LineString'; coordinates: [number,number][] } | null {
   if (!value) return null;
   try {
     const parsed: unknown = JSON.parse(value);
     if (!parsed || typeof parsed !== 'object' || !('type' in parsed) || parsed.type !== 'LineString' || !('coordinates' in parsed) || !Array.isArray(parsed.coordinates)) return null;
     const coordinates = parsed.coordinates;
     if (!coordinates.every((p: unknown): p is number[] => Array.isArray(p) && p.length >= 2 && p.every(n => typeof n === 'number' && Number.isFinite(n)) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90)) return null;
-    return { type: 'LineString', coordinates };
+    return coordinates.length > 1 ? { type: 'LineString', coordinates: coordinates.map((p):[number,number]=>[p[0],p[1]]) } : null;
   } catch { return null; }
 }
 
-function TripPosition({ trip }: { trip: MonitoringDetail }) {
-  const [position, setPosition] = useState<MonitoringGps | null>();
+function gpsWarning(status: MonitoringRow['gpsStatus']) {
+  if (status === 'MISSING') return 'Chưa nhận GPS';
+  if (status === 'STALE') return 'Mất tín hiệu GPS';
+}
+
+type Health = import('../api/monitoring').GpsHealth;
+function GpsActions({health, tripId, reload}: {health:Health;tripId:string;reload:()=>void}) {
+  const {run,saving,error} = useHubMutation();
+  if (!health || !('alertId' in health)) return null;
+  const {alertId,version,lastReminderAt,dispatcherAckAt}=health;
+  if (!alertId || !version || !lastReminderAt) return null;
+  const wait = Math.ceil((Date.parse(lastReminderAt)+300000-Date.parse(health.asOf))/60000);
+  const apply = async (action:'ACK'|'REMIND')=>{
+    const result=await run('gps-alert',{tripId,alertId,version,action},
+      key=>monitoringApi.gpsAction(tripId,alertId,action,version,key));
+    if(result.ok || result.status===409 || result.status===429) reload();
+  };
+  return <Space wrap size={4}>
+    {!dispatcherAckAt && <Button size="small" disabled={saving} onClick={()=>void apply('ACK')}>Tiếp nhận</Button>}
+    <Button size="small" disabled={saving || wait>0} onClick={()=>void apply('REMIND')}>
+      {wait>0 ? 'Nhắc lại sau '+wait+' phút' : 'Nhắc tài xế'}
+    </Button>
+    {error && <Typography.Text type="danger" role="alert">{error}</Typography.Text>}
+  </Space>;
+}
+function GpsWarning({ health }: { health: Health }) {
+  if (!health || health.level === 'INACTIVE' || health.level === 'OK') return null;
+  if (health.level === 'UNKNOWN') return <Tag>Chưa xác minh chặng GPS</Tag>;
+  if (!('ageSec' in health)) return null;
+  const high = health.level === 'HIGH';
+  const recent = health.lastMeasuredAt ? 'Đo lần cuối ' + time(health.lastMeasuredAt) : 'Chưa có GPS trong chặng';
+  if (health.level === 'WATCH') return <Typography.Text type="secondary">
+    {health.sessionState !== 'ACTIVE' ? 'Kiểm tra phiên GPS' : health.lastMeasuredAt ? 'GPS cũ' : recent}
+  </Typography.Text>;
+  return <div role="status">
+    <Badge status={high ? 'error' : 'warning'} text={<strong>GPS · {Math.floor(health.ageSec / 60)} phút chưa cập nhật</strong>} />
+    <div>{recent}</div>
+    {health.lastReminderAt && <div>Đã tạo nhắc nhở · {time(health.lastReminderAt)}</div>}
+    {health.driverSeenAt && <div>Tài xế đã xem · {time(health.driverSeenAt)}</div>}
+    {health.dispatcherAckAt && <div>Điều phối đã tiếp nhận · {time(health.dispatcherAckAt)}</div>}
+    <Typography.Text type={high ? 'danger' : 'warning'}>
+      {high ? 'Ưu tiên liên hệ tài xế' : health.sessionState === 'ACTIVE' ? 'Kiểm tra kết nối' : 'Kiểm tra phiên tài xế'}
+    </Typography.Text>
+  </div>;
+}
+
+export function TripWarnings({ row }: { row:  { gpsHealth?: Health } & Pick<MonitoringRow, 'gpsStatus' | 'pendingDriverIncidentCount' | 'activeReportCount' | 'urgentReportCount'> }) {
+  const warnings = [
+    !row.gpsHealth && gpsWarning(row.gpsStatus),
+    row.activeReportCount ? `${row.urgentReportCount ? 'Ưu tiên · ' : ''}${row.activeReportCount} sự cố chuyến chưa đóng` : null,
+    row.pendingDriverIncidentCount ? `${row.pendingDriverIncidentCount} sự cố kiện` : null,
+  ].filter(Boolean);
+  return <><GpsWarning health={row.gpsHealth} />{warnings.length ? <span className="trip-monitor-warning"><Badge status="error" />{warnings.join(' · ')}</span> : null}</>;
+}
+
+export function TripPosition({ trip, canManage=false }: { canManage?: boolean; trip: Pick<MonitoringDetail, 'id' | 'status' | 'vehicle' | 'stops' | 'routeGeometry'> }) {
+  const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof monitoringApi.gps>>>();
+  const [revision, refreshGps] = useState(0);
+  const position = snapshot?.position;
   const [error, setError] = useState(false);
   const tracking = trip.status === 'IN_PROGRESS';
-  const route = routeGeometry(trip.routeGeometry);
+  const route = useMemo(() => routeGeometry(trip.routeGeometry), [trip.routeGeometry]);
   useEffect(() => {
     if (!tracking) return;
     const request = new AbortController();
+    const socket = getRealtimeSocket();
     let timer: ReturnType<typeof setTimeout>;
+    let running = false, pending = false;
     async function load() {
+      if (request.signal.aborted) return;
+      if (running) { pending = true; return; }
+      clearTimeout(timer);
+      running = true;
       try {
         const data = await monitoringApi.gps(trip.id, request.signal);
         if (request.signal.aborted) return;
-        setPosition(data.position);
+        setSnapshot(data);
         setError(false);
       } catch {
         if (request.signal.aborted) return;
-        setPosition(null);
+        setSnapshot(undefined);
         setError(true);
       }
-      timer = setTimeout(() => void load(), 10_000);
+      running = false;
+      timer = setTimeout(() => void load(), pending ? 250 : 5000);
+      pending = false;
     }
-    void load();
-    return () => { request.abort(); clearTimeout(timer); };
-  }, [tracking, trip.id]);
+    const reload = () => void load();
+    const changed = (event: unknown) => {
+      if (event && typeof event === 'object' && 'id' in event && event.id === trip.id) reload();
+    };
+    socket?.on('trip:gps', changed);
+    socket?.on('connect', reload);
+    reload();
+    return () => {
+      request.abort(); clearTimeout(timer);
+      socket?.off('trip:gps', changed);
+      socket?.off('connect', reload);
+    };
+  }, [tracking, trip.id, revision]);
 
   const point = tracking ? position : null;
+  const [follow, setFollow] = useState(true);
+  const [overview, setOverview] = useState(0);
+  const [showTrail, setShowTrail] = useState(true);
+  const profile = useMemo(() => route && buildRouteProfile(route.coordinates), [route]);
+  const estimate = useMemo(() => point && profile && tripRouteProgress(profile, point, trip.stops),
+    [point,profile,trip.stops]);
+  const following = follow && point?.freshness === 'FRESH';
+  const hasTrail = !!snapshot?.trail?.length;
+  const km = (n:number) => n.toLocaleString('vi-VN',{maximumFractionDigits:2})+' km';
   const lastArrival = trip.status === 'COMPLETED'
     ? trip.stops.reduce<MonitoringDetail['stops'][number] | null>((last, stop) => stop.actualArrivalTime &&
       (!last?.actualArrivalTime || Date.parse(stop.actualArrivalTime) > Date.parse(last.actualArrivalTime)) ? stop : last, null)
     : null;
-  return <Card title="Vị trí và tuyến chuyến">
+  const warning = !error && !snapshot?.gpsHealth && gpsWarning(snapshot?.gpsStatus);
+  return <Card title="Vị trí và tuyến chuyến" extra={warning && <Badge status="error" text={warning} />}>
     <Space direction="vertical" style={{ width: '100%' }}>
+      {tracking && !error && <GpsWarning health={snapshot?.gpsHealth} />}
+      {tracking && !error && canManage && <GpsActions health={snapshot?.gpsHealth} tripId={trip.id} reload={()=>refreshGps(n=>n+1)} />}
       {tracking && (error ? <Alert type="warning" showIcon message="Chưa tải được GPS. Hệ thống sẽ thử lại." /> : position === undefined ? <Spin size="small" /> : !point ?
         <Typography.Text type="secondary">Chưa nhận được GPS của tài xế trên chuyến này.</Typography.Text> : <Space wrap>
-          <Tag color={point.freshness === 'FRESH' ? 'green' : 'orange'}>{point.freshness === 'FRESH' ? 'GPS mới' : 'GPS cũ · vị trí cuối đã nhận'}</Tag>
+          <Tag color={point.freshness === 'FRESH' ? 'green' : 'orange'}>{point.freshness === 'FRESH' ? 'GPS trực tuyến' : 'Vị trí cuối đã nhận'}</Tag>
           <Typography.Text>Đo lúc {time(point.measuredAt)}</Typography.Text>
         </Space>)}
       {lastArrival && <Typography.Text>Điểm đến thực tế cuối cùng đã ghi nhận · {lastArrival.address} · {time(lastArrival.actualArrivalTime)}</Typography.Text>}
-      {route && <Typography.Text type="secondary">Đường trên bản đồ thể hiện tuyến kế hoạch.</Typography.Text>}
+      {tracking && estimate && ('percent' in estimate && estimate.percent !== undefined
+        ? <div className="gps-progress">
+          <div><strong>Tiến độ theo tuyến · {estimate.percent}%</strong>
+            <span>{point?.freshness==='STALE'?'Theo vị trí cuối':'Ước tính theo GPS'} · {km(estimate.km)} / {km(estimate.total)}</span>
+            <strong>Còn {km(estimate.total-estimate.km)}</strong>
+          </div>
+          <Progress percent={estimate.percent} showInfo={false} strokeColor="#078057" />
+        </div>
+        : <Typography.Text type="secondary">{estimate.message}</Typography.Text>)}
+      {(route || point) && <div className="gps-map-tools">
+        <Space wrap size={16}>
+          {route && <span className="gps-key">Tuyến kế hoạch</span>}
+          {tracking && hasTrail && showTrail && <span className="gps-key gps-key-trail">Vệt GPS đã đi</span>}
+        </Space>
+        {tracking && <Space wrap>
+          {hasTrail && <Button size="small" aria-pressed={showTrail} onClick={()=>setShowTrail(v=>!v)}>{showTrail?'Ẩn vệt GPS':'Hiện vệt GPS'}</Button>}
+          <Button size="small" onClick={()=>{setFollow(false);setOverview(n=>n+1);}}>Toàn tuyến</Button>
+          <Button size="small" type={following?'primary':'default'} disabled={point?.freshness!=='FRESH'}
+            aria-pressed={following} onClick={()=>setFollow(v=>!v)}>{following?'Đang bám xe':'Bám theo xe'}</Button>
+        </Space>}
+      </div>}
+      {tracking && point && !hasTrail && <Typography.Text type="secondary">Chưa đủ điểm GPS liên tục để vẽ hành trình.</Typography.Text>}
       {(route || point) && <MapboxMap routeGeometry={route} markers={point ? [{ id: trip.vehicle.id, type: 'VEHICLE', latitude: point.latitude, longitude: point.longitude,
         title: trip.vehicle.plateNumber, subtitle: `GPS đo lúc ${time(point.measuredAt)}`, color: point.freshness === 'STALE' ? '#b45309' : '#0e7490' }] : []}
-        enableSimulation={false} showControls={false} height={320} />}
+        gpsTrail={showTrail ? snapshot?.trail : undefined} followGps={following}
+        onManualPan={()=>setFollow(false)} overviewRequest={overview}
+        preserveViewport enableSimulation={false} showControls={false} height={420} />}
     </Space>
   </Card>;
 }
@@ -245,6 +364,7 @@ export default function TripMonitoringPage() {
   };
   const navigate = (key: string, value?: string) => {
     const next = new URLSearchParams(query);
+    if (key==='gpsLevel' || key==='gpsAttention') { next.delete('gpsLevel'); next.delete('gpsAttention'); }
     if (value) next.set(key, value); else next.delete(key);
     if (key !== 'page' && key !== 'trip' && key !== 'view') next.delete('page');
     if (key === 'vehicleId' || key === 'driverId') next.delete('trip');
@@ -342,7 +462,7 @@ export default function TripMonitoringPage() {
       <Button type="link" size="small" className="trip-monitor-trip-link" title={row.tripNumber} onClick={() => navigate('trip', row.id)}>
         <span>{row.tripNumber}</span><RightOutlined aria-hidden="true" />
       </Button>
-      {!!row.activeReportCount && <Tag color={row.urgentReportCount?'red':'orange'}>{row.urgentReportCount?'Ưu tiên · ':''}{row.activeReportCount} sự cố chuyến chưa đóng</Tag>}
+      {!dispatcher && <TripWarnings row={row} />}
       <span className="trip-monitor-secondary" title={row.managingBranch?.name}>{row.managingBranch?.name || 'Chưa có chi nhánh'}</span>
     </div> },
     { title: 'Xe / tài xế', key: 'resources', width: '17%', render: (_, row) => <div className="trip-monitor-cell">
@@ -360,9 +480,14 @@ export default function TripMonitoringPage() {
       <span className="trip-monitor-secondary" title="Số kiện đã giao, mỗi kiện chỉ đếm một lần">Đã giao {row.deliveredCount}/{row.packageCount} kiện</span>
     </div> },
     ...(dispatcher ? [{ title: 'Sự cố phát sinh', key: 'driver-incidents', width: 150,
-      render: (_: unknown, row: MonitoringRow) => canConfirmIncident(row) && (row.pendingDriverIncidentCount ?? 0) > 0
-        ? <Button size="small" onClick={() => setIncidentTrip(row)}>Xác nhận ({row.pendingDriverIncidentCount})</Button>
-        : '—',
+      render: (_: unknown, row: MonitoringRow) => <div className="trip-monitor-cell">
+        <TripWarnings row={row} />
+        {row.managingBranch && canRespond(row.managingBranch.id) &&
+          <GpsActions health={row.gpsHealth} tripId={row.id} reload={refreshReports} />}
+        {canConfirmIncident(row) && (row.pendingDriverIncidentCount ?? 0) > 0 &&
+          <Button size="small" onClick={() => setIncidentTrip(row)}>Xác nhận ({row.pendingDriverIncidentCount})</Button>}
+        {!(row.gpsHealth ? !['OK','INACTIVE'].includes(row.gpsHealth.level) : gpsWarning(row.gpsStatus)) && !row.activeReportCount && !row.pendingDriverIncidentCount && '—'}
+      </div>,
     }] : []),
     { title: 'Cập nhật', dataIndex: 'updatedAt', width: '10%', render: (value: string) => <TimeCell start={value} /> },
   ];
@@ -404,6 +529,10 @@ export default function TripMonitoringPage() {
       </div>
       <div className="trip-monitor-filters">
         <Input.Search className="trip-monitor-search" aria-label="Tìm mã chuyến, biển số, tài xế" placeholder="Tìm mã chuyến, biển số, tài xế" defaultValue={query.get('search') || ''} key={query.get('search')} onSearch={value => navigate('search', value)} allowClear />
+        <Select aria-label="Cảnh báo GPS" placeholder="Mọi mức GPS" style={{width:190}} allowClear
+          value={query.get('gpsLevel') || (query.get('gpsAttention')==='true'?'ALL':undefined)}
+          onChange={v=>v==='ALL'?navigate('gpsAttention','true'):navigate('gpsLevel',v)}
+          options={[{label:'Cần kiểm tra GPS',value:'ALL'},{label:'GPS · Từ 5 phút',value:'WARNING'},{label:'GPS · Ưu tiên',value:'HIGH'}]}/>
         <Select className="trip-monitor-status-filter" aria-label="Trạng thái chuyến" placeholder="Mọi trạng thái" allowClear value={query.get('status') || undefined} onChange={value => navigate('status', value)} options={tripStatuses.map(value => ({ value, label: status(value) }))} />
         <Button icon={<FilterOutlined aria-hidden="true" />} aria-expanded={advancedOpen} aria-controls="trip-monitor-advanced-filters" onClick={() => setShowAdvancedFilters(!advancedOpen)}>
           Bộ lọc{advancedCount > 0 ? ` (${advancedCount})` : ''}
@@ -418,6 +547,10 @@ export default function TripMonitoringPage() {
           <div><label htmlFor="trip-monitor-to">{dateFilterLabel} đến trước</label><Input id="trip-monitor-to" type="datetime-local" onChange={e => navigate('to', e.target.value ? new Date(e.target.value + '+07:00').toISOString() : undefined)} value={localDate(query.get('to'))} /></div>
         </>}
       </div>
+      {!error && data && ((data.gpsHighTotal ?? 0)+(data.gpsWarningTotal ?? 0)>0) && <Alert showIcon
+        type={data.gpsHighTotal ? 'error' : 'warning'}
+        message={'GPS · '+(data.gpsHighTotal ?? 0)+' chuyến ưu tiên liên hệ · '+(data.gpsWarningTotal ?? 0)+' chuyến cần kiểm tra'}
+        action={<Button size="small" onClick={()=>navigate('gpsAttention','true')}>Xem cảnh báo</Button>} />}
       <Table className="trip-monitor-table" rowKey="id" size="middle" tableLayout="fixed" dataSource={data?.items ?? []} columns={columns}
         scroll={{ x: 965 }} loading={busy && !data} locale={{ emptyText: !data && (!error || busy)
           ? <Typography.Text type="secondary" role="status">Đang tải danh sách chuyến…</Typography.Text>
@@ -521,7 +654,7 @@ export default function TripMonitoringPage() {
       </div>}
       {detail.hubRelayLeg && <Tag color="blue">{detail.hubRelayLeg === 'INBOUND' ? 'Chặng đến kho trung chuyển' : 'Chặng từ kho trung chuyển'}</Tag>}
       <Typography.Title id="trip-monitor-route" className="trip-monitor-section" tabIndex={-1} level={3}>Kế hoạch và thực tế từng điểm</Typography.Title>
-      {(detail.status === 'IN_PROGRESS' || detail.status === 'COMPLETED' || detail.routeGeometry) && <TripPosition key={`${branchId}:${detail.id}:${detail.status}`} trip={detail} />}
+      {(detail.status === 'IN_PROGRESS' || detail.status === 'COMPLETED' || detail.routeGeometry) && <TripPosition key={`${branchId}:${detail.id}:${detail.status}`} trip={detail} canManage={!!detail.managingBranch && canRespond(detail.managingBranch.id)} />}
       {detail.timeline?.length ? <Collapse items={[{
         key: 'schedule', label: 'Lịch lái, chờ, phục vụ và nghỉ theo kế hoạch',
         children: <Table rowKey="sequence" size="small" dataSource={detail.timeline} pagination={{ pageSize: 10 }} scroll={{ x: 590 }}
@@ -582,6 +715,12 @@ export default function TripMonitoringPage() {
       <Typography.Title level={3}>Load Plan đã lưu</Typography.Title>
       {detail.loadPlan ? <Collapse items={detail.loadPlan.steps.map(step => ({ key: step.id, label: `Revision ${detail.loadPlan?.revision} · Bước ${step.stepNumber} · ${step.operationType} · ${detail.loadPlan?.validationStatus}`, children: <><p>Task: {step.tasks.map(t => t.id).join(', ')}</p><Table rowKey="packageId" size="small" pagination={false} dataSource={step.placements} scroll={{ x: 650 }} columns={[{ title: 'Package ID', dataIndex: 'packageId' }, { title: 'Vị trí x,y,z (mm)', render: (_, r) => `${r.xMm}, ${r.yMm}, ${r.zMm}` }, { title: 'Kích thước hiệu dụng (mm)', render: (_, r) => `${r.effectiveLengthMm} × ${r.effectiveWidthMm} × ${r.effectiveHeightMm}` }, { title: 'Hướng', dataIndex: 'orientation' }]} /></> }))} /> : <Empty description="Chưa có Load Plan đã lưu" />}
       <Typography.Title id="trip-monitor-events" className="trip-monitor-section" tabIndex={-1} level={3}>Lịch sử thực thi</Typography.Title>
+      {!!detail.gpsHistory?.length && <Collapse items={[{key:'gps-log',label:'Lịch sử GPS · 20 sự kiện gần nhất',
+        children:<Table size="small" rowKey="id" dataSource={detail.gpsHistory} pagination={false}
+          columns={[{title:'Thời gian',dataIndex:'occurredAt',render:time},
+            {title:'Mức',dataIndex:'level',render:v=>v==='HIGH'?'Ưu tiên':'Cảnh báo'},
+            {title:'Sự kiện',render:(_,e)=>e.action==='CLOSE'?'Đã đóng · '+(gpsEvents[e.reason]??e.reason):gpsEvents[e.action]??e.action}]}/>
+      }]} />}
       {events && <><Table rowKey="id" pagination={false} dataSource={events.items} scroll={{ x: 850 }} columns={[{ title: 'Sự kiện', dataIndex: 'eventType', render: status }, { title: 'Xảy ra', dataIndex: 'occurredAt', render: time }, { title: 'Server nhận', dataIndex: 'receivedAt', render: time }, { title: 'Stop / task', render: (_, r) => `${r.tripStopId || '—'} / ${r.stopTaskId || '—'}` }, { title: 'Snapshot nguồn', dataIndex: 'sourceSnapshotId', render: v => v || 'Chưa có' }]} /><Pagination current={eventPage} pageSize={events.pageSize} total={events.total} showSizeChanger={false} onChange={setEventPage} /></>}
     </>}
     <Modal title="Bằng chứng giao hàng (POD)" open={!!pod} onCancel={() => setPod(null)} footer={<Button onClick={() => setPod(null)}>Đóng</Button>} destroyOnHidden>

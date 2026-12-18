@@ -10,6 +10,8 @@ const { expireDriverGps, cleanOrphanDriverPhotos } = require('../scripts/hub-dri
 
 test('TV3 Driver authority, GPS, private PHOTO and package incident on shared PostgreSQL', { timeout: 90_000 }, async () => {
   configure();
+  // The fixture controls scan timing explicitly, independent of the local demo worker.
+  process.env.TMS_GPS_ALERT_WORKER = 'false';
   process.env.DRIVER_PROOF_SUPABASE_URL = '';
   process.env.DRIVER_PROOF_SUPABASE_KEY = '';
   process.env.DRIVER_PROOF_STORAGE_ROOT = await mkdtemp(join(tmpdir(), 'tv3-proof-qa-'));
@@ -191,19 +193,28 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
     assert.equal(await db.gpsEvent.count({ where: { executionSessionId: execution.id } }), 2);
     assert.equal(Number((await db.vehicle.findUniqueOrThrow({ where: { id: vehicle.id } })).currentLatitude), sample.latitude);
     const monitorGps = '/trip-monitoring/' + trip.id + '/gps';
+    const listedTrip = async () => (await request('/trip-monitoring?search='+trip.tripNumber,200,dispatcher)).items[0];
+    assert.equal((await listedTrip()).gpsStatus, null);
     assert.equal((await request(monitorGps, 200, dispatcher)).position, null);
     await request(monitorGps, [403, 404], otherBranch);
     await db.trip.update({ where: { id: trip.id }, data: { status: 'IN_PROGRESS', actualStartTime: from } });
     try {
       assert.equal((await request(presencePath, 200, owner.token)).status, 'ON_TRIP');
       assert.equal((await request(presencePath, 409, owner.token, present)).code, 'PRESENCE_UNAVAILABLE');
-      const position = (await request(monitorGps, 200, dispatcher)).position;
+      const {position,trail} = await request(monitorGps, 200, dispatcher);
+      assert.deepEqual(trail,[[[sample.longitude,10.100],[sample.longitude,sample.latitude]]]);
+      await db.gpsEvent.updateMany({where:{executionSessionId:execution.id,sequence:1n},data:{accuracyM:50}});
+      assert.deepEqual((await request(monitorGps,200,dispatcher)).trail,[]);
+      await db.gpsEvent.updateMany({where:{executionSessionId:execution.id,sequence:1n},data:{accuracyM:null}});
+      assert.equal((await request(monitorGps,200,dispatcher)).trail.length,1);
       assert.equal(position.freshness, 'FRESH');
+      assert.equal((await listedTrip()).gpsStatus, 'FRESH');
       assert.equal(position.measuredAt, sample.measuredAt);
       assert.equal(position.latitude, sample.latitude);
       const old = new Date(Date.now() - 121_000);
       await db.gpsEvent.updateMany({ where: { executionSessionId: execution.id }, data: { measuredAt: old } });
       assert.equal((await request(monitorGps, 200, dispatcher)).position.freshness, 'STALE');
+      assert.equal((await listedTrip()).gpsStatus, 'STALE');
       await db.gpsEvent.updateMany({ where: { executionSessionId: execution.id, sequence: 1n }, data: { measuredAt: new Date(execution.startedAt) } });
       await db.gpsEvent.updateMany({ where: { executionSessionId: execution.id, sequence: 2n }, data: { measuredAt: new Date(sample.measuredAt) } });
     } finally {
@@ -305,7 +316,79 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
     await db.stopTask.update({where:{id:target.taskId},data:{actualQuantity:1}});
     await db.tripStop.update({where:{id:stop.id},data:{status:'COMPLETED'}});
     assert.equal((await readiness(target.taskId)).canReplaceHandoverPhoto,true);
-    await db.tripStop.update({where:{id:stop.id},data:{actualDepartureTime:new Date()}});
+    const originalAssignment = await db.driverAssignment.findUniqueOrThrow({where:{id:assignment.id}});
+    const departure = new Date();
+    await db.tripStop.update({where:{id:stop.id},data:{actualDepartureTime:departure}});
+    await db.trip.update({where:{id:trip.id},data:{status:'IN_PROGRESS',actualStartTime:from}});
+    try {
+      const healthLevels = async () => [
+        (await request(monitorGps,200,dispatcher)).gpsHealth.level,
+        (await listedTrip()).gpsHealth.level,
+        (await request(route,200,owner.token)).gpsHealth.level,
+      ];
+      assert.deepEqual(await healthLevels(), ['WATCH','WATCH','WATCH']);
+      const before = new Date(Date.now()-700000);
+      await db.driverAssignment.update({where:{id:assignment.id},data:{respondedAt:before}});
+      await db.tripStop.update({where:{id:stop.id},data:{actualArrivalTime:before,actualDepartureTime:before}});
+      assert.deepEqual(await healthLevels(), ['OK','OK','OK']);
+      const {scanGpsAlerts}=require('../dist/src/trip-monitoring/gps-alerts');
+      const reminder=route+'/gps-alert';
+      assert.equal((await request(reminder,200,owner.token)).alert,null);
+      for (const [seconds,level] of [[320,'WARNING'],[620,'HIGH']]) {
+        await db.gpsEvent.updateMany({where:{executionSessionId:execution.id},data:{measuredAt:new Date(Date.now()-seconds*1000)}});
+        assert.deepEqual(await healthLevels(), [level,level,level]);
+        await Promise.all([scanGpsAlerts(db),scanGpsAlerts(db)]);
+        assert.equal((await request(reminder,200,owner.token)).alert.level,level);
+        assert.equal((await request('/trip-monitoring?gpsLevel='+level,200,dispatcher)).items[0].id,trip.id);
+      }
+      const {alert}=await request(reminder,200,owner.token);
+      const seen=route+'/gps-alerts/'+alert.alertId+'/seen';
+      const act='/trip-monitoring/'+trip.id+'/gps-alerts/'+alert.alertId+'/actions';
+      const key=randomUUID();
+      assert.equal(alert.version,2);
+      assert.equal(alert.driverSeenAt,null);
+      await request(reminder,404,other.token);
+      await request(act,[403,404],otherBranch,{version:2,action:'ACK'});
+      const ack=await request(act,200,dispatcher,{version:2,action:'ACK'},key);
+      assert.deepEqual(await request(act,200,dispatcher,{version:2,action:'ACK'},key),ack);
+      assert.equal((await request(act,409,dispatcher,{version:2,action:'REMIND'},key)).code,'IDEMPOTENCY_CONFLICT');
+      assert.equal((await request(seen,409,owner.token,{version:2})).code,'VERSION_CONFLICT');
+      assert.equal((await request(seen,200,owner.token,{version:3})).version,4);
+      assert.ok((await listedTrip()).gpsHealth.driverSeenAt);
+      assert.equal((await request(act,429,dispatcher,{version:4,action:'REMIND'})).code,'REMINDER_COOLDOWN');
+      await db.gpsAlert.update({where:{id:alert.alertId},data:{lastReminderAt:new Date(Date.now()-301000)}});
+      assert.equal((await request(act,200,dispatcher,{version:4,action:'REMIND'})).version,5);
+      assert.equal((await request(reminder,200,owner.token)).alert.driverSeenAt,null);
+      const setAge=seconds=>db.gpsEvent.updateMany({where:{executionSessionId:execution.id},data:{measuredAt:new Date(Date.now()-seconds*1000)}});
+      await setAge(180);
+      await scanGpsAlerts(db);
+      assert.deepEqual(await healthLevels(),['HIGH','HIGH','HIGH']);
+      await setAge(1);
+      assert.equal((await request(reminder,200,owner.token)).alert,null);
+      await scanGpsAlerts(db);
+      assert.equal((await request(seen,409,owner.token,{version:5})).code,'ALERT_CLOSED');
+      const history=await db.gpsAlertEvent.findMany({where:{alertId:alert.alertId},orderBy:{version:'asc'}});
+      assert.deepEqual(history.map(e=>e.action),['AUTO_REMIND','ESCALATE','ACK','SEEN','REMIND','CLOSE']);
+      assert.equal(history.at(-1).reason,'RECOVERED');
+      await setAge(620);
+      await scanGpsAlerts(db);
+      const second=(await request(reminder,200,owner.token)).alert;
+      assert.equal(second.version,1);
+      assert.equal(second.level,'HIGH');
+      const restEvent = {tripId:trip.id,actorUserId:owner.user.id,commandId:accepted.commandId,payload:{assignmentId:assignment.id}};
+      await db.executionEvent.create({data:{...restEvent,eventSequence:901,eventType:'DRIVER_REST_STARTED',occurredAt:new Date(Date.now()-1000)}});
+      assert.deepEqual(await healthLevels(), ['INACTIVE','INACTIVE','INACTIVE']);
+      await scanGpsAlerts(db);
+      assert.equal((await db.gpsAlert.findUniqueOrThrow({where:{id:second.alertId}})).closeReason,'REST');
+      await db.executionEvent.create({data:{...restEvent,eventSequence:902,eventType:'DRIVER_REST_ENDED',occurredAt:new Date()}});
+      assert.deepEqual(await healthLevels(), ['WATCH','WATCH','WATCH']);
+    } finally {
+      await db.driverAssignment.update({where:{id:assignment.id},data:{respondedAt:originalAssignment.respondedAt}});
+      await db.tripStop.update({where:{id:stop.id},data:{actualArrivalTime:new Date(execution.startedAt),actualDepartureTime:departure}});
+      await db.gpsEvent.updateMany({where:{executionSessionId:execution.id,sequence:1n},data:{measuredAt:new Date(execution.startedAt)}});
+      await db.gpsEvent.updateMany({where:{executionSessionId:execution.id,sequence:2n},data:{measuredAt:new Date(sample.measuredAt)}});
+      await db.trip.update({where:{id:trip.id},data:{status:'DISPATCHED',actualStartTime:null}});
+    }
     assert.equal((await request(proofs,409,owner.token,photoForm({replacesId:third.evidenceId}))).code,'PACKAGE_HANDOVER_ALREADY_RECORDED');
     assert.deepEqual(await request(proofs,201,owner.token,photoForm(),photo.evidenceId ? photoKey : racingPhotoKey),initial);
     assert.equal((await readiness(target.taskId)).canReportDamage,true);
