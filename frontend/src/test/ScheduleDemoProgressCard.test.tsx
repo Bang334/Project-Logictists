@@ -5,14 +5,26 @@ import type { ScheduleDemoProgress } from '../types/scheduleDemo';
 
 afterEach(cleanup);
 
-it('hiện bước ghép đuôi xe sau khi dừng ALNS', () => {
+it('giữ số giây backend báo khi dừng vì hết ngân sách trước ngưỡng hội tụ', () => {
+  render(<ScheduleDemoProgressCard mode="replan" day={2} progress={{
+    elapsed_sec: 70, search_budget_sec: 60, max_time_sec: 90, step_index: 3,
+    progress_percent: 95, stage_title: 'Kiểm chứng lịch', stage_detail: '',
+    stop_mode: 'CONVERGENCE', phase: 'FINALIZING', has_verified_solution: true,
+    stagnant_sec: 17, patience_sec: 50, stop_reason: 'SAFETY_LIMIT',
+  }} />);
+  expect(screen.getByText('17 / 50 giây')).toBeInTheDocument();
+  expect(screen.getByText('Đã hết ngân sách tìm kiếm')).toBeInTheDocument();
+});
+
+it('hiện bước kiểm chứng khi dừng ALNS ngày 2', () => {
   render(<ScheduleDemoProgressCard mode="replan" day={2} status="STOP_REQUESTED" progress={{
-    elapsed_sec: 90, search_budget_sec: 0, max_time_sec: 600, step_index: 2,
-    progress_percent: 85, stage_title: 'Đang chèn đơn vào đuôi chuyến', stage_detail: '',
+    elapsed_sec: 90, search_budget_sec: 0, max_time_sec: 600, step_index: 3,
+    progress_percent: 98, stage_title: 'Kiểm chứng phương án tốt nhất', stage_detail: '',
     stop_mode: 'CONVERGENCE', phase: 'FINALIZING', has_verified_solution: true,
   }} />);
-  expect(screen.getByRole('status')).toHaveTextContent('Đang chèn đơn vào đuôi chuyến');
-  expect(screen.getByText('Ghép đuôi xe & Hub').closest('li')).toHaveAttribute('aria-current', 'step');
+  expect(screen.getByRole('status')).toHaveTextContent('Kiểm chứng phương án tốt nhất');
+  expect(screen.getByText('Kiểm chứng lịch').closest('li')).toHaveAttribute('aria-current', 'step');
+  expect(screen.getByText('Trung chuyển Hub').closest('li')).not.toHaveAttribute('aria-current', 'step');
 });
 
 it('keeps the probe and Savings in step one until the main ALNS clock is ready', () => {
@@ -37,15 +49,18 @@ it('keeps the probe and Savings in step one until the main ALNS clock is ready',
     expect(screen.getByText('Dừng tính lịch ngày 2')).toBeInTheDocument();
   }
   rerender(card({ phase: 'ALNS', patience_sec: 80, pool_order_count: 138, served_count: 131 }));
-  expect(screen.getByText('Tối ưu đợt mới').closest('li')).toHaveAttribute('aria-current', 'step');
+  expect(screen.getByText('ALNS').closest('li')).toHaveAttribute('aria-current', 'step');
   expect(screen.getByText('0 / 80 giây')).toBeInTheDocument();
   expect(screen.getByText('131 / 138 đơn đã xếp')).toBeInTheDocument();
   expect(screen.getByText('Phương án tạm · Chưa xếp đủ đơn')).toBeInTheDocument();
   rerender(card({ phase: 'ALNS', patience_sec: 80, pool_order_count: 138, served_count: 138,
     best_score: 410_000_000, best_operating_cost_vnd: 395_000_000,
+    day1_cost_vnd: 100_000_000, future_cost_vnd: 310_000_000,
     last_reset_reason: 'SCHEDULE_PENALTY_IMPROVED' }));
   expect(screen.getByText('Phương án tốt nhất hiện tại')).toBeInTheDocument();
   expect(screen.getByText('410.000.000 đ')).toBeInTheDocument();
+  expect(screen.getByText('138 / 138 đơn đã xếp')).toBeInTheDocument();
+  expect(screen.queryByText(/Ngày 1:|Dự kiến từ Ngày 2:/)).not.toBeInTheDocument();
   expect(screen.getByText('Tổng chi phí toàn đội')).toBeInTheDocument();
   expect(screen.getByText(/Điểm phạt lịch giảm/)).toBeInTheDocument();
 });

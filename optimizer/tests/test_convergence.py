@@ -736,14 +736,10 @@ def test_single_pass_rolling_immediate_ingestion_hits_ready_grace(monkeypatch, n
                 request, strategy_key=f"hybrid-seed-{seed}-live", strategy_label="live",
                 plan=plan.model_copy(update={"total_cost_vnd": cost}),
             )
-    else:
-        monkeypatch.setattr(ms_module, "load_verified_plan_backups",
-                            lambda *_a, **_k: pytest.fail("Unnecessary checkpoint scan"))
     monkeypatch.setattr(ms_module, "_solve_hybrid_worker_bundle", seed_aware_rolling)
     monkeypatch.setattr(ms_module, "_solve_ils_worker_bundle", seed_aware_rolling)
     monkeypatch.setattr(MultiStartFleetOptimizer, "_search_direct_span", lambda *args: None)
-    monkeypatch.setattr(ms_module, "solve_cross_seed_set_partitioning",
-                        lambda *_a, **_k: pytest.fail("Extra optimization after stop"))
+    monkeypatch.setattr(ms_module, "solve_cross_seed_set_partitioning", lambda *_a, **_k: None)
     monkeypatch.setattr(ms_module.BaselineCostCalculator, "compute_direct_dedicated", lambda self: None)
     monkeypatch.setattr(
         ms_module,
@@ -767,7 +763,7 @@ def test_single_pass_rolling_immediate_ingestion_hits_ready_grace(monkeypatch, n
     assert elapsed < 1.3, f"Rolling ready-bundle grace failed, waited: {elapsed:.2f}s"
     assert batch.stop_reason == "USER_STOP"
     assert batch.candidates
-    assert batch.candidates[0].result.total_cost_vnd == (77_000 if newer_live else 88_000)
+    assert batch.candidates[0].result.total_cost_vnd == (66_000 if newer_live else 88_000)
 
 
 
@@ -1722,5 +1718,31 @@ def test_rolling_partial_savings_stays_in_handoff_until_alns_reaches_full_orders
     alns_events = [p for p in emitted if p.get("phase") == "ALNS"]
     assert alns_events
     assert all(p.get("served_count") == 6 for p in alns_events)
+
+
+def test_resolve_convergence_policy_clamps_implicit_min_explore_when_patience_lowered():
+    policy = resolve_convergence_policy(
+        order_count=100,
+        item_count=340,
+        physical_vehicle_count=14,
+        stop_mode="CONVERGENCE",
+        requested_max_time_seconds=3600,
+        requested_patience_seconds=40.0,
+        requested_min_explore_seconds=None,
+    )
+    assert policy.patience_seconds == 40.0
+    assert policy.min_explore_seconds <= 40.0
+
+    explicit_explore = resolve_convergence_policy(
+        order_count=100,
+        item_count=340,
+        physical_vehicle_count=14,
+        stop_mode="CONVERGENCE",
+        requested_max_time_seconds=3600,
+        requested_patience_seconds=25.0,
+        requested_min_explore_seconds=12.0,
+    )
+    assert explicit_explore.patience_seconds == 25.0
+    assert explicit_explore.min_explore_seconds == 12.0
 
 

@@ -722,6 +722,20 @@
   border-block: 3px solid #047857;
 }
 
+.demo-tl-stop-marker.is-order-match {
+  z-index: 6;
+  min-width: 10px;
+  opacity: 1;
+  border: 2px solid #713f12;
+  box-shadow: inset 0 0 0 1px #fef3c7, 0 0 0 2px #fbbf24;
+}
+
+.demo-tl-swatch.is-order-match,
+.demo-tl-detail-grid li.is-order-match {
+  background: #fef3c7;
+  box-shadow: inset 0 0 0 1px #a16207;
+}
+
 .demo-tl-rest-marker {
   position: absolute;
   top: 2px;

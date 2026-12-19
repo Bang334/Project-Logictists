@@ -71,8 +71,21 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
         if cb is None:
             return
         unassigned_set = set(unassigned_ids or ())
-        un_cnt = int(key[0])
-        total_orders = len(getattr(self, "orders", ()))
+        order_by_id = getattr(self, "order_by_id", {})
+        all_sources = {
+            (getattr(o, "source_order_id", None) or o.id)
+            for o in getattr(self, "orders", ())
+        }
+        unassigned_sources = {
+            (
+                (getattr(order_by_id[uid], "source_order_id", None) or uid)
+                if uid in order_by_id
+                else uid
+            )
+            for uid in unassigned_set
+        }
+        un_cnt = len(unassigned_sources) if unassigned_ids is not None else int(key[0])
+        total_orders = len(all_sources) or len(getattr(self, "orders", ()))
         served_cnt = max(0, total_orders - un_cnt)
         missing_req = 0
         is_rolling = bool(getattr(self, "_is_rolling", False))
@@ -80,7 +93,6 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
             if served_cnt <= 0:
                 return
             req_sources = getattr(self, "_required_source_ids", None) or set()
-            order_by_id = getattr(self, "order_by_id", {})
             if req_sources and unassigned_set:
                 missing_req = sum(
                     1
@@ -133,15 +145,24 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
             return getattr(resp, "status", None) == "SUCCESS" and not unassigned
         if getattr(resp, "status", None) not in ("SUCCESS", "PARTIAL"):
             return False
+        order_by_id = getattr(self, "order_by_id", {})
+        split_groups: Dict[str, Set[str]] = {}
+        for o in getattr(self, "orders", ()):
+            if getattr(o, "split_group_id", None):
+                split_groups.setdefault(o.split_group_id, set()).add(o.id)
+        if split_groups:
+            un_ids = {getattr(uo, "order_id", "") for uo in unassigned}
+            if any(0 < len(un_ids.intersection(ids)) < len(ids) for ids in split_groups.values()):
+                return False
         if not self._required_source_ids:
             return True
         return not any(
             (
                 (
-                    self.order_by_id[getattr(uo, "order_id", "")].source_order_id
+                    order_by_id[getattr(uo, "order_id", "")].source_order_id
                     or getattr(uo, "order_id", "")
                 )
-                if getattr(uo, "order_id", "") in self.order_by_id
+                if getattr(uo, "order_id", "") in order_by_id
                 else getattr(uo, "order_id", "")
             )
             in self._required_source_ids
@@ -158,6 +179,23 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
         if cb is None or not self._is_rolling_plan_viable(resp):
             return
         unassigned = list(getattr(resp, "unassigned_orders", ()) or ())
+        order_by_id = getattr(self, "order_by_id", {})
+        all_sources = {
+            (getattr(o, "source_order_id", None) or o.id)
+            for o in getattr(self, "orders", ())
+        }
+        unassigned_sources = {
+            (
+                (order_by_id[getattr(uo, "order_id", "")].source_order_id or getattr(uo, "order_id", ""))
+                if getattr(uo, "order_id", "") in order_by_id
+                else getattr(uo, "order_id", "")
+            )
+            for uo in unassigned
+            if getattr(uo, "order_id", "")
+        }
+        total_sources = len(all_sources) or len(getattr(self, "orders", ()))
+        unassigned_source_count = len(unassigned_sources)
+        served_source_count = max(0, total_sources - unassigned_source_count)
         apply_planning_objective(self.objective_request, resp)
         obj = getattr(resp, "planning_objective", None)
         sel_score = int(obj.selection_score_vnd) if obj is not None else int(getattr(resp, "total_cost_vnd", 0))
@@ -174,8 +212,10 @@ class PackingAwareILSOptimizer(ALNSFleetOptimizer):
             cb(
                 {
                     "missing_required_count": 0,
-                    "unassigned_count": len(unassigned),
-                    "served_count": max(0, len(self.orders) - len(unassigned)),
+                    "unassigned_count": unassigned_source_count,
+                    "served_count": served_source_count,
+                    "unassigned_source_count": unassigned_source_count,
+                    "served_source_count": served_source_count,
                     "extra_trips": extra_trips,
                     "est_sel_score": sel_score,
                     "est_cost_vnd": resp.total_cost_vnd,

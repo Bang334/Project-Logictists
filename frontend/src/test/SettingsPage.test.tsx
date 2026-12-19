@@ -459,7 +459,43 @@ it('hiển thị dừng sớm ở pha ALNS và ẩn trần cố định trong ch
   expect(screen.getByText(/tối đa 30 đơn và 151 kiện/)).toHaveTextContent(
     '40 giây khi ghép được 3 cặp xe–tài xế hoặc 20 giây khi ghép được 4 cặp',
   );
+  expect(screen.getByLabelText('Trần dừng sớm ở pha ALNS (giây)')).toBeInTheDocument();
   expect(screen.queryByLabelText('Ngưỡng kiên nhẫn hội tụ')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('Giới hạn an toàn tối đa')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('Trần thời gian tối ưu tối đa')).not.toBeInTheDocument();
+}, 15_000);
+
+it('cho phép Admin chỉnh và xóa trần dừng sớm ALNS trong chế độ hội tụ', async () => {
+  const saved40 = makeCompanyResponse({
+    version: 2,
+    optimization: {
+      ...makeCompanyResponse().company.optimization,
+      stopMode: 'CONVERGENCE',
+      convergencePatienceSeconds: 40,
+    },
+  });
+  vi.mocked(settingsApi.updateCompany).mockResolvedValue({ ...axiosMeta, data: saved40 });
+
+  render(<App><SettingsPage /></App>);
+  const alnsInput = await screen.findByLabelText('Trần dừng sớm ở pha ALNS (giây)');
+  fireEvent.change(alnsInput, { target: { value: '40' } });
+
+  expect(await screen.findByText(/Savings dựng phương án ban đầu/)).toHaveTextContent(
+    'ALNS dừng sau 40 giây không cải thiện.',
+  );
+
+  await waitFor(() => expect(screen.getByText('Lưu thay đổi').closest('button')).not.toBeDisabled());
+  fireEvent.click(screen.getByText('Lưu thay đổi'));
+
+  await waitFor(() =>
+    expect(settingsApi.updateCompany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedVersion: 1,
+        optimization: expect.objectContaining({
+          stopMode: 'CONVERGENCE',
+          convergencePatienceSeconds: 40,
+        }),
+      }),
+    ),
+  );
 }, 15_000);

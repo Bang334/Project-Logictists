@@ -424,7 +424,6 @@ export function shiftToOptimizedRoute(
       total_cost_vnd: shift.cost_vnd ?? 0,
       ...(shift.cost_breakdown?.toll_cost_vnd !== undefined ? { toll_cost_vnd: shift.cost_breakdown.toll_cost_vnd } : {}),
       ...(shift.cost_breakdown?.overnight_allowance_vnd !== undefined ? { overnight_allowance_vnd: shift.cost_breakdown.overnight_allowance_vnd } : {}),
-      ...(shift.cost_breakdown?.weight_balance_penalty_vnd !== undefined ? { weight_balance_penalty_vnd: shift.cost_breakdown.weight_balance_penalty_vnd } : {}),
       ...(shift.cost_breakdown?.transfer_fee_vnd !== undefined ? { transfer_fee_vnd: shift.cost_breakdown.transfer_fee_vnd } : {}),
       ...(shift.cost_breakdown?.split_fee_vnd !== undefined ? { split_fee_vnd: shift.cost_breakdown.split_fee_vnd } : {}),
     },

@@ -23,6 +23,7 @@ export type OptimizationStopMode = 'CONVERGENCE' | 'FIXED_CEILING';
 export interface OptimizationSettings {
   stopMode?: OptimizationStopMode;
   earlyStopPatience?: number;
+  convergencePatienceSeconds?: number | null;
   defaultSearchBudgetSeconds: number;
   maxTimeSeconds: number;
   hybridSeedCount: number;
@@ -188,6 +189,7 @@ export const SETTING_FIELD_LABELS: Record<string, string> = {
   'optimization.hybridSeedCount': 'Số seed Hybrid ALNS',
   'optimization.planningMode': 'Chế độ tối ưu tuyến',
   'optimization.earlyStopPatience': 'Ngưỡng dừng sớm',
+  'optimization.convergencePatienceSeconds': 'Trần dừng sớm pha ALNS (giây)',
   'optimization.dispatchPreparationMinutes': 'Thời gian chuẩn bị trước khi xuất phát (phút)',
   'optimization.unassignedOrderPenaltyVnd': 'Phạt đơn không xếp được (VNĐ)',
   'optimization.maxRoutesPerDay': 'Giới hạn số chuyến / ngày',

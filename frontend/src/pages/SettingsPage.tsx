@@ -60,6 +60,8 @@ function buildDraftFromResponse(data: ScopedSettingsResponse): SettingsDraftStat
       stopMode,
       earlyStopPatience:
         stopMode === 'FIXED_CEILING' ? 0 : (data.effective.optimization.earlyStopPatience || 3),
+      convergencePatienceSeconds:
+        stopMode === 'FIXED_CEILING' ? null : (data.effective.optimization.convergencePatienceSeconds ?? null),
       defaultSearchBudgetSeconds:
         stopMode === 'FIXED_CEILING' ? deriveSearchBudgetSeconds(maxTimeSeconds) : 0,
     },
@@ -90,6 +92,14 @@ function validateDraft(
     ((draft.optimization.earlyStopPatience ?? 3) < 1 || (draft.optimization.earlyStopPatience ?? 3) > 50)
   ) {
     return 'Ngưỡng kiên nhẫn hội tụ phải nằm trong khoảng 1 đến 50 mức.';
+  }
+  if (
+    checkOptimization &&
+    (draft.optimization.stopMode ?? 'CONVERGENCE') === 'CONVERGENCE' &&
+    draft.optimization.convergencePatienceSeconds != null &&
+    (draft.optimization.convergencePatienceSeconds < 5 || draft.optimization.convergencePatienceSeconds > 600)
+  ) {
+    return 'Trần dừng sớm ở pha ALNS phải nằm trong khoảng 5 đến 600 giây.';
   }
 
   const checkCost = scopeType === 'COMPANY' || draft.overrides.costPenalty;
@@ -225,6 +235,8 @@ const SettingsPage: React.FC = () => {
       maxTimeSeconds: companyMaxTimeSeconds,
       stopMode: companyStopMode,
       earlyStopPatience: companyStopMode === 'FIXED_CEILING' ? 0 : (companyOpt.earlyStopPatience || 3),
+      convergencePatienceSeconds:
+        companyStopMode === 'FIXED_CEILING' ? null : (companyOpt.convergencePatienceSeconds ?? null),
       defaultSearchBudgetSeconds:
         companyStopMode === 'FIXED_CEILING'
           ? deriveSearchBudgetSeconds(companyMaxTimeSeconds)
@@ -293,10 +305,14 @@ const SettingsPage: React.FC = () => {
         ? {
             ...draft.optimization,
             stopMode: 'CONVERGENCE' as const,
+            convergencePatienceSeconds: draft.optimization.convergencePatienceSeconds ?? null,
             defaultSearchBudgetSeconds: 0,
             maxTimeSeconds: MAX_OPTIMIZATION_CEILING_SECONDS,
           }
-        : draft.optimization;
+        : {
+            ...draft.optimization,
+            convergencePatienceSeconds: null,
+          };
     try {
       if (scopeType === 'COMPANY') {
         const res = await settingsApi.updateCompany({

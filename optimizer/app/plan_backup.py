@@ -146,7 +146,15 @@ def save_verified_plan_backup(
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
-            os.replace(tmp_name, target)
+            try:
+                os.replace(tmp_name, target)
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32):
+                    raise
+                # A Windows reader can keep the previous checkpoint open.
+                # Publish the complete file alongside it under the same worker prefix.
+                target = backup_dir / (Path(tmp_name).stem.lstrip(".") + ".json")
+                os.replace(tmp_name, target)
         except Exception:
             if os.path.exists(tmp_name):
                 os.unlink(tmp_name)

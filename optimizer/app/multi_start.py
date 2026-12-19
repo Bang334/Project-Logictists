@@ -451,14 +451,14 @@ def _joint_split_seed(
     is_rolling_req = full.rolling_next_dispatch_sec is not None
     primary_variant = seed % 3 + 1
     repaired, expanded, summary = assign_residual_orders_dynamically(
-        full, plan, holdout_order_ids=holdouts, allow_non_oversized_unassigned=True,
+        full, plan, holdout_order_ids=holdouts, allow_non_oversized_unassigned=not is_rolling_req,
         rolling=is_rolling_req, deadline=deadline,
         partition_variant=primary_variant, should_stop=should_stop,
     )
     if (
         (not summary.split_order_ids or summary.rolled_back_order_ids)
         and primary_variant != 0
-        and time.perf_counter() < deadline
+        and time.perf_counter() + 2.5 < deadline
         and not (should_stop and should_stop())
     ):
         if summary.split_order_ids and summary.rolled_back_order_ids:
@@ -468,7 +468,7 @@ def _joint_split_seed(
             retry_holdouts = set(holdouts)
             retry_plan = plan
         retry_repaired, retry_expanded, retry_summary = assign_residual_orders_dynamically(
-            full, retry_plan, holdout_order_ids=retry_holdouts, allow_non_oversized_unassigned=True,
+            full, retry_plan, holdout_order_ids=retry_holdouts, allow_non_oversized_unassigned=not is_rolling_req,
             rolling=is_rolling_req, deadline=deadline,
             partition_variant=0, should_stop=should_stop,
         )
@@ -481,23 +481,31 @@ def _joint_split_seed(
         return previous
     # If frozen Savings routes cannot directly absorb every oversized holdout, keep
     # those holdouts pre-split in the request as pending orders so ALNS can rearrange
-    # routes and place 100% of orders before iteration 1 instead of dropping them.
+    # routes and place orders before iteration 1 instead of dropping them.
+    # Never force-split regular deferred rolling backlog orders.
     if summary.rolled_back_order_ids:
         rolled_sources = set(summary.rolled_back_order_ids)
     elif not summary.split_order_ids:
         rolled_sources = set(holdouts)
     else:
         rolled_sources = set()
+    if is_rolling_req:
+        rolled_sources &= set(holdouts)
     remaining = {
         o.id for o in expanded.orders
         if (o.source_order_id or o.id) in rolled_sources and "::split:" not in o.id
     }
-    if remaining:
+    if remaining and (not is_rolling_req or time.perf_counter() < deadline):
+        presplit_deadline = (
+            min(deadline, time.perf_counter() + 4.0)
+            if is_rolling_req
+            else max(deadline, time.perf_counter() + 4.0)
+        )
         presplit = split_orders_within_deadline(
             expanded,
             force_split_order_ids=remaining,
             target_order_ids=remaining,
-            deadline=max(deadline, time.perf_counter() + 4.0),
+            deadline=presplit_deadline,
         )
         expanded = presplit.request
     placed_ids = {
@@ -561,10 +569,16 @@ def _solve_hybrid_worker_bundle(
             if warm_plan is not None and not construction_only
             else None
         )
+        raw_backup_request = request
         joint_start = None
         if joint_holdouts and initial_plan is not None:
             now = time.perf_counter()
-            split_cap = min(40.0, max(16.0, len(joint_holdouts) * 7.0))
+            is_rolling_req = objective_request.rolling_next_dispatch_sec is not None
+            split_cap = (
+                min(10.0, max(4.0, len(joint_holdouts) * 4.0))
+                if is_rolling_req
+                else min(40.0, max(16.0, len(joint_holdouts) * 7.0))
+            )
             split_deadline = now + min(split_cap, (worker_deadline - now) * 0.45) if worker_deadline else now + split_cap
             joint = _joint_split_seed(
                 objective_request, initial_plan, joint_holdouts, seed, split_deadline,
@@ -586,17 +600,48 @@ def _solve_hybrid_worker_bundle(
                 def _joint_live_cb(payload: Dict[str, Any]) -> None:
                     if base_live_cb is None or payload.get("verified") is not True:
                         return
-                    if int(payload.get("unassigned_count", 0)) > 0:
+                    worker_unassigned = int(payload.get("unassigned_count", 0))
+                    is_rolling = objective_request.rolling_next_dispatch_sec is not None
+                    if not is_rolling:
+                        if worker_unassigned > 0 or missing_sources > 0:
+                            return
+                        base_live_cb(
+                            {
+                                **payload,
+                                "total_orders": raw_source_count,
+                                "missing_required_count": missing_required_sources,
+                                "unassigned_count": missing_sources,
+                                "served_count": joint_source_count,
+                                "joint": True,
+                            }
+                        )
                         return
-                    if objective_request.rolling_next_dispatch_sec is None and missing_sources > 0:
+                    worker_missing_req = int(payload.get("missing_required_count", 0))
+                    if worker_missing_req > 0 or missing_required_sources > 0:
+                        return
+                    unassigned_sources = int(
+                        payload.get("unassigned_source_count", worker_unassigned)
+                    ) + missing_sources
+                    unassigned_sources = min(
+                        raw_source_count,
+                        max(missing_sources, unassigned_sources),
+                    )
+                    served_sources = int(
+                        payload.get(
+                            "served_source_count",
+                            max(0, raw_source_count - unassigned_sources),
+                        )
+                    )
+                    served_sources = min(raw_source_count, max(0, served_sources))
+                    if served_sources <= 0:
                         return
                     base_live_cb(
                         {
                             **payload,
                             "total_orders": raw_source_count,
-                            "missing_required_count": missing_required_sources,
-                            "unassigned_count": missing_sources,
-                            "served_count": joint_source_count,
+                            "missing_required_count": 0,
+                            "unassigned_count": unassigned_sources,
+                            "served_count": served_sources,
                             "joint": True,
                         }
                     )
@@ -797,6 +842,7 @@ def _solve_hybrid_worker_bundle(
             progress_callback=live_cb,
             **({"construction_only": True} if construction_only else {}),
             **({"small_neighborhood": True} if small_neighborhood and initial_is_verified else {}),
+            **({"backup_request": raw_backup_request} if raw_backup_request is not solver_request else {}),
         )
         explicit_safety = effective_safety_limit_seconds(request)
         if explicit_safety is not None and worker_deadline is not None:
@@ -2069,11 +2115,13 @@ class MultiStartFleetOptimizer:
         rem_after = (deadline - time.perf_counter()) if deadline is not None else 12.0
         if (
             allow_presplit_fallback
-            and not large
             and holdouts
             and not all_held_out
             and not self._is_cancelled()
-            and (not dyn_covered_holdouts or (len(base_req.orders) <= 50 and rem_after >= 2.2))
+            and (
+                (not large and (not dyn_covered_holdouts or rem_after >= 2.2))
+                or (large and not dyn_covered_holdouts and len(base_req.orders) <= 200 and rem_after >= 2.0)
+            )
             and rem_after >= 1.2
         ):
             pre_outcome = split_orders_within_deadline(
@@ -2615,8 +2663,18 @@ class MultiStartFleetOptimizer:
                     rolling_request = self.raw_pruned_request
                     cross_request = build_expanded_request_for_plan(rolling_request, pre_plan)
                     cross_expected = {order.id: {item.id for item in order.items} for order in cross_request.orders}
+                # A rolling dispatch may legitimately defer orders. Recombine
+                # routes for the incumbent's served orders without losing any.
+                deferred_ids = {order.order_id for order in pre_plan.unassigned_orders}
+                if deferred_ids:
+                    cross_expected = {
+                        order.id: {item.id for item in order.items}
+                        for order in cross_request.orders
+                        if (order.source_order_id or order.id) not in deferred_ids
+                    }
                 complete_plans = [
-                    p for _, p in rolling_pool.values() if p.status == "SUCCESS"
+                    plan for _, plan in rolling_pool.values()
+                    if {order.order_id for order in plan.unassigned_orders} == deferred_ids
                 ]
                 extra_routes = [] if use_split_pool else list(extra_routes_by_key.values())
                 alns_stubs = [] if use_split_pool else list(alns_stubs_by_key.values())
@@ -2665,6 +2723,7 @@ class MultiStartFleetOptimizer:
                     compare_horizons=False if is_rolling else compare_horizons,
                     extra_routes=extra_routes,
                     time_limit_sec=pass2a_rem,
+                    should_stop=self._is_cancelled,
                 )
                 if (len(complete_plans) >= 2 or extra_routes) and pass2a_rem >= 0.8 and not self._is_cancelled()
                 else None
@@ -2675,7 +2734,7 @@ class MultiStartFleetOptimizer:
                 if safety_deadline is not None
                 else conv_policy.cross_seed_budget_seconds
             )
-            if not self._should_halt_workers() and alns_stubs and pass2b_rem >= 1.2:
+            if not self._is_cancelled() and alns_stubs and pass2b_rem >= 1.2:
                 from .alns_engine import ALNSFleetOptimizer
 
                 slot_idx_map = {v.id: i for i, v in enumerate(self.objective_request.vehicles)}
@@ -2696,13 +2755,14 @@ class MultiStartFleetOptimizer:
                     pass2b_res = solve_cross_seed_set_partitioning(
                         self.objective_request,
                         complete_plans,
-                        expected_items,
+                        cross_expected,
                         compare_horizons=False if is_rolling else compare_horizons,
                         extra_routes=extra_routes,
                         alns_pool_stubs=alns_stubs,
                         route_auditor=_route_auditor,
                         time_limit_sec=pass2b_rem,
                         max_audit_retries=2 if is_rolling else 3,
+                        should_stop=self._is_cancelled,
                     )
 
             merged_winner: Optional[FleetOptimizationResponse] = None
@@ -2954,10 +3014,7 @@ class MultiStartFleetOptimizer:
                     search_errors.append(f"{label_prefix}: {err_msg}")
                 return False
 
-        live_leader: Optional[str] = None
-
         def _drain_live_queue(*, record_history: bool = True) -> bool:
-            nonlocal live_leader
             improved_any = False
             while telemetry_queue is not None:
                 try:
@@ -3022,8 +3079,6 @@ class MultiStartFleetOptimizer:
                         cost_with_lateness if isinstance(cost_with_lateness, PlanCostWithLateness) else None
                     ),
                 )
-                if imp:
-                    live_leader = ev.get("worker")
                 if imp or previous_low != monitor.state.lowest_operating_cost_vnd:
                     improved_any = True
             return improved_any
@@ -3226,8 +3281,6 @@ class MultiStartFleetOptimizer:
                                     cost_with_lateness=plan_cost_with_lateness(verified_plan),
                                 )
                                 monitor.state.candidate_count = max(monitor.state.candidate_count, cand_now)
-                                if bundle_imp:
-                                    live_leader = None
                                 improved_now = improved_now or bundle_imp
 
                 if self._is_cancelled():
@@ -3310,7 +3363,7 @@ class MultiStartFleetOptimizer:
                                 is_rolling
                                 and handoff_at is not None
                                 and (now_perf - job_started_at - handoff_at)
-                                >= min(25.0, max(8.0, conv_policy.patience_seconds * 0.35))
+                                >= min(6.0, max(1.5, conv_policy.patience_seconds * 0.08))
                             )
                             alns_ready = first_verified_at is not None and (
                                 monitor.state.served_count >= len(self.request.orders)
@@ -3443,21 +3496,12 @@ class MultiStartFleetOptimizer:
 
             has_ver, tier_k, score_v, tie_k, op_cost, srv_cnt, cand_cnt, _ = _current_verified_summary()
 
-            # A live improvement can arrive before the worker returns its full plan.
-            # On explicit stop recover only that worker if RAM trails the reported best.
+            # Workers may still be unwinding after stop. Include their audited
+            # checkpoints in the same final route pool used after convergence.
             if self._is_stop_requested():
                 stop_reason = "USER_STOP"
-            fast_stop = stop_reason == "USER_STOP" and has_ver
-            ram_rank = ((-srv_cnt,), score_v, ()) if is_rolling else (tier_k, score_v, tie_k)
-            needs_live_plan = live_leader is not None and ram_rank != (
-                monitor.best_tier_key, monitor.best_score, monitor.best_tiebreak
-            )
-            if not self._is_cancelled() and (not fast_stop or needs_live_plan):
-                backups = (
-                    load_verified_plan_backups(self.request, worker=live_leader)
-                    if fast_stop else load_verified_plan_backups(self.request)
-                )
-                for b_key, b_label, b_plan, b_obj in backups:
+            if not self._is_cancelled():
+                for b_key, b_label, b_plan, b_obj in load_verified_plan_backups(self.request):
                     _ingest_plan(b_key, f"{b_label} (khôi phục checkpoint)", b_plan, b_obj, ())
                 has_ver, tier_k, score_v, tie_k, op_cost, srv_cnt, cand_cnt, _ = _current_verified_summary()
 
@@ -3567,8 +3611,7 @@ class MultiStartFleetOptimizer:
                     ],
                 )
 
-            if stop_reason != "USER_STOP" and not self._is_stop_requested():
-                _run_cross_seed_and_polish()
+            _run_cross_seed_and_polish()
             if self._is_cancelled():
                 return self._cancelled_response(total_solver_runs, convergence_progress=monitor.state.to_payload())
 
@@ -4520,8 +4563,9 @@ class MultiStartFleetOptimizer:
                             compare_horizons=False,
                             extra_routes=extra_routes,
                             time_limit_sec=pass2a_rem,
+                            should_stop=self._is_cancelled,
                         )
-                        if (len(complete_plans) >= 2 or extra_routes) and pass2a_rem >= 0.8
+                        if (len(complete_plans) >= 2 or extra_routes) and pass2a_rem >= 0.8 and not self._is_cancelled()
                         else None
                     )
                     pass2b_result = None
@@ -4556,6 +4600,7 @@ class MultiStartFleetOptimizer:
                                 route_auditor=_rolling_route_auditor,
                                 time_limit_sec=pass2b_rem,
                                 max_audit_retries=2,
+                                should_stop=self._is_cancelled,
                             )
 
                     for pass_name, strat_key, strat_label, res in (
@@ -4921,7 +4966,7 @@ class MultiStartFleetOptimizer:
                 cross_started = time.perf_counter()
 
                 pass2a_result = None
-                if len(complete_runs) >= 2 or extra_routes:
+                if (len(complete_runs) >= 2 or extra_routes) and not self._is_cancelled():
                     pass2a_result = solve_cross_seed_set_partitioning(
                         self.objective_request,
                         [run[1] for run in complete_runs],
@@ -4929,10 +4974,11 @@ class MultiStartFleetOptimizer:
                         compare_horizons=compare_horizons,
                         extra_routes=extra_routes,
                         time_limit_sec=2.5 if (compare_horizons and len(self.objective_request.orders) >= 80) else 1.5,
+                        should_stop=self._is_cancelled,
                     )
 
                 pass2b_result = None
-                if alns_pool_stubs:
+                if alns_pool_stubs and not self._is_cancelled():
                     from .alns_engine import ALNSFleetOptimizer
 
                     slot_idx_map = {v.id: i for i, v in enumerate(self.objective_request.vehicles)}
@@ -4962,6 +5008,7 @@ class MultiStartFleetOptimizer:
                             route_auditor=_route_auditor,
                             time_limit_sec=5.0 if (compare_horizons and len(self.objective_request.orders) >= 80) else 4.0,
                             max_audit_retries=3,
+                            should_stop=self._is_cancelled,
                         )
 
                 cross_elapsed = time.perf_counter() - cross_started

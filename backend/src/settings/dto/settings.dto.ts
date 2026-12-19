@@ -59,6 +59,12 @@ export class OptimizationSettingsInputDto {
 
   @IsOptional()
   @IsInt()
+  @Min(5)
+  @Max(600)
+  convergencePatienceSeconds?: number | null;
+
+  @IsOptional()
+  @IsInt()
   @Min(0)
   @Max(3600)
   defaultSearchBudgetSeconds?: number;

@@ -76,6 +76,12 @@ export default function DemoOptimizationProgressCard({
         detail: 'Đang thu hồi luồng giải trên máy chủ tối ưu.',
       };
     }
+    if (progress?.phase === 'CROSS_SEED_RECOMBINATION') {
+      const phase = getOptimizationSearchPhase(progress.phase);
+      if (phase) {
+        return { stepIndex: phase.step, percent: Math.max(80, progress.progress_percent), title: phase.title, detail: phase.detail };
+      }
+    }
     if (stopPending) {
       return {
         stepIndex: progress?.step_index ?? 1,

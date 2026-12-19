@@ -1,8 +1,14 @@
 import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsUUID, Max, Min } from 'class-validator';
 
-const DEMO_ORDER_IDS = ['MOI-01', 'MOI-02', 'MOI-03', 'MOI-04', 'MOI-05'] as const;
+const DEMO_ORDER_IDS = [
+  'MOI-01', 'MOI-02', 'MOI-03', 'MOI-04', 'MOI-05',
+  'DEMO-01', 'DEMO-02', 'DEMO-03', 'DEMO-04', 'DEMO-05',
+  'DEMO-06', 'DEMO-07', 'DEMO-08', 'DEMO-09', 'DEMO-10',
+] as const;
 export const DEMO_DATASET_IDS = ['500', '200', 'rolling_500_20_30'] as const;
-export type DemoDatasetId = (typeof DEMO_DATASET_IDS)[number];
+export const DB_SNAPSHOT_DATASET_IDS = ['rolling_100_10_8'] as const;
+export const ALL_DEMO_DATASET_IDS = [...DEMO_DATASET_IDS, ...DB_SNAPSHOT_DATASET_IDS] as const;
+export type DemoDatasetId = (typeof ALL_DEMO_DATASET_IDS)[number];
 
 export class ReplanDriverScheduleDemoDto {
   @IsOptional()
@@ -24,7 +30,7 @@ export class ReplanDriverScheduleDemoDto {
   addedOrderIds!: (typeof DEMO_ORDER_IDS)[number][];
 
   @IsOptional()
-  @IsIn(DEMO_DATASET_IDS)
+  @IsIn(ALL_DEMO_DATASET_IDS)
   datasetId?: DemoDatasetId;
 }
 
@@ -38,7 +44,7 @@ export class StartDriverScheduleDemoDto {
 
   @IsOptional()
   @IsIn(DEMO_DATASET_IDS)
-  datasetId?: DemoDatasetId;
+  datasetId?: (typeof DEMO_DATASET_IDS)[number];
 }
 
 export class ApplyDriverScheduleDemoDto {
@@ -48,7 +54,7 @@ export class ApplyDriverScheduleDemoDto {
   candidateNumber!: number;
 
   @IsOptional()
-  @IsIn(DEMO_DATASET_IDS)
+  @IsIn(ALL_DEMO_DATASET_IDS)
   datasetId?: DemoDatasetId;
 }
 
@@ -58,7 +64,7 @@ export class ApplyDriverScheduleDemoDayDto {
   sourceJobId?: string;
 
   @IsOptional()
-  @IsIn(DEMO_DATASET_IDS)
+  @IsIn(ALL_DEMO_DATASET_IDS)
   datasetId?: DemoDatasetId;
 }
 

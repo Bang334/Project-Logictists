@@ -162,3 +162,30 @@
   .driver-demo__stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .driver-demo__stats > div { padding: 11px; }
 }
+.demo-order-catalog {
+  display: grid;
+  gap: 8px;
+  max-height: min(58vh, 520px);
+  margin: 0;
+  padding: 2px 4px 2px 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.demo-order-catalog details {
+  padding: 10px 12px;
+  border: 1px solid #dbe4ed;
+  border-radius: 8px;
+}
+
+.demo-order-catalog summary {
+  cursor: pointer;
+}
+
+.demo-order-catalog details p {
+  margin: 8px 0;
+}
+
+.demo-order-catalog details ul {
+  padding-inline-start: 20px;
+}

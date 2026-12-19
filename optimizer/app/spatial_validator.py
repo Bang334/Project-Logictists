@@ -163,6 +163,23 @@ class SpatialValidator:
             return False, direct_blocker.item_id
         return False, obstacles[0].item_id if obstacles else None
 
+    @staticmethod
+    def _rect_overlaps_bounds(
+        x: float,
+        y: float,
+        length: float,
+        width: float,
+        obs_bounds: List[Tuple[float, float, float, float]],
+    ) -> bool:
+        x_end = x + length
+        y_end = y + width
+        x_tol = x + _GEOMETRY_TOLERANCE_CM
+        y_tol = y + _GEOMETRY_TOLERANCE_CM
+        for ox_tol, ox_end, oy_tol, oy_end in obs_bounds:
+            if x_end > ox_tol and ox_end > x_tol and y_end > oy_tol and oy_end > y_tol:
+                return True
+        return False
+
     def _find_translation_path_to_door(
         self,
         target_item: PlacedItem,
@@ -173,8 +190,10 @@ class SpatialValidator:
         """Find an axis-aligned translation path in package configuration space."""
         if has_time is not None and not has_time():
             return None
-        max_x = self.floor_length - target_item.length_cm
-        max_y = self.floor_width - target_item.width_cm
+        tl = target_item.length_cm
+        tw = target_item.width_cm
+        max_x = self.floor_length - tl
+        max_y = self.floor_width - tw
         start = (
             self._normalize_coordinate(target_item.x),
             self._normalize_coordinate(target_item.y),
@@ -194,6 +213,15 @@ class SpatialValidator:
         if self._first_straight_path_blocker(target_item, obstacles) is None:
             return [start, (max_x, start[1])]
 
+        obs_bounds = [
+            (
+                o.x + _GEOMETRY_TOLERANCE_CM,
+                o.x + o.length_cm,
+                o.y + _GEOMETRY_TOLERANCE_CM,
+                o.y + o.width_cm,
+            )
+            for o in obstacles
+        ]
         x_values = self._movement_axis_values(
             start[0],
             max_x,
@@ -201,7 +229,7 @@ class SpatialValidator:
                 coordinate
                 for obstacle in obstacles
                 for coordinate in (
-                    obstacle.x - target_item.length_cm,
+                    obstacle.x - tl,
                     obstacle.x + obstacle.length_cm,
                 )
             ),
@@ -213,7 +241,7 @@ class SpatialValidator:
                 coordinate
                 for obstacle in obstacles
                 for coordinate in (
-                    obstacle.y - target_item.width_cm,
+                    obstacle.y - tw,
                     obstacle.y + obstacle.width_cm,
                 )
             ),
@@ -228,20 +256,12 @@ class SpatialValidator:
             cached = valid_nodes.get(node)
             if cached is not None:
                 return cached
-            x = x_values[node[0]]
-            y = y_values[node[1]]
-            valid = not any(
-                self.is_overlap(
-                    x,
-                    y,
-                    target_item.length_cm,
-                    target_item.width_cm,
-                    obstacle.x,
-                    obstacle.y,
-                    obstacle.length_cm,
-                    obstacle.width_cm,
-                )
-                for obstacle in obstacles
+            valid = not self._rect_overlaps_bounds(
+                x_values[node[0]],
+                y_values[node[1]],
+                tl,
+                tw,
+                obs_bounds,
             )
             valid_nodes[node] = valid
             return valid
@@ -268,7 +288,11 @@ class SpatialValidator:
                 start_point = (x_values[node[0]], y_values[node[1]])
                 end_point = (x_values[neighbor[0]], y_values[neighbor[1]])
                 if not self._translation_segment_is_clear(
-                    target_item, start_point, end_point, obstacles
+                    target_item,
+                    start_point,
+                    end_point,
+                    obstacles,
+                    obs_bounds=obs_bounds,
                 ):
                     continue
                 previous[neighbor] = node
@@ -354,6 +378,8 @@ class SpatialValidator:
         start: Tuple[float, float],
         end: Tuple[float, float],
         obstacles: List[PlacedItem],
+        *,
+        obs_bounds: Optional[List[Tuple[float, float, float, float]]] = None,
     ) -> bool:
         if abs(start[1] - end[1]) <= _GEOMETRY_TOLERANCE_CM:
             swept_x = min(start[0], end[0])
@@ -367,6 +393,11 @@ class SpatialValidator:
             swept_width = abs(end[1] - start[1]) + target_item.width_cm
         else:
             return False
+
+        if obs_bounds is not None:
+            return not self._rect_overlaps_bounds(
+                swept_x, swept_y, swept_length, swept_width, obs_bounds
+            )
 
         return not any(
             self.is_overlap(

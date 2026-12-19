@@ -83,10 +83,12 @@ export type RollingDispatchSizingOptions = {
 const CONVERGENCE_CANDIDATE_MULTIPLIER = 4;
 export type RollingSearchProfile = 'SMALL_THREE' | 'SMALL_FOUR';
 
-export function rollingPatience(profile?: RollingSearchProfile) {
+export function rollingPatience(profile?: RollingSearchProfile, fleetSize?: number) {
+  const defaultPatience =
+    fleetSize !== undefined && fleetSize > 0 && fleetSize <= 16 ? 40 : 80;
   return {
     use_savings_initialization: true,
-    convergence_patience_seconds: profile === 'SMALL_THREE' ? 40 : profile === 'SMALL_FOUR' ? 20 : 80,
+    convergence_patience_seconds: profile === 'SMALL_THREE' ? 40 : profile === 'SMALL_FOUR' ? 20 : defaultPatience,
   };
 }
 

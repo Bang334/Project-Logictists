@@ -16,6 +16,7 @@ export type OptimizationStopMode = 'CONVERGENCE' | 'FIXED_CEILING';
 export interface OptimizationSettings {
   stopMode: OptimizationStopMode;
   earlyStopPatience: number;
+  convergencePatienceSeconds?: number | null;
   defaultSearchBudgetSeconds: number;
   maxTimeSeconds: number;
   hybridSeedCount: number;
@@ -130,6 +131,7 @@ export const COMPANY_SETTING_DEFAULTS: {
   optimization: {
     stopMode: 'CONVERGENCE',
     earlyStopPatience: DEFAULT_CONVERGENCE_PATIENCE,
+    convergencePatienceSeconds: null,
     defaultSearchBudgetSeconds: 0,
     maxTimeSeconds: DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS,
     hybridSeedCount: 0,

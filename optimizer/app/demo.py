@@ -35,6 +35,12 @@ _LOG = logging.getLogger(__name__)
 
 CASES_DIR = Path(__file__).resolve().parent.parent / "benchmarks" / "demo"
 INTERPROVINCIAL_CASES_DIR = CASES_DIR / "interprovincial"
+ARCHIVED_CASES_DIR = CASES_DIR.parent / "cases"
+ARCHIVED_CASE_FILES = {
+    "db_legacy_512_orders_demo": ARCHIVED_CASES_DIR / "db_legacy_512_orders_demo.json",
+    "rolling_500_orders_20_warehouses_30_crews": ARCHIVED_CASES_DIR / "rolling_500_orders_20_warehouses_30_crews.json",
+    "rolling_100_orders_10_warehouses_8_crews": ARCHIVED_CASES_DIR / "rolling_100_orders_10_warehouses_8_crews.json",
+}
 
 
 class DemoTransferSchedule(BaseModel):
@@ -109,6 +115,9 @@ def _resolve_case_path(case_id: str) -> Optional[Path]:
             path = cases_dir / catalog[case_id].get("file", f"{case_id}.json")
             if path.is_file():
                 return path
+    archived = ARCHIVED_CASE_FILES.get(case_id)
+    if archived is not None and archived.is_file():
+        return archived
     return None
 
 
@@ -458,8 +467,16 @@ def _prepare_demo_solver_request(
         "policy": resolved_policy,
         "stop_mode": resolved_stop_mode,
         "safety_limit_seconds": payload.safety_limit_seconds,
-        "convergence_min_explore_seconds": payload.convergence_min_explore_seconds,
-        "convergence_patience_seconds": payload.convergence_patience_seconds,
+        "convergence_min_explore_seconds": (
+            request.convergence_min_explore_seconds
+            if payload.convergence_min_explore_seconds is None
+            else payload.convergence_min_explore_seconds
+        ),
+        "convergence_patience_seconds": (
+            request.convergence_patience_seconds
+            if payload.convergence_patience_seconds is None
+            else payload.convergence_patience_seconds
+        ),
         "hybrid_seed_count": request.hybrid_seed_count if payload.hybrid_seed_count is None else payload.hybrid_seed_count,
         "early_stop_patience": request.early_stop_patience if payload.early_stop_patience is None else payload.early_stop_patience,
     })

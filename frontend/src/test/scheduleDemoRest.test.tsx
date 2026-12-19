@@ -97,7 +97,6 @@ function makeDemoWithRests(): ScheduleDemoResult {
             driver_trip_pay_vnd: 200_000,
             toll_cost_vnd: 0,
             overnight_allowance_vnd: 350_000,
-            weight_balance_penalty_vnd: 0,
             transfer_fee_vnd: 0,
           },
           rest_breaks: [
@@ -411,6 +410,25 @@ describe('Demo rest visibility end-to-end', () => {
     expect(screen.getByText('Xếp dỡ bước 0')).toBeInTheDocument();
     fireEvent.click(await screen.findByText('Kết thúc chạy thử'));
     expect(screen.getByText('Xếp dỡ bước 2')).toBeInTheDocument();
+  });
+
+  it('highlights pickup and delivery markers for a manually entered order code', () => {
+    const data = parseScheduleDemo(makeDemoWithRests());
+    const { container } = render(
+      <DriverScheduleDemoTimeline drivers={data.drivers}
+        orders={new Map(data.orders.map(order => [order.id, order]))}
+        primaryPlan={data.plan} primaryDay={1} primaryLabel="Lịch ngày 1"
+        focusDay={1} closedThrough={0} emphasizedOrderIds={new Set()} />,
+    );
+
+    const search = screen.getByRole('textbox', { name: 'Tìm tài xế' });
+    fireEvent.change(search, { target: { value: ' dh-001 ' } });
+    expect(screen.getByRole('img', { name: 'DH-001 · Lấy hàng' })).toHaveClass('is-order-match');
+    expect(screen.getByRole('img', { name: 'DH-001 · Giao hàng' })).toHaveClass('is-order-match');
+    expect(container.querySelectorAll('.demo-tl-stop-marker.is-order-match')).toHaveLength(2);
+    expect(container.querySelectorAll('.demo-tl-stop-marker:not(.is-order-match)').length).toBeGreaterThan(0);
+    fireEvent.change(search, { target: { value: 'Nguyễn' } });
+    expect(container.querySelectorAll('.demo-tl-stop-marker.is-order-match')).toHaveLength(0);
   });
 
   it('hides day-range and stop-count text inside timeline bars while preserving aria-label', () => {

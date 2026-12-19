@@ -2087,6 +2087,7 @@ model SystemSetting {
   hybridSeedCount             Int?
   planningMode                String?
   earlyStopPatience           Int?
+  convergencePatienceSeconds  Int?
   unassignedOrderPenaltyVnd   BigInt?
   maxRoutesPerDay             Int?
   demoAllowOverride           Boolean?

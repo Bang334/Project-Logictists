@@ -114,6 +114,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
         construction_only: bool = False,
         small_neighborhood: bool = False,
+        backup_request: Optional[FleetOptimizationRequest] = None,
     ) -> None:
         super().__init__(
             request,
@@ -125,6 +126,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             stop_event=stop_event,
             progress_callback=progress_callback,
         )
+        self._backup_request = backup_request or self.request
         self._in_native_alns = False
         self._construction_only = construction_only
         self._small_neighborhood = small_neighborhood
@@ -388,7 +390,12 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     ]
                     exact_key = self._exact_spatial_cache_key(vehicle_index, stop_actions)
                     self._exact_spatial_cache[exact_key] = route.spatial_validation.model_copy(
-                        deep=True
+                        update={
+                            "step_states": [
+                                state.model_copy()
+                                for state in route.spatial_validation.step_states
+                            ]
+                        }
                     )
                     active_cache = get_active_spatial_cache()
                     if active_cache is not None and len(
@@ -1677,7 +1684,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             cache_key = (index, sig)
             cached_route = route_cache.get(cache_key)
             if cached_route is None:
-                timeline = self._schedule_stops_detailed(index, stops, apply_jit_start=False)
+                timeline = self._schedule_stops_detailed(index, stops, apply_jit_start=True)
                 if timeline is None:
                     return invalid_key
                 scheduled_stops = timeline.scheduled_stops
@@ -1725,15 +1732,17 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                             self.policy,
                             getattr(self.request, "demo_stacking", None),
                         )
-                start, scheduled_stops = self._adjust_first_stop_waiting_for_jit_start(
-                    vehicle, scheduled_stops
-                )
+                start = timeline.route_start_sec
                 cached_route = OptimizedRoute(
                     route_id=vehicle.id, vehicle_id=vehicle.source_vehicle_id or vehicle.id,
                     service_day_index=vehicle.service_day_index, plate_number=vehicle.plate_number,
                     vehicle_length_cm=vehicle.length_cm, vehicle_width_cm=vehicle.width_cm, vehicle_height_cm=vehicle.height_cm,
                     start_time_sec=start, end_time_sec=route_end, return_travel_time_sec=return_travel,
+                    return_waiting_time_sec=timeline.return_waiting_time_sec,
+                    mandatory_rest_sec=timeline.mandatory_rest_sec,
                     total_driving_sec=timeline.total_driving_sec,
+                    rest_breaks=list(timeline.rest_breaks),
+                    province_hops=list(timeline.province_hops),
                     total_distance_km=round(self._calc_route_distance_km(index, scheduled_stops), 2),
                     total_duration_minutes=round((route_end-start)/60.0, 1), stops=scheduled_stops,
                     spatial_validation=SpatialValidationResult(is_valid=False),
@@ -2465,7 +2474,9 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         cache_key = self._exact_spatial_cache_key(vehicle_index, actions)
         cached = self._exact_spatial_cache.get(cache_key)
         if cached is not None:
-            return cached.model_copy(deep=True)
+            return cached.model_copy(
+                update={"step_states": [state.model_copy() for state in cached.step_states]}
+            )
         result = super()._validate_spatial_actions(
             vehicle_index,
             actions,
@@ -2474,7 +2485,9 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         # A bounded search failure may only mean timeout. Cache proven valid
         # layouts, but allow a later full-budget audit to retry invalid ones.
         if result.is_valid:
-            self._exact_spatial_cache[cache_key] = result.model_copy(deep=True)
+            self._exact_spatial_cache[cache_key] = result.model_copy(
+                update={"step_states": [state.model_copy() for state in result.step_states]}
+            )
         return result
 
     def _repair_spatial_routes(
@@ -4697,6 +4710,15 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
         remaining = max(0.0, deadline - time.perf_counter())
         if remaining <= 0.15 or not any(cur_routes):
             return cur_routes, missing
+        # Give residual orders a chance on the combined Savings routes before
+        # spending the construction budget on route cost and consolidation.
+        if (self._is_rolling and 0 < len(missing) <= 12
+                and all(v.service_day_index > 0 for v in self.request.vehicles)):
+            cur_routes, missing = self._repair_greedy_insert(
+                cur_routes, list(missing), randomize=False,
+                deadline=min(deadline, time.perf_counter() + min(4.0, remaining * 0.45)),
+            )
+            remaining = max(0.0, deadline - time.perf_counter())
         consolidate_deadline = min(
             deadline,
             time.perf_counter() + min(5.5, max(0.45, remaining * 0.30)),
@@ -5062,7 +5084,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         from .plan_backup import save_verified_plan_backup
 
                         save_verified_plan_backup(
-                            self.request,
+                            self._backup_request,
                             strategy_key=f"hybrid-seed-{self.random_seed}-p1",
                             strategy_label=f"Packing-aware Hybrid ALNS (seed {self.random_seed})",
                             plan=verified,
@@ -5354,7 +5376,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     from .plan_backup import save_verified_plan_backup
 
                     save_verified_plan_backup(
-                        self.request,
+                        self._backup_request,
                         strategy_key=f"hybrid-seed-{self.random_seed}-p1",
                         strategy_label=f"Packing-aware Hybrid ALNS (seed {self.random_seed})",
                         plan=verified_p1,
@@ -5872,9 +5894,9 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 for value in verified_hybrid_sol.unassigned_orders
             ]
             live_spatial_budget = (
-                min(10.0, max(3.0, len(verified_hybrid_sol.routes) * 0.35))
+                min(24.0, max(9.0, len(verified_hybrid_sol.routes) * 1.4))
                 if unbounded_convergence and self._is_rolling
-                else min(6.0, max(1.5, len(verified_hybrid_sol.routes) * 0.4))
+                else min(12.0, max(4.0, len(verified_hybrid_sol.routes) * 0.8))
             )
             try:
                 live_resp = self._build_final_response(
@@ -5888,13 +5910,16 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             if self._is_rolling_plan_viable(live_resp):
                 from .plan_backup import save_verified_plan_backup
 
-                save_verified_plan_backup(
-                    self.request,
+                checkpoint_path = save_verified_plan_backup(
+                    self._backup_request,
                     strategy_key=f"hybrid-seed-{self.random_seed}-live",
                     strategy_label=f"Packing-aware Hybrid ALNS (seed {self.random_seed})",
                     plan=live_resp,
                 )
-                self._emit_verified_response(live_resp, phase="ALNS")
+                # An immediate stop can make the parent read this file as soon
+                # as the progress event is delivered.
+                if checkpoint_path is not None or not self._is_rolling:
+                    self._emit_verified_response(live_resp, phase="ALNS")
 
         native_budget: Optional[float]
         if unbounded_convergence:
@@ -5960,20 +5985,33 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     else min(self._post_audit_budget_sec, max(0.02, native_ref * 0.14))
                 )
             )
+            is_large_rolling = bool(
+                getattr(self.request, "rolling_next_dispatch_sec", None) is not None
+                and len(self.orders) >= 100
+                and native_ref >= 20.0
+            )
             final_spatial_limit = (
                 max(2.2, min(3.5, native_ref * 0.25))
                 if is_post_merge_polish
-                else min(
-                    1.5 if (len(self.orders) >= LARGE_SEED_ORDER_COUNT and native_ref < 12.0) else 3.0,
-                    max(0.05, native_ref * 0.22),
+                else (
+                    min(14.0, max(4.5, native_ref * 0.22))
+                    if is_large_rolling
+                    else min(
+                        1.5 if (len(self.orders) >= LARGE_SEED_ORDER_COUNT and native_ref < 12.0) else 3.0,
+                        max(0.05, native_ref * 0.22),
+                    )
                 )
             )
             final_repair_limit = (
                 max(1.5, min(2.5, native_ref * 0.20))
                 if is_post_merge_polish
-                else min(
-                    1.5 if (len(self.orders) >= LARGE_SEED_ORDER_COUNT and native_ref < 12.0) else 3.0,
-                    max(0.05, native_ref * 0.22),
+                else (
+                    min(12.0, max(4.0, native_ref * 0.20))
+                    if is_large_rolling
+                    else min(
+                        1.5 if (len(self.orders) >= LARGE_SEED_ORDER_COUNT and native_ref < 12.0) else 3.0,
+                        max(0.05, native_ref * 0.22),
+                    )
                 )
             )
             self._in_native_alns = True
@@ -6222,7 +6260,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                 from .plan_backup import save_verified_plan_backup
 
                 save_verified_plan_backup(
-                    self.request,
+                    self._backup_request,
                     strategy_key=f"hybrid-seed-{self.random_seed}-audited",
                     strategy_label=f"Packing-aware Hybrid ALNS (seed {self.random_seed})",
                     plan=incumbent,
@@ -6234,7 +6272,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     from .plan_backup import save_verified_plan_backup
 
                     save_verified_plan_backup(
-                        self.request,
+                        self._backup_request,
                         strategy_key=f"hybrid-seed-{self.random_seed}-audited",
                         strategy_label=f"Packing-aware Hybrid ALNS (seed {self.random_seed})",
                         plan=cand_resp,

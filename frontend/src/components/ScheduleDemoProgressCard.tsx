@@ -15,8 +15,8 @@ const INITIAL_STEPS = [
 
 const REPLAN_STEPS = [
   { title: 'Khóa chuyến & dựng phương án' },
-  { title: 'Tối ưu đợt mới' },
-  { title: 'Ghép đuôi xe & Hub' },
+  { title: 'ALNS' },
+  { title: 'Trung chuyển Hub' },
   { title: 'Kiểm chứng lịch' },
 ];
 
@@ -85,6 +85,12 @@ export default function ScheduleDemoProgressCard({
         title: 'Đang hủy lượt tối ưu theo yêu cầu…',
         detail: 'Đang thu hồi luồng giải trên máy chủ tối ưu.',
       };
+    }
+    if (mode === 'initial' && progress?.phase === 'CROSS_SEED_RECOMBINATION') {
+      const phase = getOptimizationSearchPhase(progress.phase);
+      if (phase) {
+        return { stepIndex: phase.step, percent: Math.max(80, progress.progress_percent), title: phase.title, detail: phase.detail };
+      }
     }
     if (stopPending) {
       if (mode === 'replan' && progress && progress.step_index >= 2) {
@@ -214,7 +220,7 @@ export default function ScheduleDemoProgressCard({
         <ConvergenceTelemetryBox
           useReportedClock={useReportedClock}
           nowMs={nowMs} phase={progress.phase} elapsedSec={progress.elapsed_sec}
-          searchRunning={progress.step_index === 1 && status === 'RUNNING' && !stopPending && !isCanceling && !pollFailed}
+          searchRunning={(progress.step_index === 1 || (progress.step_index === 2 && progress.phase === 'ALNS' && (progress.patience_sec ?? 0) > 0)) && status === 'RUNNING' && !stopPending && !isCanceling && !pollFailed}
           stagnantSec={progress.stagnant_sec} patienceSec={isConvergence ? progress.patience_sec : undefined}
           activeRoutes={progress.active_routes}
           cost={progress.best_score ?? progress.best_operating_cost_vnd}

@@ -1,5 +1,5 @@
 import {
-  BankOutlined, BranchesOutlined, CalculatorOutlined, CarOutlined, ClockCircleOutlined, DashboardOutlined,
+  BankOutlined, BranchesOutlined, CalculatorOutlined, CarOutlined, ClockCircleOutlined,
   DollarOutlined, FieldTimeOutlined, InboxOutlined, MoonOutlined, SwapOutlined,
   ThunderboltOutlined, WalletOutlined,
 } from '@ant-design/icons';
@@ -40,7 +40,6 @@ export function DispatchPlanCostTable({ result, objective }: Props) {
       (optimized && salaryInRouteCost !== undefined ? Math.max(0, optimized.driver_cost_vnd - salaryInRouteCost) : undefined) },
     { label: 'Chi phí lưu hàng trên xe', icon: InboxOutlined, tone: 'teal', amount: sumRouteCost('cargo_holding_cost_vnd') ?? optimized?.cargo_holding_cost_vnd },
     { label: 'Phụ cấp qua đêm', icon: MoonOutlined, tone: 'violet', amount: sumRouteCost('overnight_allowance_vnd') },
-    { label: 'Phạt lệch tải', icon: DashboardOutlined, tone: 'amber', amount: sumRouteCost('weight_balance_penalty_vnd') },
   ];
   const lateOrderCount = objective?.estimated_late_order_count;
   const lateOrderPrefix = lateOrderCount == null ? '' : `${lateOrderCount} đơn dự kiến trễ · `;

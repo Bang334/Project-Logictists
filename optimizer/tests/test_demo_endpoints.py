@@ -212,7 +212,8 @@ def test_stacking_demo_compares_complete_delivery_under_the_same_input():
         return result
 
     floor, stacked = run(False), run(True)
-    assert (len(floor.routes), floor.total_distance_km, floor.total_cost_vnd) == (3, 87, 738000)
+    assert (len(floor.routes), floor.total_distance_km, floor.total_cost_vnd) == (3, 87, 838000)
+    assert sum(route.cost.split_fee_vnd for route in floor.routes) == 100000
     assert (len(stacked.routes), stacked.total_distance_km, stacked.total_cost_vnd) == (1, 29, 246000)
     pickup, delivery = stacked.routes[0].spatial_validation.step_states
     assert [item.z for item in pickup.placed_items] == [0, 25, 50]
@@ -297,3 +298,22 @@ def test_async_demo_case_job_reports_progress_and_completes():
     with pytest.raises(HTTPException) as missing_cancel:
         cancel_demo_case_job(uuid4())
     assert missing_cancel.value.status_code == 404
+
+
+def test_legacy_512_db_demo_case_validates_without_changing_curated_list():
+    cases = list_demo_cases()
+    assert len(cases) == 4
+    assert all(c.id != "db_legacy_512_orders_demo" for c in cases)
+
+    payload = get_demo_case_payload("db_legacy_512_orders_demo")
+    req = FleetOptimizationRequest.model_validate(payload)
+    assert len(req.orders) == 512
+    assert sum(len(order.items) for order in req.orders) == 2554
+    assert len({v.source_vehicle_id or v.id for v in req.vehicles}) == 32
+    assert all(
+        order.pickup_window_start_sec == 0
+        and order.pickup_window_end_sec == 604800
+        and order.delivery_window_start_sec == 0
+        and order.delivery_window_end_sec == 604800
+        for order in req.orders
+    )

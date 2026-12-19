@@ -1,3 +1,6 @@
+from threading import Event
+
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -95,7 +98,10 @@ def test_rolling_dispatch_combines_a_later_order_without_requiring_every_candida
     assert _rolling_plan(request, plan) is None
 
 
-def test_rolling_dispatch_applies_cross_seed_set_partitioning(monkeypatch):
+@pytest.mark.parametrize(("reason", "with_deferred"), [
+    ("FIXED_CEILING", False), ("USER_STOP", True), ("CONVERGED", True),
+])
+def test_rolling_dispatch_applies_cross_seed_set_partitioning(monkeypatch, reason, with_deferred):
     base = comparison_request()
     orders = [
         OrderPair.model_validate({
@@ -107,7 +113,7 @@ def test_rolling_dispatch_applies_cross_seed_set_partitioning(monkeypatch):
             "ordered_at_sec": -86400 + i * 60,
             "items": [{**base.orders[0].items[0].model_dump(), "id": f"r-box-{i}", "order_id": f"r-ord-{i}"}],
         })
-        for i in range(8)
+        for i in range(9 if with_deferred else 8)
     ]
     vehicles = [
         base.vehicles[0].model_copy(update={
@@ -188,12 +194,12 @@ def test_rolling_dispatch_applies_cross_seed_set_partitioning(monkeypatch):
 
     plan_seed0 = FleetOptimizationResponse(
         job_id=request.job_id, status="SUCCESS",
-        routes=[make_route(0, orders[:4], 100_000), make_route(1, list(reversed(orders[4:])), 900_000)],
+        routes=[make_route(0, orders[:4], 100_000), make_route(1, list(reversed(orders[4:8])), 900_000)],
         total_cost_vnd=1_400_000, total_distance_km=20.0,
     )
     plan_seed1 = FleetOptimizationResponse(
         job_id=request.job_id, status="SUCCESS",
-        routes=[make_route(0, list(reversed(orders[:4])), 900_000), make_route(1, orders[4:], 100_000)],
+        routes=[make_route(0, list(reversed(orders[:4])), 900_000), make_route(1, orders[4:8], 100_000)],
         total_cost_vnd=1_400_000, total_distance_km=20.0,
     )
 
@@ -204,12 +210,60 @@ def test_rolling_dispatch_applies_cross_seed_set_partitioning(monkeypatch):
 
     from concurrent.futures import ThreadPoolExecutor
 
-    monkeypatch.setattr(multi_start.concurrent.futures, "ProcessPoolExecutor", ThreadPoolExecutor)
-    monkeypatch.setattr(multi_start, "_run_hybrid_seed_worker", fake_worker)
-    monkeypatch.setattr(multi_start, "PackingAwareILSOptimizer", object)
+    if reason == "FIXED_CEILING":
+        monkeypatch.setattr(multi_start.concurrent.futures, "ProcessPoolExecutor", ThreadPoolExecutor)
+        monkeypatch.setattr(multi_start, "_run_hybrid_seed_worker", fake_worker)
+        monkeypatch.setattr(multi_start, "PackingAwareILSOptimizer", object)
 
-    opt = multi_start.MultiStartFleetOptimizer(request)
+    stop_event = Event()
+    phases = []
+    matches = []
+    if reason != "FIXED_CEILING":
+        request = request.model_copy(update={
+            "stop_mode": "CONVERGENCE", "search_time_seconds": None, "safety_limit_seconds": 15,
+            "convergence_patience_seconds": 0.5, "convergence_min_explore_seconds": 0.5,
+            "hybrid_seed_count": 3,
+        })
+
+        def pool_worker(req, obj, seed, budget, _warm, _deadline, worker_stop, *_args, **_kwargs):
+            if seed < 2:
+                return fake_worker(req, obj, seed, budget)
+            worker_stop.wait(timeout=5)
+            return seed, None, None, [], None
+
+        monkeypatch.setattr(multi_start, "_run_hybrid_pool_worker", pool_worker)
+        if reason == "USER_STOP":
+            layouts = set()
+
+            def stop_after_both_seeds(req, plan):
+                checked = _rolling_plan(req, plan)
+                if checked:
+                    layouts.add(tuple(route.stops[0].order_id for route in checked.routes))
+                    if len(layouts) == 2:
+                        stop_event.set()
+                return checked
+
+            monkeypatch.setattr(multi_start, "_rolling_plan", stop_after_both_seeds)
+
+        from app import driver_matcher
+        original_match = driver_matcher.linear_sum_assignment
+
+        def track_hungarian(costs):
+            if phases and phases[-1] == "CROSS_SEED_RECOMBINATION":
+                matches.append(costs.shape)
+            return original_match(costs)
+
+        monkeypatch.setattr(driver_matcher, "linear_sum_assignment", track_hungarian)
+
+    opt = multi_start.MultiStartFleetOptimizer(
+        request, stop_event=stop_event, progress_callback=lambda payload: phases.append(payload.get("phase")),
+    )
+    if reason != "FIXED_CEILING":
+        opt._allow_process_pool = False
     batch = opt.solve(max_candidates=3)
+    if reason != "FIXED_CEILING":
+        assert batch.stop_reason == reason
+        assert matches
     assert batch.candidates
     assert batch.candidates[0].rank == 1 and batch.candidates[0].is_best_found is True
     assert batch.candidates[0].search_strategy == "Packing-aware Cross-Seed CP-SAT"
@@ -217,7 +271,11 @@ def test_rolling_dispatch_applies_cross_seed_set_partitioning(monkeypatch):
     assert sorted(
         [s.order_id for s in r.stops if s.stop_type == "DELIVERY"]
         for r in batch.candidates[0].result.routes
-    ) == [[o.id for o in orders[:4]], [o.id for o in orders[4:]]]
-    assert opt.last_cross_seed_telemetry is not None
-    assert opt.last_cross_seed_telemetry["accepted"] is True
-    assert opt.last_cross_seed_telemetry["complete_seed_count"] == 2
+    ) == [[o.id for o in orders[:4]], [o.id for o in orders[4:8]]]
+    assert [o.order_id for o in batch.candidates[0].result.unassigned_orders] == (
+        [orders[8].id] if with_deferred else []
+    )
+    if reason == "FIXED_CEILING":
+        assert opt.last_cross_seed_telemetry is not None
+        assert opt.last_cross_seed_telemetry["accepted"] is True
+        assert opt.last_cross_seed_telemetry["complete_seed_count"] == 2

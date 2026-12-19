@@ -535,3 +535,26 @@ it('keeps both trips of a split order when one falls outside the selected shift'
   const candidates = retainCompleteTripReplacements(trips, trip => trip.plannedStartTime.getUTCHours() < 10);
   expect(candidates.map(trip => trip.id)).toEqual(['other']);
 });
+
+it('scales CONVERGENCE auto patience between <=16 crews and >16 crews while preserving small-fleet profiles', () => {
+  expect(rollingPatience(undefined, 14)).toEqual({
+    use_savings_initialization: true,
+    convergence_patience_seconds: 40,
+  });
+  expect(rollingPatience(undefined, 16)).toEqual({
+    use_savings_initialization: true,
+    convergence_patience_seconds: 40,
+  });
+  expect(rollingPatience(undefined, 17)).toEqual({
+    use_savings_initialization: true,
+    convergence_patience_seconds: 80,
+  });
+  expect(rollingPatience('SMALL_THREE', 3)).toEqual({
+    use_savings_initialization: true,
+    convergence_patience_seconds: 40,
+  });
+  expect(rollingPatience('SMALL_FOUR', 4)).toEqual({
+    use_savings_initialization: true,
+    convergence_patience_seconds: 20,
+  });
+});

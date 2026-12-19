@@ -245,6 +245,52 @@ def test_demo_transfer_refines_partial_plan_and_preserves_handoff_across_replan(
     verify_manifest(snap_day2.routes, request.orders, handoffs=snap_day2.handoffs)
 
 
+def test_rolling_100_supports_a_cost_saving_handoff_on_its_road_matrix():
+    base = load_replay('rolling_100_10_8').request
+    order_indexes = [
+        next(i for i, order in enumerate(base.orders) if order.order_number == number)
+        for number in ('RL100-003', 'RL100-012')
+    ]
+    vehicle_indexes = [
+        next(i for i, vehicle in enumerate(base.vehicles)
+             if vehicle.service_day_index == 0 and vehicle.depot.province_code == province)
+        for province in ('HN', 'BN')
+    ]
+    nodes = vehicle_indexes + [
+        len(base.vehicles) + 2 * index + offset for index in order_indexes for offset in (0, 1)
+    ]
+    request = FleetOptimizationRequest(
+        job_id='demo-100-transfer',
+        orders=[base.orders[i] for i in order_indexes],
+        vehicles=[base.vehicles[i] for i in vehicle_indexes],
+        drivers=[driver for driver in base.drivers if driver.service_day_index == 0
+                 and driver.home_province_code in {'HN', 'BN'}],
+        policy=base.policy,
+        demo_stacking=base.demo_stacking,
+        **base.matrix_payload_for_nodes(nodes),
+    )
+    optimizer = ALNSFleetOptimizer(request)
+    routes = [
+        optimizer.audit_pool_route_stub(i, [_stop_for(order, 'PICKUP'), _stop_for(order, 'DELIVERY')])
+        for i, order in enumerate(request.orders)
+    ]
+    assert all(routes)
+    DriverMatcher(request).assign_drivers_to_routes(routes)
+    baseline = FleetOptimizationResponse(
+        job_id=request.job_id, status='SUCCESS', routes=routes,
+        total_cost_vnd=sum(route.cost.total_cost_vnd for route in routes),
+    )
+
+    refined, handoffs = refine_plan_with_transfers(request, baseline, budget_seconds=8)
+    (handoff,) = handoffs
+    assert handoff.order_id == request.orders[0].id
+    assert handoff.warehouse_id == request.vehicles[1].depot.id
+    assert request.vehicles[1].depot.warehouse_location_id == request.orders[1].pickup_location.warehouse_location_id
+    assert set(handoff.package_ids) == {item.id for item in request.orders[0].items}
+    assert refined.total_cost_vnd < baseline.total_cost_vnd
+    verify_manifest(tuple(map(project_route, refined.routes)), request.orders, handoffs=handoffs)
+
+
 def test_refine_plan_with_transfers_preserves_split_routes_and_syncs_total_cost():
     base_req, base_plan = _build_two_day_transfer_problem()
     origin = base_req.orders[0].pickup_location

@@ -235,6 +235,7 @@ def _try_place_unpicked_items(
     *,
     deadline: Optional[float] = None,
     accept_placement: Optional[Callable[[Dict[str, _PlacedNode]], bool]] = None,
+    preferred_placements: Optional[Mapping[str, PlacedItem]] = None,
 ) -> Optional[Dict[str, _PlacedNode]]:
     def has_time() -> bool:
         return deadline is None or monotonic() < deadline
@@ -249,6 +250,13 @@ def _try_place_unpicked_items(
             it.id,
         ),
     )
+    if preferred_placements:
+        # Load supports and deep floor positions before the cargo above/in
+        # front of them. Hints only rank candidates; all safety checks remain.
+        ordered.sort(key=lambda it: (
+            preferred_placements[it.id].z if it.id in preferred_placements else float('inf'),
+            preferred_placements[it.id].x if it.id in preferred_placements else float('inf'),
+        ))
 
     def place_rec(idx: int, cur: Dict[str, _PlacedNode]) -> Optional[Dict[str, _PlacedNode]]:
         if not has_time():
@@ -303,6 +311,14 @@ def _try_place_unpicked_items(
             if vehicle.door_width_cm is not None and fw > float(vehicle.door_width_cm) + _EPS:
                 continue
             candidates.append((None, (), fx, fy, 0.0, fl, fw))
+
+        hint = preferred_placements.get(item.id) if preferred_placements else None
+        if hint is not None:
+            candidates.sort(key=lambda c: (
+                c[0] != hint.support_item_id,
+                abs(c[4] - hint.z) + abs(c[2] - hint.x) + abs(c[3] - hint.y)
+                + abs(c[5] - hint.length_cm) + abs(c[6] - hint.width_cm),
+            ))
 
         for sup_id, sup_ancs, cx, cy, cz, cl, cw in candidates:
             if not has_time():

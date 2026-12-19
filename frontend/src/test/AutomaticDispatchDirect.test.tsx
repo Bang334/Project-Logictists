@@ -171,3 +171,19 @@ it('hiển thị chi phí phương án tốt nhất và vẫn cho mô phỏng tu
 
   expect(mapboxApi.getDrivingRouteThrough).not.toHaveBeenCalled();
 }, 40_000);
+
+it('gắn bộ 100 đơn DB và bộ 512 đơn xuất từ DB cũ trong dropdown Phạm vi tối ưu', async () => {
+  authScope.companyScope = true;
+  vi.mocked(tripsApi.runDemoOptimization).mockClear().mockRejectedValueOnce(new Error('Kết thúc mô phỏng request'));
+
+  render(<App><AutomaticDispatchPage /></App>);
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Chọn chi nhánh điều phối tự động' }));
+
+  expect(await screen.findByText(/Bộ demo 100 đơn từ database \(10 kho · 8 tài xế\)/)).toBeInTheDocument();
+  fireEvent.click(await screen.findByText(/Bộ 512 đơn xuất từ DB cũ \(toàn quốc\)/));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Chạy tối ưu Demo/ })); });
+
+  const request = vi.mocked(tripsApi.runDemoOptimization).mock.calls[0]?.[0];
+  expect(request?.caseId).toBe('db_legacy_512_orders_demo');
+  expect(request?.customRequest).toBeUndefined();
+}, 25_000);

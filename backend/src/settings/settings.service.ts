@@ -205,6 +205,10 @@ export class SettingsService {
             planningMode: nextOptimization.planningMode,
             earlyStopPatience:
               nextOptimization.stopMode === 'FIXED_CEILING' ? 0 : nextOptimization.earlyStopPatience,
+            convergencePatienceSeconds:
+              nextOptimization.stopMode === 'FIXED_CEILING'
+                ? null
+                : (nextOptimization.convergencePatienceSeconds ?? null),
             dispatchPreparationMinutes: nextOptimization.dispatchPreparationMinutes,
             unassignedOrderPenaltyVnd: null,
             maxRoutesPerDay: null,
@@ -371,6 +375,11 @@ export class SettingsService {
             ? nextOptimization.stopMode === 'FIXED_CEILING'
               ? 0
               : nextOptimization.earlyStopPatience
+            : null,
+          convergencePatienceSeconds: nextOverrideOptimization
+            ? nextOptimization.stopMode === 'FIXED_CEILING'
+              ? null
+              : (nextOptimization.convergencePatienceSeconds ?? null)
             : null,
           dispatchPreparationMinutes: nextOverrideOptimization
             ? nextOptimization.dispatchPreparationMinutes
@@ -548,6 +557,7 @@ export class SettingsService {
               hybridSeedCount: null,
               planningMode: null,
               earlyStopPatience: null,
+              convergencePatienceSeconds: null,
               dispatchPreparationMinutes: null,
               unassignedOrderPenaltyVnd: null,
               maxRoutesPerDay: null,

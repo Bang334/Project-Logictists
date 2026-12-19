@@ -288,6 +288,10 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
                           : prev.optimization.earlyStopPatience && prev.optimization.earlyStopPatience > 0
                             ? prev.optimization.earlyStopPatience
                             : 3,
+                      convergencePatienceSeconds:
+                        stopMode === 'FIXED_CEILING'
+                          ? null
+                          : (prev.optimization.convergencePatienceSeconds ?? null),
                       defaultSearchBudgetSeconds:
                         stopMode === 'FIXED_CEILING' ? deriveSearchBudgetSeconds(legacyMaxSec) : 0,
                     },
@@ -305,9 +309,29 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
               <Text strong style={{ display: 'block', marginBottom: 6 }}>
                 Dừng sớm ở pha ALNS
               </Text>
+              <InputNumber
+                aria-label="Trần dừng sớm ở pha ALNS (giây)"
+                min={5}
+                max={600}
+                precision={0}
+                addonAfter="giây"
+                placeholder="Tự động theo quy mô (80 giây)"
+                style={{ width: '100%', marginBottom: 6 }}
+                value={displayedOptimization.convergencePatienceSeconds ?? null}
+                disabled={!isOptimizationEditable}
+                onChange={(value) =>
+                  onChangeDraft((prev) => ({
+                    ...prev,
+                    optimization: {
+                      ...prev.optimization,
+                      convergencePatienceSeconds: value == null ? null : Math.trunc(value),
+                    },
+                  }))
+                }
+              />
               <Text type="secondary">
                 Savings dựng phương án ban đầu. ALNS bắt đầu khi có phương án đã kiểm chứng và có tiến trình rảnh.
-                {' '}ALNS dừng sau 80 giây không cải thiện.
+                {' '}ALNS dừng sau {displayedOptimization.convergencePatienceSeconds ?? 80} giây không cải thiện.
                 {' '}Với đợt cuốn chiếu tối đa 30 đơn và 151 kiện, ALNS chờ
                 40 giây khi ghép được 3 cặp xe–tài xế hoặc 20 giây khi ghép được 4 cặp.
               </Text>

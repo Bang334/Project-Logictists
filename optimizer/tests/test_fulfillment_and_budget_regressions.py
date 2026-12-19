@@ -916,3 +916,440 @@ def test_complete_pending_orders_ruins_blockers_when_direct_insert_fails(monkeyp
     result = solver.solve()
     assert observed == [[]]
     assert not result.unassigned_orders
+
+
+def _make_single_order_stub_route(req, order_idx: int = 0):
+    from app.models import OptimizedRoute, ScheduledStop, SpatialValidationResult
+
+    v = req.vehicles[0]
+    order = req.orders[order_idx]
+    return OptimizedRoute(
+        route_id=v.id,
+        vehicle_id=v.id,
+        plate_number=v.plate_number,
+        vehicle_length_cm=v.length_cm,
+        vehicle_width_cm=v.width_cm,
+        service_day_index=v.service_day_index,
+        start_time_sec=0,
+        end_time_sec=100,
+        total_distance_km=1.0,
+        total_duration_minutes=1.0,
+        spatial_validation=SpatialValidationResult(is_valid=True, step_states=[]),
+        stops=[
+            ScheduledStop(
+                sequence=1,
+                stop_type="PICKUP",
+                location_id=order.pickup_location.id,
+                location_name=order.pickup_location.name,
+                latitude=order.pickup_location.latitude,
+                longitude=order.pickup_location.longitude,
+                order_id=order.id,
+                arrival_time_sec=10,
+                departure_time_sec=20,
+                items_loaded=[order.items[0].id],
+            ),
+            ScheduledStop(
+                sequence=2,
+                stop_type="DELIVERY",
+                location_id=order.delivery_location.id,
+                location_name=order.delivery_location.name,
+                latitude=order.delivery_location.latitude,
+                longitude=order.delivery_location.longitude,
+                order_id=order.id,
+                arrival_time_sec=30,
+                departure_time_sec=40,
+                items_unloaded=[order.items[0].id],
+            ),
+        ],
+    )
+
+
+def test_joint_split_seed_rolling_skips_deferred_orders_and_respects_deadline(monkeypatch):
+    from types import SimpleNamespace
+    from app import multi_start as ms_mod
+    from app.models import FleetOptimizationResponse
+
+    base = _independent_request(num_orders=3, num_vehicles=2, items_per_order=[1, 2, 1])
+    big_items = [
+        base.orders[1].items[0].model_copy(update={"weight_kg": 450.0}),
+        base.orders[1].items[1].model_copy(update={"weight_kg": 450.0}),
+    ]
+    orders = [
+        base.orders[0],
+        base.orders[1].model_copy(update={"items": big_items}),
+        base.orders[2],
+    ]
+    rolling_req = base.model_copy(
+        update={
+            "orders": orders,
+            "rolling_next_dispatch_sec": 86_400,
+            "rolling_required_order_ids": [orders[0].id],
+        }
+    )
+    stub_route = _make_single_order_stub_route(rolling_req, 0)
+    plan = FleetOptimizationResponse(
+        job_id=rolling_req.job_id,
+        status="PARTIAL",
+        routes=[stub_route],
+        unassigned_orders=[],
+        total_distance_km=1.0,
+        total_duration_minutes=1.0,
+        total_cost_vnd=10_000,
+    )
+    recorded_allow: list[bool] = []
+    presplit_calls: list[dict] = []
+
+    def fake_assign(full, cur_plan, *, holdout_order_ids, allow_non_oversized_unassigned, **_kw):
+        recorded_allow.append(allow_non_oversized_unassigned)
+        return (
+            cur_plan,
+            full,
+            SimpleNamespace(
+                split_order_ids=set(),
+                rolled_back_order_ids=tuple(sorted(holdout_order_ids)) + (orders[2].id,),
+            ),
+        )
+
+    def fake_presplit(req, *, force_split_order_ids=(), target_order_ids=(), deadline=None, **_kw):
+        presplit_calls.append(
+            {
+                "force": set(force_split_order_ids),
+                "target": set(target_order_ids),
+                "deadline": deadline,
+            }
+        )
+        return SimpleNamespace(request=req)
+
+    monkeypatch.setattr(ms_mod, "assign_residual_orders_dynamically", fake_assign)
+    monkeypatch.setattr(ms_mod, "split_orders_within_deadline", fake_presplit)
+
+    out_ok = ms_mod._joint_split_seed(
+        rolling_req,
+        plan,
+        holdouts={orders[1].id},
+        seed=0,
+        deadline=time.perf_counter() + 10.0,
+        should_stop=None,
+    )
+    assert out_ok is not None
+    assert recorded_allow == [False, False]
+    assert len(presplit_calls) == 1
+    assert presplit_calls[0]["force"] == {orders[1].id}
+    assert orders[2].id not in presplit_calls[0]["force"]
+
+    presplit_calls.clear()
+    out_expired = ms_mod._joint_split_seed(
+        rolling_req,
+        plan,
+        holdouts={orders[1].id},
+        seed=0,
+        deadline=time.perf_counter() - 0.1,
+        should_stop=None,
+    )
+    assert out_expired is not None
+    assert presplit_calls == []
+
+
+def test_solve_hybrid_worker_bundle_forwards_verified_rolling_partial_live_updates(monkeypatch):
+    from multiprocessing import Queue
+    from app import multi_start as ms_mod
+    from app.models import FleetOptimizationResponse
+
+    base = _independent_request(num_orders=3, num_vehicles=1, items_per_order=[1, 1, 1])
+    rolling_req = base.model_copy(
+        update={
+            "rolling_next_dispatch_sec": 86_400,
+            "rolling_required_order_ids": [base.orders[0].id],
+        }
+    )
+
+    class FakeHybridOptimizer:
+        def __init__(self, req, **_kwargs):
+            self.req = req
+            self.cb = _kwargs.get("progress_callback")
+
+        def solve(self, **_kwargs):
+            if self.cb is not None:
+                self.cb(
+                    {
+                        "verified": True,
+                        "phase": "ALNS",
+                        "served_count": 2,
+                        "unassigned_count": 1,
+                        "served_source_count": 2,
+                        "unassigned_source_count": 1,
+                        "missing_required_count": 0,
+                        "est_sel_score": 120_000,
+                        "est_cost_vnd": 120_000,
+                        "active_routes": 1,
+                    }
+                )
+            return FleetOptimizationResponse(
+                job_id=self.req.job_id,
+                status="PARTIAL",
+                routes=[],
+                unassigned_orders=[],
+                total_distance_km=0.0,
+                total_duration_minutes=0.0,
+                total_cost_vnd=120_000,
+            )
+
+    monkeypatch.setattr(ms_mod, "PackingAwareHybridALNSOptimizer", FakeHybridOptimizer)
+    monkeypatch.setattr(ms_mod, "_joint_split_seed", lambda full, plan, *_a, **_kw: (full, plan))
+    monkeypatch.setattr(
+        ms_mod,
+        "apply_planning_objective",
+        lambda _req, resp: type("Obj", (), {"selection_score_vnd": resp.total_cost_vnd, "extra_order_trips": 0})(),
+    )
+    monkeypatch.setattr(ms_mod, "_rolling_plan", lambda _req, resp: resp)
+
+    seed_route = _make_single_order_stub_route(rolling_req, 0)
+    seed_plan = FleetOptimizationResponse(
+        job_id=rolling_req.job_id,
+        status="PARTIAL",
+        routes=[seed_route],
+        unassigned_orders=[],
+        total_distance_km=1.0,
+        total_duration_minutes=1.0,
+        total_cost_vnd=150_000,
+    )
+    progress_q: Queue = Queue()
+    ms_mod._solve_hybrid_worker_bundle(
+        rolling_req.model_dump(mode="json"),
+        rolling_req.model_dump(mode="json"),
+        0,
+        5.0,
+        seed_plan.model_dump(mode="json"),
+        progress_queue=progress_q,
+        joint_holdouts=(rolling_req.orders[1].id,),
+    )
+    emitted = []
+    while not progress_q.empty():
+        emitted.append(progress_q.get_nowait())
+    verified_events = [e for e in emitted if e.get("verified") is True and e.get("joint") is True]
+    assert verified_events
+    assert verified_events[0]["served_count"] == 2
+    assert verified_events[0]["unassigned_count"] == 1
+
+
+def test_build_final_response_keeps_better_partial_rolling_candidate_over_polish_checkpoint(monkeypatch):
+    from app.hybrid_alns_engine import PackingAwareHybridALNSOptimizer
+    from app.models import SpatialValidationResult
+
+    base = _independent_request(num_orders=3, num_vehicles=2, items_per_order=[1, 1, 1])
+    rolling_req = base.model_copy(
+        update={
+            "rolling_next_dispatch_sec": 86_400,
+            "rolling_required_order_ids": [base.orders[0].id],
+        }
+    )
+    engine = PackingAwareHybridALNSOptimizer(rolling_req, include_benchmarks=False)
+    monkeypatch.setattr(
+        engine,
+        "_validate_spatial_actions",
+        lambda *_a, **_kw: SpatialValidationResult(is_valid=True, step_states=[]),
+    )
+
+    p0, d0 = engine._stop_templates_by_order_id[rolling_req.orders[0].id]
+    p1, d1 = engine._stop_templates_by_order_id[rolling_req.orders[1].id]
+    partial_checkpoint = engine._build_final_response(
+        [[p0, d0], []],
+        [rolling_req.orders[1].id, rolling_req.orders[2].id],
+        include_benchmarks=False,
+        allow_route_salvage=False,
+    )
+    assert len(partial_checkpoint.unassigned_orders) == 2
+
+    improved = engine._build_final_response(
+        [[p0, d0], [p1, d1]],
+        [rolling_req.orders[2].id],
+        include_benchmarks=False,
+        polish_checkpoint=(time.perf_counter() + 10.0, partial_checkpoint),
+        allow_route_salvage=False,
+    )
+    assert len(improved.routes) == 2
+    assert [u.order_id for u in improved.unassigned_orders] == [rolling_req.orders[2].id]
+
+
+def test_hybrid_alns_sanitize_split_groups_cleans_partial_split_fragments():
+    from app.hybrid_alns.solver import HybridALNSSolver
+
+    base = _independent_request(num_orders=2, num_vehicles=1, items_per_order=[1, 1])
+    split_orders = [
+        base.orders[0].model_copy(
+            update={"id": "ord-1::split:1", "source_order_id": "ord-1", "split_group_id": "grp-1"}
+        ),
+        base.orders[1].model_copy(
+            update={"id": "ord-1::split:2", "source_order_id": "ord-1", "split_group_id": "grp-1"}
+        ),
+    ]
+    req = base.model_copy(update={"orders": split_orders, "rolling_next_dispatch_sec": 86_400})
+    h_veh, h_drv, h_ord, policy, dist, dur, node_map = convert_request_to_hybrid(req)
+    solver = HybridALNSSolver(
+        h_veh, h_drv, h_ord, policy, dist, dur, node_map, time_limit_sec=2.0, is_rolling=True
+    )
+    p1, d1 = solver._make_stops(h_ord[0])
+    routes = [[p1, d1]]
+    cleaned_routes, cleaned_unassigned = solver._sanitize_split_groups(routes, ["ord-1::split:2"])
+    assert cleaned_routes == [[]]
+    assert set(cleaned_unassigned) == {"ord-1::split:1", "ord-1::split:2"}
+
+
+def test_rolling_live_checkpoint_survives_windows_reader_lock(tmp_path, monkeypatch):
+    from app import plan_backup
+    from app.models import FleetOptimizationResponse
+
+    monkeypatch.setattr(plan_backup, "_BACKUP_ROOT", tmp_path)
+    request = _independent_request(num_orders=1, num_vehicles=1, items_per_order=[1]).model_copy(
+        update={"job_id": "live-reader", "rolling_next_dispatch_sec": 86400},
+    )
+    plan = FleetOptimizationResponse(
+        job_id=request.job_id, status="SUCCESS", routes=[_make_single_order_stub_route(request)],
+        total_distance_km=1.0, total_duration_minutes=1.0, total_cost_vnd=5000,
+    )
+    key = "hybrid-seed-3-live"
+    old = plan_backup.save_verified_plan_backup(request, strategy_key=key, strategy_label="live", plan=plan)
+    assert old is not None
+    replace = plan_backup.os.replace
+
+    def locked(source, target):
+        if target == old:
+            error = PermissionError("reader holds old checkpoint")
+            error.winerror = 5
+            raise error
+        replace(source, target)
+
+    monkeypatch.setattr(plan_backup.os, "replace", locked)
+    better = plan.model_copy(update={"total_cost_vnd": 4000})
+    new = plan_backup.save_verified_plan_backup(request, strategy_key=key, strategy_label="live", plan=better)
+    assert new is not None and new != old and old.exists()
+    loaded = plan_backup.load_verified_plan_backups(request, worker="hybrid-seed-3")
+    assert sorted(entry[2].total_cost_vnd for entry in loaded) == [4000, 5000]
+    assert not plan_backup.load_verified_plan_backups(request, worker="hybrid-seed-30")
+
+
+def test_backup_request_allows_parent_to_load_joint_split_live_backups(monkeypatch):
+    from app.hybrid_alns_engine import PackingAwareHybridALNSOptimizer
+    from app.models import SpatialValidationResult
+    from app.plan_backup import cleanup_verified_plan_backups, load_verified_plan_backups, save_verified_plan_backup
+
+    raw_req = _independent_request(num_orders=2, num_vehicles=2, items_per_order=[1, 1])
+    raw_req = raw_req.model_copy(
+        update={
+            "job_id": "backup-joint-test",
+            "rolling_next_dispatch_sec": 86_400,
+            "rolling_required_order_ids": [raw_req.orders[0].id],
+        }
+    )
+    split_orders = [
+        raw_req.orders[0].model_copy(
+            update={"id": "ord-0::split:1", "source_order_id": raw_req.orders[0].id, "split_group_id": "g0"}
+        ),
+        raw_req.orders[1].model_copy(
+            update={"id": "ord-0::split:2", "source_order_id": raw_req.orders[0].id, "split_group_id": "g0"}
+        ),
+    ]
+    expanded_req = raw_req.model_copy(update={"orders": split_orders})
+    cleanup_verified_plan_backups(raw_req)
+    try:
+        engine = PackingAwareHybridALNSOptimizer(
+            expanded_req,
+            include_benchmarks=False,
+            backup_request=raw_req,
+        )
+        monkeypatch.setattr(
+            engine,
+            "_validate_spatial_actions",
+            lambda *_a, **_kw: SpatialValidationResult(is_valid=True, step_states=[]),
+        )
+        p0, d0 = engine._stop_templates_by_order_id["ord-0::split:1"]
+        p1, d1 = engine._stop_templates_by_order_id["ord-0::split:2"]
+        plan = engine._build_final_response([[p0, d0], [p1, d1]], [], include_benchmarks=False)
+        assert plan.status == "SUCCESS" and len(plan.routes) == 2
+        saved = save_verified_plan_backup(
+            engine._backup_request,
+            strategy_key="hybrid-seed-0-live",
+            strategy_label="live",
+            plan=plan,
+        )
+        assert saved is not None
+        loaded = load_verified_plan_backups(raw_req)
+        assert len(loaded) == 1
+        assert loaded[0][0] == "hybrid-seed-0-live"
+    finally:
+        cleanup_verified_plan_backups(raw_req)
+
+
+
+def test_spatial_cache_shallow_clone_isolates_step_metadata():
+    from app.models import CargoItem, StopAction, VehicleFloor
+    from app.spatial_cache import SpatialValidationCache
+    from app.stacking import validate_stop_actions
+
+    cache = SpatialValidationCache(max_entries=8)
+    vehicle = VehicleFloor(
+        id="v1",
+        plate_number="51A-0001",
+        length_cm=400.0,
+        width_cm=200.0,
+        height_cm=200.0,
+        payload_limit_kg=5000.0,
+    )
+    item = CargoItem(
+        id="i1", order_id="o1", length_cm=50.0, width_cm=50.0, height_cm=50.0, weight_kg=10.0
+    )
+    actions_a = [
+        StopAction(stop_id="loc-a", sequence=1, stop_type="PICKUP", address="Addr A", items_to_load=[item]),
+        StopAction(stop_id="loc-b", sequence=2, stop_type="DELIVERY", address="Addr B", items_to_unload=["i1"]),
+    ]
+    actions_b = [
+        StopAction(stop_id="loc-c", sequence=1, stop_type="PICKUP", address="Addr C", items_to_load=[item]),
+        StopAction(stop_id="loc-d", sequence=2, stop_type="DELIVERY", address="Addr D", items_to_unload=["i1"]),
+    ]
+    res = validate_stop_actions(None, vehicle, actions_a)
+    assert res.is_valid
+    key = cache.build_key(None, vehicle, actions_a)
+    cache.put(key, res, max_search_nodes=300, max_time_seconds=1.0, actions=actions_a)
+    hit_b = cache.get(key, actions_b, max_search_nodes=300, max_time_seconds=1.0)
+    assert hit_b is not None
+    assert hit_b.step_states[0].stop_id == "loc-c"
+    assert hit_b.step_states[1].stop_id == "loc-d"
+    hit_b.step_states[0].stop_id = "mutated"
+
+    hit_a = cache.get(key, actions_a, max_search_nodes=300, max_time_seconds=1.0)
+    assert hit_a is not None
+    assert hit_a.step_states[0].stop_id == "loc-a"
+
+
+def test_order_pair_cached_totals_and_spatial_corridor_bounds():
+    from app.hybrid_alns.models import CargoItem as HaCargoItem, LocationPoint, OrderPair
+    from app.models import PlacedItem, VehicleFloor
+    from app.spatial_validator import SpatialValidator
+
+    item1 = HaCargoItem(id="c1", order_id="ord1", length_cm=100.0, width_cm=50.0, height_cm=50.0, weight_kg=25.0)
+    item2 = HaCargoItem(id="c2", order_id="ord1", length_cm=100.0, width_cm=100.0, height_cm=100.0, weight_kg=15.0)
+    loc = LocationPoint(id="l1")
+    pair = OrderPair(id="ord1", order_number="ORD-1", pickup_location=loc, delivery_location=loc, items=[item1])
+    assert pair.total_weight_kg == 25.0
+    assert abs(pair.total_volume_m3 - 0.25) < 1e-9
+    pair.items.append(item2)
+    assert pair.total_weight_kg == 40.0
+    assert abs(pair.total_volume_m3 - 1.25) < 1e-9
+
+    validator = SpatialValidator(
+        VehicleFloor(
+            id="v1", plate_number="51A", length_cm=300.0, width_cm=200.0, height_cm=200.0, payload_limit_kg=5000.0
+        )
+    )
+    target = PlacedItem(
+        item_id="t", order_id="o1", x=0.0, y=0.0, length_cm=50.0, width_cm=50.0, height_cm=50.0, weight_kg=10.0
+    )
+    blocker = PlacedItem(
+        item_id="b", order_id="o2", x=100.0, y=0.0, length_cm=50.0, width_cm=60.0, height_cm=50.0, weight_kg=10.0
+    )
+    path = validator._find_translation_path_to_door(target, [blocker])
+    assert path is not None
+    wall = PlacedItem(
+        item_id="w", order_id="o3", x=100.0, y=0.0, length_cm=50.0, width_cm=200.0, height_cm=50.0, weight_kg=10.0
+    )
+    assert validator._find_translation_path_to_door(target, [wall]) is None

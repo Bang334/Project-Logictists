@@ -530,8 +530,11 @@ def solve_cross_seed_set_partitioning(
     allow_vehicle_profile_reassignment: bool = True,
     time_limit_sec: float = 1.5,
     max_audit_retries: int = 3,
+    should_stop: Optional[Callable[[], bool]] = None,
 ) -> Optional[Tuple[FleetOptimizationResponse, PlanningObjectiveBreakdown]]:
     """Combine routes across seeds using CP-SAT, auditing any selected pool stubs on demand."""
+    if should_stop is not None and should_stop():
+        return None
     use_stubs = bool(alns_pool_stubs and route_auditor is not None)
     if not complete_plans or (len(complete_plans) < 2 and not extra_routes and not use_stubs):
         return None
@@ -605,7 +608,7 @@ def solve_cross_seed_set_partitioning(
 
     pool_entries: List[_PoolRouteEntry] = list(pool_by_sig.values())
 
-    if len(pool_entries) <= 1:
+    if not pool_entries:
         return None
 
     routes_by_order: Dict[str, List[int]] = {oid: [] for oid in all_order_ids}
@@ -762,7 +765,11 @@ def solve_cross_seed_set_partitioning(
         solver.parameters.max_time_in_seconds = max(
             0.2, min(2.5 if compare_horizons else 1.5, rem_time)
         )
+        if should_stop is not None and should_stop():
+            return None
         status = solver.Solve(model)
+        if should_stop is not None and should_stop():
+            return None
         if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             return None
 
@@ -791,7 +798,7 @@ def solve_cross_seed_set_partitioning(
                 entry = pool_entries[entry_idx]
                 if not entry.is_stub:
                     continue
-                if time.perf_counter() >= deadline:
+                if time.perf_counter() >= deadline or (should_stop is not None and should_stop()):
                     return None
                 cand_route = selected_routes[pos_in_sel]
                 geom_key = _route_box_geometry(entry, vehicle_by_id)

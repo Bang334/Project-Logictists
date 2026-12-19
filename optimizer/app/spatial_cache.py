@@ -163,11 +163,20 @@ class SpatialValidationCache:
 
         self._entries.move_to_end(key)
         self.hits += 1
-        cloned = entry.result.model_copy(deep=True)
-        for state, stop in zip(cloned.step_states, actions):
-            state.stop_id = stop.stop_id
-            state.action_description = f"Stop {stop.sequence} ({stop.stop_type}) - {stop.address}"
-        return cloned
+        updated_states = [
+            state.model_copy(
+                update={
+                    "stop_id": stop.stop_id,
+                    "action_description": f"Stop {stop.sequence} ({stop.stop_type}) - {stop.address}",
+                }
+            )
+            for state, stop in zip(entry.result.step_states, actions)
+        ]
+        if len(entry.result.step_states) > len(actions):
+            updated_states.extend(
+                state.model_copy() for state in entry.result.step_states[len(actions) :]
+            )
+        return entry.result.model_copy(update={"step_states": updated_states})
 
     def put(
         self,
@@ -183,7 +192,9 @@ class SpatialValidationCache:
         req_nodes = _DEFAULT_MAX_SEARCH_NODES if max_search_nodes is None else int(max_search_nodes)
         req_time = 6.0 if max_time_seconds is None else float(max_time_seconds)
         self._entries[key] = _CacheEntry(
-            result=result.model_copy(deep=True),
+            result=result.model_copy(
+                update={"step_states": [state.model_copy() for state in result.step_states]}
+            ),
             max_search_nodes=req_nodes,
             max_time_seconds=req_time,
             stop_metadata=(

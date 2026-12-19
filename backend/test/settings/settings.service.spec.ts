@@ -1111,4 +1111,107 @@ describe('SettingsService & TMS DB Policy Integration', () => {
     );
     expect(updatedFixed.effective.optimization.defaultSearchBudgetSeconds).toBe(113);
   });
+
+  it('persists, clears on FIXED_CEILING, and validates editable convergencePatienceSeconds', async () => {
+    const { plainToInstance } = require('class-transformer') as typeof import('class-transformer');
+    const { validateSync } = require('class-validator') as typeof import('class-validator');
+    const { OptimizationSettingsInputDto } = require('../../src/settings/dto/settings.dto') as typeof import('../../src/settings/dto/settings.dto');
+
+    const beforeCompany = makeCompanyRow({
+      version: 19,
+      defaultSearchBudgetSeconds: null,
+      maxOptimizationTimeSeconds: 3600,
+      earlyStopPatience: 3,
+      convergencePatienceSeconds: null,
+      hybridSeedCount: 3,
+    });
+    const savedWith40 = makeCompanyRow({
+      ...beforeCompany,
+      version: 20,
+      convergencePatienceSeconds: 40,
+    });
+    const resetAuto = makeCompanyRow({
+      ...savedWith40,
+      version: 21,
+      convergencePatienceSeconds: null,
+    });
+    const fixedCleared = makeCompanyRow({
+      ...savedWith40,
+      version: 21,
+      defaultSearchBudgetSeconds: 113,
+      maxOptimizationTimeSeconds: 180,
+      earlyStopPatience: 0,
+      convergencePatienceSeconds: null,
+    });
+
+    const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const tx = {
+      systemSetting: {
+        findFirst: jest.fn().mockResolvedValue(beforeCompany),
+        updateMany,
+        findUniqueOrThrow: jest.fn().mockResolvedValue(savedWith40),
+      },
+      auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-conv' }) },
+    };
+    const service = new SettingsService({
+      $transaction: jest.fn((fn: (client: typeof tx) => unknown) => fn(tx)),
+    } as never);
+
+    const updated40 = await service.updateCompanySettings(
+      { expectedVersion: 19, optimization: { convergencePatienceSeconds: 40 } },
+      admin,
+    );
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ convergencePatienceSeconds: 40 }),
+      }),
+    );
+    expect(updated40.effective.optimization.convergencePatienceSeconds).toBe(40);
+
+    tx.systemSetting.findFirst = jest.fn().mockResolvedValue(savedWith40);
+    tx.systemSetting.findUniqueOrThrow = jest.fn().mockResolvedValue(resetAuto);
+    const updatedAuto = await service.updateCompanySettings(
+      { expectedVersion: 20, optimization: { convergencePatienceSeconds: null } },
+      admin,
+    );
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ convergencePatienceSeconds: null }),
+      }),
+    );
+    expect(updatedAuto.effective.optimization.convergencePatienceSeconds).toBeNull();
+
+    tx.systemSetting.findUniqueOrThrow = jest.fn().mockResolvedValue(fixedCleared);
+    const updatedFixed = await service.updateCompanySettings(
+      { expectedVersion: 20, optimization: { stopMode: 'FIXED_CEILING', maxTimeSeconds: 180 } },
+      admin,
+    );
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ convergencePatienceSeconds: null }),
+      }),
+    );
+    expect(updatedFixed.effective.optimization.convergencePatienceSeconds).toBeNull();
+
+    tx.systemSetting.findFirst = jest.fn().mockResolvedValue(beforeCompany);
+    await expect(
+      service.updateCompanySettings(
+        { expectedVersion: 19, optimization: { convergencePatienceSeconds: 4 } },
+        { ...admin },
+      ),
+    ).rejects.toThrow(BadRequestException);
+    tx.systemSetting.findFirst = jest.fn().mockResolvedValue(beforeCompany);
+    await expect(
+      service.updateCompanySettings(
+        { expectedVersion: 19, optimization: { convergencePatienceSeconds: 601 } },
+        admin,
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    // DTO ValidationPipe behavior: accepts null / 40, rejects out-of-range integers
+    expect(validateSync(plainToInstance(OptimizationSettingsInputDto, { convergencePatienceSeconds: null }))).toHaveLength(0);
+    expect(validateSync(plainToInstance(OptimizationSettingsInputDto, { convergencePatienceSeconds: 40 }))).toHaveLength(0);
+    expect(validateSync(plainToInstance(OptimizationSettingsInputDto, { convergencePatienceSeconds: 4 }))).not.toHaveLength(0);
+    expect(validateSync(plainToInstance(OptimizationSettingsInputDto, { convergencePatienceSeconds: 601 }))).not.toHaveLength(0);
+  });
 });

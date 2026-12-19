@@ -70,6 +70,10 @@ class OrderPair:
     delivery_service_time_sec: Optional[int] = None
     pickup_curfew_windows: List[object] = field(default_factory=list)
     delivery_curfew_windows: List[object] = field(default_factory=list)
+    _weight_cache_key: Optional[Tuple[int, int]] = field(default=None, init=False, repr=False, compare=False)
+    _weight_cache_val: float = field(default=0.0, init=False, repr=False, compare=False)
+    _volume_cache_key: Optional[Tuple[int, int]] = field(default=None, init=False, repr=False, compare=False)
+    _volume_cache_val: float = field(default=0.0, init=False, repr=False, compare=False)
 
     def service_seconds(self, stop_type: str) -> int:
         duration = (
@@ -81,14 +85,22 @@ class OrderPair:
 
     @property
     def total_weight_kg(self) -> float:
-        return sum(item.weight_kg for item in self.items)
+        key = (id(self.items), len(self.items))
+        if self._weight_cache_key != key:
+            self._weight_cache_val = sum(item.weight_kg for item in self.items)
+            self._weight_cache_key = key
+        return self._weight_cache_val
 
     @property
     def total_volume_m3(self) -> float:
-        return sum(
-            (item.length_cm * item.width_cm * item.height_cm) / 1_000_000
-            for item in self.items
-        )
+        key = (id(self.items), len(self.items))
+        if self._volume_cache_key != key:
+            self._volume_cache_val = sum(
+                (item.length_cm * item.width_cm * item.height_cm) / 1_000_000
+                for item in self.items
+            )
+            self._volume_cache_key = key
+        return self._volume_cache_val
 
 
 @dataclass

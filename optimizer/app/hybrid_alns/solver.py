@@ -1687,13 +1687,18 @@ class HybridALNSSolver:
                 else min(effective_best_delta, min_full_best_delta)
             )
         has_enough_options = len(options) >= target_limit or min_full_best_delta is not None
-        need_fallback = (not has_enough_options) or (
-            effective_best_delta is not None
-            and bool(rejected_for_fallback)
-            and rejected_for_fallback[0][0] < effective_best_delta
+        skip_large_greedy_fallback = bool(options) and len(self.orders) >= 80
+        need_fallback = (not skip_large_greedy_fallback) and (
+            (not has_enough_options)
+            or (
+                effective_best_delta is not None
+                and bool(rejected_for_fallback)
+                and rejected_for_fallback[0][0] < effective_best_delta
+            )
         )
+        max_fb_candidates = 1 if (self.is_rolling and len(self.orders) >= 120) else 2
         if need_fallback and rejected_for_fallback:
-            for _r_delta, v_idx, scheduled in rejected_for_fallback[:2]:
+            for _r_delta, v_idx, scheduled in rejected_for_fallback[:max_fb_candidates]:
                 if time.perf_counter() >= deadline or self._should_abort_search():
                     break
                 eval_fb = self._evaluate_route(
@@ -1758,7 +1763,18 @@ class HybridALNSSolver:
             rem = max(0.0, deadline - now)
             if rem < 0.05:
                 return False
-            end = now + min(rem, min(14.0, max(2.5, rem * 0.45)))
+            has_required_pending = bool(self._required_source_ids) and any(
+                ((self.order_by_id[oid].source_order_id or oid) if oid in self.order_by_id else oid)
+                in self._required_source_ids
+                for oid in pending
+            )
+            max_cap = (
+                5.0
+                if (self.is_rolling and not has_required_pending)
+                else 14.0
+            )
+            ratio = 0.22 if (self.is_rolling and not has_required_pending) else 0.45
+            end = now + min(rem, min(max_cap, max(1.8, rem * ratio)))
         else:
             end = now + 12.0
 
@@ -1816,8 +1832,31 @@ class HybridALNSSolver:
 
         # Pass 2: for small stubborn leftovers (e.g. 1..12 orders blocked by neighboring
         # stops on tight 3D/schedule routes), locally ruin neighbors and place pending FIRST.
-        if pending and len(pending) <= 12 and time.perf_counter() < end - 0.15:
-            max_attempts = min(10, max(4, len(pending) * 3))
+        pass2_required = (
+            [
+                oid
+                for oid in pending
+                if (
+                    (self.order_by_id[oid].source_order_id or oid)
+                    if oid in self.order_by_id
+                    else oid
+                )
+                in self._required_source_ids
+            ]
+            if self.is_rolling and self._required_source_ids
+            else []
+        )
+        run_pass2 = (
+            bool(pending)
+            and time.perf_counter() < end - 0.15
+            and (
+                (not self.is_rolling and len(pending) <= 12)
+                or (self.is_rolling and (len(pending) <= 3 or bool(pass2_required)))
+            )
+        )
+        if run_pass2:
+            pass2_targets = pass2_required if (self.is_rolling and pass2_required) else list(pending)
+            max_attempts = min(10, max(4, len(pass2_targets) * 3))
             prev_empty_comp = self._allow_empty_insertion_competition
             self._allow_empty_insertion_competition = True
             try:
@@ -1827,7 +1866,7 @@ class HybridALNSSolver:
                     if now >= end - 0.15:
                         break
                     attempt += 1
-                    target_id = pending[(attempt - 1) % len(pending)]
+                    target_id = pass2_targets[(attempt - 1) % len(pass2_targets)]
                     target_order = self.order_by_id.get(target_id)
                     assigned = self._assigned_order_ids(routes)
                     if not assigned or target_order is None:
@@ -1854,9 +1893,17 @@ class HybridALNSSolver:
                     if unplaced_removed and time.perf_counter() < step_end:
                         cand_routes, unplaced_removed = self._repair(cand_routes, unplaced_removed, "greedy", step_end)
                     cand_unassigned = list(dict.fromkeys([*still_pending, *unplaced_removed]))
+                    cand_routes, cand_unassigned = self._sanitize_split_groups(
+                        cand_routes, cand_unassigned
+                    )
                     if len(cand_unassigned) < len(pending):
                         routes[:] = cand_routes
                         pending[:] = cand_unassigned
+                        pass2_targets = [oid for oid in pass2_targets if oid in set(pending)]
+                        if not pass2_targets and self.is_rolling and len(pending) > 3:
+                            break
+                        if not pass2_targets:
+                            pass2_targets = list(pending)
                         changed = True
             finally:
                 self._allow_empty_insertion_competition = prev_empty_comp
@@ -1870,6 +1917,25 @@ class HybridALNSSolver:
             return False
         return self._complete_pending_orders(routes, pending, deadline)
 
+    def _sanitize_split_groups(
+        self,
+        routes: List[List[ScheduledStop]],
+        unassigned: List[str],
+    ) -> Tuple[List[List[ScheduledStop]], List[str]]:
+        """Drop dangling stops of partially unassigned split groups cleanly."""
+        if not self._split_groups or not unassigned:
+            return routes, unassigned
+        missing = set(unassigned)
+        partial_ids: Set[str] = set()
+        for ids in self._split_groups.values():
+            if 0 < len(missing.intersection(ids)) < len(ids):
+                partial_ids.update(ids)
+        if not partial_ids:
+            return routes, unassigned
+        cleaned_routes = self._remove_orders(routes, partial_ids)
+        cleaned_unassigned = list(dict.fromkeys([*unassigned, *sorted(partial_ids)]))
+        return cleaned_routes, cleaned_unassigned
+
     def _repair_alns_move(
         self,
         routes: List[List[ScheduledStop]],
@@ -1879,11 +1945,17 @@ class HybridALNSSolver:
         deadline: float,
     ) -> Tuple[List[List[ScheduledStop]], List[str]]:
         if not (self.is_rolling and len(self.orders) >= 120):
-            return self._repair(routes, list(dict.fromkeys(unassigned + removed)), operator, deadline)
+            rep_routes, rep_unassigned = self._repair(
+                routes, list(dict.fromkeys(unassigned + removed)), operator, deadline
+            )
+            return self._sanitize_split_groups(rep_routes, rep_unassigned)
 
-        deadline = min(deadline, time.perf_counter() + 8.0)
-        if len(unassigned) <= 8 or self._split_groups:
-            return self._repair(routes, list(dict.fromkeys(unassigned + removed)), operator, deadline)
+        deadline = min(deadline, time.perf_counter() + (4.5 if self.is_rolling else 8.0))
+        if len(unassigned) <= 8 or (self._split_groups and not self.is_rolling):
+            rep_routes, rep_unassigned = self._repair(
+                routes, list(dict.fromkeys(unassigned + removed)), operator, deadline
+            )
+            return self._sanitize_split_groups(rep_routes, rep_unassigned)
 
         required = []
         waiting = []
@@ -1894,11 +1966,23 @@ class HybridALNSSolver:
             else:
                 waiting.append(order_id)
         # Keep each move small enough to score several alternatives before the next convergence check.
-        sample_size = min(len(waiting), max(2, min(6, len(removed))))
+        sample_size = min(len(waiting), max(2, min(4, len(removed))))
         pool = list(dict.fromkeys([*required, *removed, *self.rng.sample(waiting, sample_size)]))
+        if self._split_groups:
+            pool_set = set(pool)
+            extra_siblings = [
+                oid
+                for ids in self._split_groups.values()
+                if pool_set.intersection(ids)
+                for oid in ids
+                if oid not in pool_set
+            ]
+            if extra_siblings:
+                pool.extend(extra_siblings)
         attempted = set(pool)
         repaired, missing = self._repair(routes, pool, operator, deadline)
-        return repaired, [*missing, *(order_id for order_id in unassigned if order_id not in attempted)]
+        combined_unassigned = [*missing, *(order_id for order_id in unassigned if order_id not in attempted)]
+        return self._sanitize_split_groups(repaired, combined_unassigned)
 
     def _repair(
         self,
@@ -2763,7 +2847,7 @@ class HybridALNSSolver:
         self, routes: List[List[ScheduledStop]], unassigned: List[str], deadline: float,
     ) -> List[List[ScheduledStop]]:
         """Improve stop order without changing package/vehicle assignments."""
-        current = copy.deepcopy(routes)
+        current = self._clone_routes(routes)
         for _ in range(2):
             if time.perf_counter() >= deadline:
                 break
@@ -3149,12 +3233,12 @@ class HybridALNSSolver:
         deadline: float,
     ) -> List[List[ScheduledStop]]:
         """Tích cực triệt tiêu các xe ít đơn nhất bằng cách nhồi đơn sang các xe đang hoạt động khác."""
-        self._last_elimination_path = [copy.deepcopy(routes)]
+        self._last_elimination_path = [self._clone_routes(routes)]
         if self._skip_consolidation:
-            return [copy.deepcopy(r) for r in routes]
+            return self._clone_routes(routes)
         improved = True
-        current_routes = [copy.deepcopy(r) for r in routes]
-        self._last_elimination_path = [copy.deepcopy(current_routes)]
+        current_routes = self._clone_routes(routes)
+        self._last_elimination_path = [self._clone_routes(current_routes)]
         while improved and time.perf_counter() < deadline and not self._should_abort_search():
             improved = False
             active_vehicles = [
@@ -3177,7 +3261,7 @@ class HybridALNSSolver:
                     )
                 if merged is not None:
                     current_routes = merged
-                    self._last_elimination_path.append(copy.deepcopy(current_routes))
+                    self._last_elimination_path.append(self._clone_routes(current_routes))
                     improved = True
                     break
         return current_routes
@@ -3191,7 +3275,7 @@ class HybridALNSSolver:
         use_regret: bool,
     ) -> Optional[List[List[ScheduledStop]]]:
         """Try moving every order off one route without reopening empty routes."""
-        candidate_routes = [copy.deepcopy(route) for route in routes]
+        candidate_routes = self._clone_routes(routes)
         victim_orders = list(
             dict.fromkeys(
                 stop.order_id
@@ -3637,7 +3721,7 @@ class HybridALNSSolver:
                 cand_stops = current_route[:i] + [s2, s1] + current_route[i + 2:]
                 eval_swap = self._evaluate_route(vehicle_index, cand_stops, allow_layout_search=False)
                 if eval_swap.feasible and eval_swap.cost is not None:
-                    cand_routes = copy.deepcopy(routes)
+                    cand_routes = self._clone_routes(routes)
                     cand_routes[vehicle_index] = eval_swap.stops
                     c_cost = self._plan_cost(cand_routes, unassigned)
                     if c_cost < incumbent_cost:
@@ -3686,7 +3770,7 @@ class HybridALNSSolver:
                     cand_stops = current_route[:i] + block + current_route[i + 4:]
                     eval_merge = self._evaluate_route(vehicle_index, cand_stops, allow_layout_search=False)
                     if eval_merge.feasible and eval_merge.cost is not None:
-                        cand_routes = copy.deepcopy(routes)
+                        cand_routes = self._clone_routes(routes)
                         cand_routes[vehicle_index] = eval_merge.stops
                         c_cost = self._plan_cost(cand_routes, unassigned)
                         if c_cost < incumbent_cost:
@@ -3712,7 +3796,7 @@ class HybridALNSSolver:
                     )
                     eval_rev = self._evaluate_route(vehicle_index, cand_stops, allow_layout_search=False)
                     if eval_rev.feasible and eval_rev.cost is not None:
-                        cand_routes = copy.deepcopy(routes)
+                        cand_routes = self._clone_routes(routes)
                         cand_routes[vehicle_index] = eval_rev.stops
                         c_cost = self._plan_cost(cand_routes, unassigned)
                         if c_cost < incumbent_cost:
@@ -3734,7 +3818,7 @@ class HybridALNSSolver:
                     limit=6,
                 )
                 for option in options:
-                    candidate_routes = copy.deepcopy(reduced)
+                    candidate_routes = self._clone_routes(reduced)
                     candidate_routes[vehicle_index] = option.stops
                     candidate_cost = self._plan_cost(candidate_routes, unassigned)
                     if candidate_cost < incumbent_cost:
@@ -3752,11 +3836,11 @@ class HybridALNSSolver:
                         reduced_2 = self._remove_orders(routes, {o1, o2})
                         opts1 = self._insertions_on_vehicles(o1, reduced_2, [vehicle_index], deadline, limit=3)
                         for opt1 in opts1:
-                            r_step1 = copy.deepcopy(reduced_2)
+                            r_step1 = self._clone_routes(reduced_2)
                             r_step1[vehicle_index] = opt1.stops
                             opts2 = self._insertions_on_vehicles(o2, r_step1, [vehicle_index], deadline, limit=3)
                             for opt2 in opts2:
-                                r_step2 = copy.deepcopy(r_step1)
+                                r_step2 = self._clone_routes(r_step1)
                                 r_step2[vehicle_index] = opt2.stops
                                 cand_cost = self._plan_cost(r_step2, unassigned)
                                 if cand_cost < incumbent_cost:
@@ -3826,7 +3910,7 @@ class HybridALNSSolver:
                     continue
 
                 checked_empty_types.add(v_type)
-                cand_routes = copy.deepcopy(routes)
+                cand_routes = self._clone_routes(routes)
                 cand_routes[src_idx] = []
                 cand_routes[tgt_idx] = eval_tgt.stops
                 cand_cost = self._plan_cost(cand_routes, unassigned)
@@ -3856,7 +3940,7 @@ class HybridALNSSolver:
                     if not eval2.feasible or eval2.cost is None:
                         continue
 
-                    cand_routes = copy.deepcopy(routes)
+                    cand_routes = self._clone_routes(routes)
                     cand_routes[v1] = eval2.stops
                     cand_routes[v2] = eval1.stops
                     cand_cost = self._plan_cost(cand_routes, unassigned)
@@ -5193,7 +5277,7 @@ class HybridALNSSolver:
         greedy_routes: List[List[ScheduledStop]] = [[] for _ in self.vehicles]
         for r in sol_pure_greedy.routes:
             v_idx = veh_id_to_idx.get(r.vehicle.id, 0)
-            greedy_routes[v_idx] = copy.deepcopy(r.stops)
+            greedy_routes[v_idx] = clone_stops(r.stops)
         greedy_assigned = set(self._assigned_order_ids(greedy_routes))
         greedy_unassigned = [order.id for order in self.orders if order.id not in greedy_assigned]
 
@@ -5203,7 +5287,7 @@ class HybridALNSSolver:
             init_routes_temp: List[List[ScheduledStop]] = [[] for _ in self.vehicles]
             for r in self.initial_solution.routes:
                 v_idx = veh_id_to_idx.get(r.vehicle.id, 0)
-                init_routes_temp[v_idx] = copy.deepcopy(r.stops)
+                init_routes_temp[v_idx] = clone_stops(r.stops)
             init_assigned = set(self._assigned_order_ids(init_routes_temp))
             init_unassigned = [order.id for order in self.orders if order.id not in init_assigned]
             if self._candidate_key(init_routes_temp, init_unassigned) < self._candidate_key(greedy_routes, greedy_unassigned):
@@ -5212,11 +5296,11 @@ class HybridALNSSolver:
         routes: List[List[ScheduledStop]] = [[] for _ in self.vehicles]
         for r in sol_gr.routes:
             v_idx = veh_id_to_idx.get(r.vehicle.id, 0)
-            routes[v_idx] = copy.deepcopy(r.stops)
+            routes[v_idx] = clone_stops(r.stops)
 
         assigned = set(self._assigned_order_ids(routes))
         unassigned = [order.id for order in self.orders if order.id not in assigned]
-        current_routes = copy.deepcopy(routes)
+        current_routes = self._clone_routes(routes)
         current_unassigned = list(unassigned)
         depot_profiles = {
             (
@@ -5269,10 +5353,10 @@ class HybridALNSSolver:
         initial_active_route_count = sum(bool(route) for route in current_routes)
 
         elite_candidates: List[Tuple[int, List[List[ScheduledStop]], List[str]]] = []
-        elite_candidates.append((current_cost, copy.deepcopy(current_routes), list(current_unassigned)))
+        elite_candidates.append((current_cost, self._clone_routes(current_routes), list(current_unassigned)))
         if not greedy_unassigned and greedy_routes != current_routes:
             greedy_cost = self._plan_cost(greedy_routes, greedy_unassigned)
-            elite_candidates.append((greedy_cost, copy.deepcopy(greedy_routes), list(greedy_unassigned)))
+            elite_candidates.append((greedy_cost, self._clone_routes(greedy_routes), list(greedy_unassigned)))
         phase_deadline: float = (
             deadline
             if deadline is not None
@@ -5680,10 +5764,10 @@ class HybridALNSSolver:
                     current_unassigned,
                 )
                 if self._candidate_key(consolidated_routes, current_unassigned) < self._candidate_key(current_routes, current_unassigned):
-                    current_routes = copy.deepcopy(consolidated_routes)
+                    current_routes = self._clone_routes(consolidated_routes)
                     current_cost = consolidated_cost
                     elite_candidates.append(
-                        (current_cost, copy.deepcopy(current_routes), list(current_unassigned))
+                        (current_cost, self._clone_routes(current_routes), list(current_unassigned))
                     )
             if (
                 not self.small_neighborhood
@@ -5744,7 +5828,7 @@ class HybridALNSSolver:
                 break
             current_cost, current_routes, current_unassigned = relocated
             elite_candidates.append(
-                (current_cost, copy.deepcopy(current_routes), list(current_unassigned))
+                (current_cost, self._clone_routes(current_routes), list(current_unassigned))
             )
 
         # Preserve route-count preference in global ALNS while still generating
@@ -5796,7 +5880,7 @@ class HybridALNSSolver:
                     split_cost, split_routes, split_unassigned = split_candidate
                     if self._candidate_key(split_routes, split_unassigned) < self._candidate_key(current_routes, current_unassigned):
                         current_cost = split_cost
-                        current_routes = copy.deepcopy(split_routes)
+                        current_routes = self._clone_routes(split_routes)
                         current_unassigned = list(split_unassigned)
 
         if (
@@ -5809,9 +5893,9 @@ class HybridALNSSolver:
             )
         ):
             current_cost = self._plan_cost(current_routes, current_unassigned)
-        fallback_compact_routes = copy.deepcopy(current_routes)
+        fallback_compact_routes = self._clone_routes(current_routes)
         fallback_compact_unassigned = list(current_unassigned)
-        best_routes = copy.deepcopy(current_routes)
+        best_routes = self._clone_routes(current_routes)
         best_unassigned = list(current_unassigned)
         best_cost = current_cost
         best_nonempty = sum(1 for r in best_routes if r)
@@ -5823,7 +5907,7 @@ class HybridALNSSolver:
         if not best_unassigned:
             best_by_route_count[best_nonempty] = (
                 self._economic_plan_cost(best_routes, best_unassigned),
-                copy.deepcopy(best_routes),
+                self._clone_routes(best_routes),
                 best_cost,
             )
 
@@ -5862,7 +5946,7 @@ class HybridALNSSolver:
         unchanged = 0
         audited_signatures = set()
         last_live_audit_at = 0.0
-        live_audit_interval_sec = 12.0 if len(self.orders) >= 120 else (3.0 if len(self.orders) >= 40 else 0.8)
+        live_audit_interval_sec = 5.0 if len(self.orders) >= 120 else (3.0 if len(self.orders) >= 40 else 0.8)
         deferred_live_best: Optional[Tuple[List[List[ScheduledStop]], List[str]]] = None
         auto_convergence = (
             None
@@ -5926,7 +6010,7 @@ class HybridALNSSolver:
                 return False
             valid_auto_sigs.add(signature)
             audited_signatures.add(signature)
-            elite_candidates.append((best_cost, copy.deepcopy(best_routes), []))
+            elite_candidates.append((best_cost, self._clone_routes(best_routes), []))
             return True
 
         def observe_candidate(
@@ -5954,7 +6038,14 @@ class HybridALNSSolver:
             if candidate_unassigned:
                 if not (run_live and self.is_rolling):
                     return False
-                if iteration < 3 and (now_obs - alns_started_at) < 10.0 and self.max_iterations > 0:
+                if (
+                    not self.has_verified_plan
+                    and iteration < 3
+                    and (now_obs - alns_started_at) < 10.0
+                    and self.max_iterations > 0
+                ):
+                    if deferred_live_best is None:
+                        deferred_live_best = candidate_routes, candidate_unassigned
                     return False
                 cand_un_set = set(candidate_unassigned)
                 if len(cand_un_set) >= len(self.orders):
@@ -5984,7 +6075,7 @@ class HybridALNSSolver:
                     aud_un_cnt = len(getattr(audited_incumbent, "unassigned_orders", ()))
                     aud_econ = getattr(audited_incumbent, "real_economic_cost_vnd", None) or 0
                     cand_econ = self._economic_plan_cost(candidate_routes, candidate_unassigned)
-                    gain_ratio = 0.96 if len(self.orders) >= 120 else 0.9975
+                    gain_ratio = 0.992 if len(self.orders) >= 120 else 0.9975
                     big_gain = (
                         cand_un_cnt < aud_un_cnt
                         or (aud_econ > 0 and cand_econ <= aud_econ * gain_ratio)
@@ -6001,8 +6092,9 @@ class HybridALNSSolver:
                 remaining = (alns_deadline - time.perf_counter()) if alns_deadline is not None else 4.0
                 if (not self.is_rolling and solution.unassigned_orders) or remaining <= 0:
                     return False
-                spatial_cap_obs = min(self.final_spatial_time_limit_sec, 4.0 if run_live else remaining, remaining)
-                repair_cap_obs = min(self.final_repair_time_limit_sec, 4.0 if run_live else remaining, remaining)
+                live_obs_cap = max(8.0, len(candidate_routes) * 1.3)
+                spatial_cap_obs = min(self.final_spatial_time_limit_sec, live_obs_cap if run_live else remaining, remaining)
+                repair_cap_obs = min(self.final_repair_time_limit_sec, live_obs_cap if run_live else remaining, remaining)
                 if run_live:
                     repair_and_audit_solution(
                         solution, self.vehicles, self.drivers, self.orders, self.policy,
@@ -6059,16 +6151,16 @@ class HybridALNSSolver:
             best_cost, best_routes, best_unassigned = cand_cost, cand_routes, cand_unassigned
             current_cost, current_routes, current_unassigned = (
                 best_cost,
-                copy.deepcopy(best_routes),
+                self._clone_routes(best_routes),
                 list(best_unassigned),
             )
             best_nonempty = sum(1 for r in best_routes if r)
             if len(best_unassigned) == 0:
-                elite_candidates.append((best_cost, copy.deepcopy(best_routes), list(best_unassigned)))
+                elite_candidates.append((best_cost, self._clone_routes(best_routes), list(best_unassigned)))
                 econ = self._economic_plan_cost(best_routes, best_unassigned)
                 prev_rc = best_by_route_count.get(best_nonempty)
                 if prev_rc is None or econ < prev_rc[0]:
-                    best_by_route_count[best_nonempty] = (econ, copy.deepcopy(best_routes), best_cost)
+                    best_by_route_count[best_nonempty] = (econ, self._clone_routes(best_routes), best_cost)
             last_improved_iteration = iteration
             stagnant_iters = 0
             last_best_improved_at = time.perf_counter()
@@ -6129,11 +6221,11 @@ class HybridALNSSolver:
                 elite_choices = list(best_by_route_count.values())
                 if elite_choices and self.rng.random() < 0.5:
                     _, chosen_routes, chosen_cost = self.rng.choice(elite_choices)
-                    current_routes = copy.deepcopy(chosen_routes)
+                    current_routes = self._clone_routes(chosen_routes)
                     current_unassigned = []
                     current_cost = chosen_cost
                 else:
-                    current_routes = copy.deepcopy(best_routes)
+                    current_routes = self._clone_routes(best_routes)
                     current_unassigned = list(best_unassigned)
                     current_cost = best_cost
                 destroy_name = (
@@ -6350,6 +6442,9 @@ class HybridALNSSolver:
                 alns_deadline if alns_deadline is not None else math.inf,
             )
             if self._split_groups and candidate_unassigned:
+                candidate_routes, candidate_unassigned = self._sanitize_split_groups(
+                    candidate_routes, candidate_unassigned
+                )
                 missing = set(candidate_unassigned)
                 if any(0 < len(missing.intersection(ids)) < len(ids) for ids in self._split_groups.values()):
                     # Never let a partially served source replace the incumbent.
@@ -6458,7 +6553,7 @@ class HybridALNSSolver:
                     elite_candidates.insert(0, (sp_cost, sp_routes, sp_unassigned))
                     if self._candidate_key(sp_routes, sp_unassigned) < self._candidate_key(best_routes, best_unassigned):
                         best_cost = sp_cost
-                        best_routes = copy.deepcopy(sp_routes)
+                        best_routes = self._clone_routes(sp_routes)
                         best_unassigned = list(sp_unassigned)
                         observe_candidate(best_routes, best_unassigned, force_live_audit=True)
 
@@ -6505,7 +6600,7 @@ class HybridALNSSolver:
                     reassigned = self._best_vehicle_reassignment(best_routes, best_unassigned, veh_deadline)
                     if reassigned is not None and self._candidate_key(reassigned[1], reassigned[2]) < self._candidate_key(best_routes, best_unassigned):
                         best_cost, best_routes, best_unassigned = reassigned
-                        elite_candidates.append((best_cost, copy.deepcopy(best_routes), list(best_unassigned)))
+                        elite_candidates.append((best_cost, self._clone_routes(best_routes), list(best_unassigned)))
                         improved_in_round = True
                         active_vehicles_now = [idx for idx, r in enumerate(best_routes) if r]
                     if self._region_ctx.has_multi_region and time.perf_counter() + 0.1 < refine_deadline:
@@ -6516,7 +6611,7 @@ class HybridALNSSolver:
                         reg_reloc = self._best_region_cluster_relocation(best_routes, best_unassigned, reg_deadline)
                         if reg_reloc is not None and self._candidate_key(reg_reloc[1], reg_reloc[2]) < self._candidate_key(best_routes, best_unassigned):
                             best_cost, best_routes, best_unassigned = reg_reloc
-                            elite_candidates.append((best_cost, copy.deepcopy(best_routes), list(best_unassigned)))
+                            elite_candidates.append((best_cost, self._clone_routes(best_routes), list(best_unassigned)))
                             improved_in_round = True
                             active_vehicles_now = [idx for idx, r in enumerate(best_routes) if r]
 
@@ -6527,7 +6622,7 @@ class HybridALNSSolver:
                     if moved is None:
                         break
                     best_cost, best_routes, best_unassigned = moved
-                    elite_candidates.append((best_cost, copy.deepcopy(best_routes), list(best_unassigned)))
+                    elite_candidates.append((best_cost, self._clone_routes(best_routes), list(best_unassigned)))
                     improved_in_round = True
 
                 # 2.1 Best order exchange (Corridor Cross-Exchange) + intra-route on changed pair
@@ -6544,7 +6639,7 @@ class HybridALNSSolver:
                             ex_cost, ex_routes, ex_unassigned = ref
                         if self._candidate_key(ex_routes, ex_unassigned) < self._candidate_key(best_routes, best_unassigned):
                             best_cost, best_routes, best_unassigned = ex_cost, ex_routes, ex_unassigned
-                            elite_candidates.append((best_cost, copy.deepcopy(best_routes), list(best_unassigned)))
+                            elite_candidates.append((best_cost, self._clone_routes(best_routes), list(best_unassigned)))
                             improved_in_round = True
 
                 # 2.2 Intra-route relocation for active routes (includes Adjacent Stop Swap & Pair Reinsertion)
@@ -6558,7 +6653,7 @@ class HybridALNSSolver:
                     )
                     if refined_intra is not None and self._candidate_key(refined_intra[1], refined_intra[2]) < self._candidate_key(best_routes, best_unassigned):
                         best_cost, best_routes, best_unassigned = refined_intra
-                        elite_candidates.append((best_cost, copy.deepcopy(best_routes), list(best_unassigned)))
+                        elite_candidates.append((best_cost, self._clone_routes(best_routes), list(best_unassigned)))
                         improved_in_round = True
 
                 # 2.3 Best relocation
@@ -6571,7 +6666,7 @@ class HybridALNSSolver:
                     )
                     if relocated is not None and self._candidate_key(relocated[1], relocated[2]) < self._candidate_key(best_routes, best_unassigned):
                         best_cost, best_routes, best_unassigned = relocated
-                        elite_candidates.append((best_cost, copy.deepcopy(best_routes), list(best_unassigned)))
+                        elite_candidates.append((best_cost, self._clone_routes(best_routes), list(best_unassigned)))
                         improved_in_round = True
 
                 if not improved_in_round:
@@ -6689,7 +6784,7 @@ class HybridALNSSolver:
                 ]
                 for route in best_valid_solution.routes:
                     audited_routes[vehicle_index[route.vehicle.id]] = (
-                        copy.deepcopy(route.stops)
+                        clone_stops(route.stops)
                     )
                 refinement_deadline = time.perf_counter() + min(
                     8.0,

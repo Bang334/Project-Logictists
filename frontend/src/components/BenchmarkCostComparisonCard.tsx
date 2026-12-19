@@ -431,7 +431,6 @@ export const BenchmarkCostComparisonCard: React.FC<Props> = ({
     },
     ...([
       ['overnight_allowance_vnd', 'overnightAllowanceVnd', 'Phụ cấp qua đêm'],
-      ['weight_balance_penalty_vnd', 'weightBalancePenaltyVnd', 'Phạt lệch tải'],
     ] as const).map(([field, summaryField, category]): BreakdownRow => ({
       key: field,
       category,

@@ -3207,6 +3207,9 @@ export class TripsService {
                 optimizationSettings.earlyStopPatience > 0
                   ? optimizationSettings.earlyStopPatience
                   : DEFAULT_CONVERGENCE_PATIENCE,
+              ...(optimizationSettings.convergencePatienceSeconds != null
+                ? { convergence_patience_seconds: optimizationSettings.convergencePatienceSeconds }
+                : {}),
             }
           : {}),
         ...(effectiveSettings?.optimization.hybridSeedCount
@@ -3457,9 +3460,12 @@ export class TripsService {
           max_time_seconds: snapshot.max_time_seconds,
           safety_limit_seconds: snapshot.safety_limit_seconds,
         } : {}),
-        ...(stopMode === 'CONVERGENCE' ? rollingPatience(rollingPool?.searchProfile) : {}),
+        ...(stopMode === 'CONVERGENCE' ? rollingPatience(rollingPool?.searchProfile, candidateVehicles.length) : {}),
         ...(snapshot.convergence_patience !== undefined
           ? { convergence_patience: snapshot.convergence_patience }
+          : {}),
+        ...(stopMode === 'CONVERGENCE' && snapshot.convergence_patience_seconds != null
+          ? { convergence_patience_seconds: snapshot.convergence_patience_seconds }
           : {}),
         ...(snapshot.hybrid_seed_count !== undefined ? { hybrid_seed_count: snapshot.hybrid_seed_count } : {}),
         ...(snapshot.planning_mode ? { planning_mode: snapshot.planning_mode } : {}),
@@ -3566,6 +3572,9 @@ export class TripsService {
                 ...(payload.planning_mode ? { planning_mode: payload.planning_mode } : {}),
                 ...(payload.search_time_seconds !== undefined ? { search_time_seconds: payload.search_time_seconds } : {}),
                 ...(payload.convergence_patience !== undefined ? { convergence_patience: payload.convergence_patience } : {}),
+                ...(snapshot.convergence_patience_seconds != null
+                  ? { convergence_patience_seconds: snapshot.convergence_patience_seconds }
+                  : {}),
                 ...(payload.hybrid_seed_count !== undefined ? { hybrid_seed_count: payload.hybrid_seed_count } : {}),
               },
             },
@@ -6429,13 +6438,16 @@ export class TripsService {
       }
       packageCount += order.items.length;
     }
-    if (orders.length !== 500 || packageCount !== 2542) {
-      throw new ServiceUnavailableException('Bộ demo trong database chưa đủ 500 đơn và 2.542 kiện.');
+    if (orders.length === 0 || packageCount === 0) {
+      throw new ServiceUnavailableException('Bộ demo trong database chưa có đơn hoặc kiện hàng hợp lệ.');
     }
     if (job) return this.requestDriverScheduleDemo('/jobs', { ...job, database_orders: orders });
     const optimization = (await this.settingsService?.resolveEffectiveSettings(null))?.optimization ?? COMPANY_SETTING_DEFAULTS.optimization;
     return {
-      dataset_name: 'Bộ 500 đơn trên Supabase',
+      dataset_name:
+        orders.length === 500
+          ? 'Bộ 500 đơn trên Supabase'
+          : `Bộ ${orders.length} đơn · 10 kho trên Database`,
       order_count: orders.length,
       package_count: packageCount,
       stop_mode: optimization.stopMode,
@@ -6530,6 +6542,9 @@ export class TripsService {
       hybrid_seed_count: optimization.hybridSeedCount,
       early_stop_patience: demoPatience,
       ...(demoStopMode === 'CONVERGENCE' ? { convergence_patience: demoPatience } : {}),
+      ...(demoStopMode === 'CONVERGENCE' && optimization.convergencePatienceSeconds != null
+        ? { convergence_patience_seconds: optimization.convergencePatienceSeconds }
+        : {}),
       planning_mode: optimization.planningMode,
     };
     let timeout = 90_000;
@@ -6712,7 +6727,12 @@ export class TripsService {
           }
         : {}),
       ...(resolvedDemoStopMode === 'CONVERGENCE'
-        ? { convergence_patience: settingsPatience }
+        ? {
+            convergence_patience: settingsPatience,
+            ...(effectiveSettings?.optimization.convergencePatienceSeconds != null
+              ? { convergence_patience_seconds: effectiveSettings.optimization.convergencePatienceSeconds }
+              : {}),
+          }
         : {}),
       hybrid_seed_count: effectiveSettings?.optimization.hybridSeedCount ?? 0,
       ...(policyOverrides ? { policy_overrides: policyOverrides } : {}),

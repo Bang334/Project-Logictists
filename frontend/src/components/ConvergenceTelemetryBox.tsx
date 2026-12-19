@@ -2,6 +2,13 @@ import { ClockCircleOutlined, TruckOutlined, WalletOutlined } from '@ant-design/
 import { useEarlyStopClock } from '../hooks/useEarlyStopClock';
 import { formatElapsedTime, isFinalizingSearch } from '../utils/optimizationJobProgress';
 
+const replanStopLabels: Readonly<Record<string, string>> = {
+  CONVERGED: 'Đã đủ thời gian chờ cải thiện',
+  SAFETY_LIMIT: 'Đã hết ngân sách tìm kiếm',
+  NO_MOVES: 'Không còn đơn đủ điều kiện để thử',
+  USER_STOP: 'Đã dừng theo yêu cầu',
+};
+
 interface Metrics {
   nowMs: number;
   searchRunning: boolean;
@@ -14,6 +21,7 @@ interface Metrics {
   orderCount?: number;
   cost?: number | null;
   costLabel?: string;
+  costSubLabel?: string;
   includesLateness?: boolean;
   lastImprovedSecAgo?: number | null;
   hasVerifiedSolution?: boolean;
@@ -23,7 +31,7 @@ interface Metrics {
 
 export function ConvergenceTelemetryBox({
   nowMs, searchRunning, phase, elapsedSec, stagnantSec, patienceSec,
-  activeRoutes, servedCount, orderCount, cost, costLabel, includesLateness, lastImprovedSecAgo, hasVerifiedSolution, stopReason,
+  activeRoutes, servedCount, orderCount, cost, costLabel, costSubLabel, includesLateness, lastImprovedSecAgo, hasVerifiedSolution, stopReason,
   useReportedClock = false,
 }: Metrics) {
   const hasClock = phase !== 'P1_CONSTRUCT' && phase !== 'CONSTRUCTION_HANDOFF'
@@ -57,6 +65,7 @@ export function ConvergenceTelemetryBox({
             : includesLateness ? 'Chưa có tổng chi phí gồm phạt trễ' : 'Chưa có chi phí vận hành'}
         </dd>
         {hasCost && <dd className="run-metric__hint">{costLabel ?? (includesLateness ? 'Chi phí gồm phạt trễ' : 'Chi phí vận hành')}</dd>}
+        {hasCost && costSubLabel && <dd className="run-metric__hint">{costSubLabel}</dd>}
         {served != null && (
           <dd className="run-metric__hint">
             {served.toLocaleString('vi-VN')}{total != null && ` / ${total.toLocaleString('vi-VN')}`} đơn đã xếp
@@ -72,7 +81,9 @@ export function ConvergenceTelemetryBox({
           <dt><ClockCircleOutlined aria-hidden="true" />Đồng hồ dừng sớm</dt>
           <dd>{seconds} / {limit} giây</dd>
           <dd className="run-metric__bar" aria-hidden="true"><span style={{ width: (seconds / limit) * 100 + '%' }} /></dd>
-          {frozen ? <dd className="run-metric__hint">Đã ngừng đếm</dd>
+          {frozen ? <dd className="run-metric__hint">
+            {(useReportedClock && stopReason && replanStopLabels[stopReason]) || 'Đã ngừng đếm'}
+          </dd>
             : useReportedClock && counter.elapsedSec >= limit ? <dd className="run-metric__hint">Đang chờ máy chủ xác nhận</dd>
             : !useReportedClock && hasVerifiedSolution && seconds < limit && (
               <dd className="run-metric__hint">Bắt đầu hoặc đặt lại khoảng {new Date(counter.startedAtMs).toLocaleTimeString('vi-VN')}</dd>

@@ -2522,7 +2522,7 @@ class ALNSFleetOptimizer:
                 formatted_stops = sync_route_stacking_unloads(formatted_stops, spatial_res)
             remaining_route_items.pop(v_idx, None)
             if not spatial_res.is_valid:
-                if polish_checkpoint is not None:
+                if polish_checkpoint is not None and not polish_checkpoint[1].unassigned_orders:
                     return polish_checkpoint[1]
                 rescued = (
                     self._rescue_spatial_failed_route(
@@ -2583,7 +2583,24 @@ class ALNSFleetOptimizer:
 
         # 3.5. Salvage unassigned orders to available empty vehicles
         if polish_checkpoint is not None and final_unassigned_ids:
-            return polish_checkpoint[1]
+            checkpoint_unassigned_sources = {
+                (
+                    self.order_by_id[u.order_id].source_order_id or u.order_id
+                    if u.order_id in self.order_by_id
+                    else u.order_id
+                )
+                for u in polish_checkpoint[1].unassigned_orders
+            }
+            final_unassigned_sources = {
+                (
+                    self.order_by_id[oid].source_order_id or oid
+                    if oid in self.order_by_id
+                    else oid
+                )
+                for oid in final_unassigned_ids
+            }
+            if len(final_unassigned_sources) > len(checkpoint_unassigned_sources):
+                return polish_checkpoint[1]
         if allow_route_salvage and final_unassigned_ids:
             used_v_indices = {
                 idx

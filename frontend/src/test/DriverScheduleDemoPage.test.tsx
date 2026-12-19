@@ -93,6 +93,39 @@ it('continues day two directly from an imported day-one snapshot without startin
   expect(localStorage.getItem('tms.driver-schedule-demo.v4.dispatcher')).toBeNull();
 });
 
+it('previews and queues ten demo orders for the same day-two optimization request', async () => {
+  const demoOrders = Array.from({ length: 10 }, (_, index) => {
+    const id = `DEMO-${String(index + 1).padStart(2, '0')}`;
+    return {
+      ...first.catalog[0], id, code: `N2-${id}`, pickup: 'Kho nhận mẫu', total_weight_kg: 12,
+      packages: [{ id: `${id}-pkg`, description: 'Kiện mẫu', length_cm: 30, width_cm: 20, height_cm: 10, weight_kg: 12 }],
+    };
+  });
+  const seed = { ...first, daily_dispatch: true, catalog: [], pending_order_ids: ['old-b'], demo_new_orders: demoOrders };
+  vi.mocked(tripsApi.replanDriverScheduleDemo).mockResolvedValueOnce({
+    ...seed, day: 2, snapshot_id: 'demo-day-2', demo_new_orders: [],
+  });
+  render(<DriverScheduleDemoPage embedded userId="dispatcher" continuation={{ days: [seed], closedThrough: 1, sourceJobId: 'source-job' }} />);
+  fireEvent.click(screen.getByRole('button', { name: /Demo đơn mới/ }));
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getAllByText(/N2-DEMO-/)).toHaveLength(10);
+  const firstOrder = within(dialog).getByText('N2-DEMO-01').closest('details')!;
+  expect(firstOrder).toHaveAttribute('open');
+  expect(within(firstOrder).getByText(/Kiện mẫu · 30 × 20 × 10 cm · 12 kg/)).toBeInTheDocument();
+  expect(tripsApi.replanDriverScheduleDemo).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Thêm 10 đơn' }));
+  expect(screen.getByText('11 đơn chờ xếp, gồm 10 đơn demo mới.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /Demo đơn mới/ }));
+  expect(await screen.findByRole('button', { name: 'Đã thêm' })).toBeDisabled();
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Close' }));
+  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 2.*10 đơn mới/ }));
+  expect(tripsApi.replanDriverScheduleDemo).toHaveBeenCalledWith(
+    { day: 2, previousSnapshotId: seed.snapshot_id, sourceJobId: 'source-job', addedOrderIds: demoOrders.map(order => order.id) },
+    expect.any(AbortSignal), expect.any(Function),
+  );
+  expect(await screen.findByText('Áp dụng lịch ngày 2')).toBeInTheDocument();
+});
+
 it('shows the balanced proposal and applies the displayed candidate number', async () => {
   const job = parseScheduleDemoJob({ id: 'balance-job', status: 'SUCCEEDED', candidates: [
     { number: 1, trip_count: 1, driver_count: 1, orders_day_one: 1, cost_vnd: 10000,

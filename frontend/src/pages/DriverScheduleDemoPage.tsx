@@ -61,7 +61,7 @@ function readProgress(key: string): DemoState | null {
     const days = (saved.days as unknown[]).map(parseScheduleDemo);
     const jobId = savedJobId(saved.jobId);
     if ((!days.length && !jobId) || days.some((day, index) => day.day !== index + 1)) return null;
-    const available = new Set(days[0]?.catalog.map(order => order.id));
+    const available = new Set([...(days[0]?.catalog ?? []), ...(days[0]?.demo_new_orders ?? [])].map(order => order.id));
     const selected = Array.isArray(saved.selected)
       ? [...new Set(saved.selected.filter((id): id is string => typeof id === 'string' && available.has(id)))] : [];
     const closedThrough = typeof saved.closedThrough === 'number' && Number.isInteger(saved.closedThrough)
@@ -157,6 +157,7 @@ export default function DriverScheduleDemoPage({
   const [pollAttempt, retryPoll] = useState(0);
   const [pollFailed, setPollFailed] = useState(false);
   const [proposal, setProposal] = useState<ScheduleDemoResult | null>(null);
+  const [demoNewOrdersOpen, setDemoNewOrdersOpen] = useState(false);
   const [replanJob, setReplanJob] = useState<ScheduleDemoReplanJob>();
   const [replanNotice, setReplanNotice] = useState<string | null>(null);
   const [sendingReplanStop, setSendingReplanStop] = useState(false);
@@ -191,6 +192,10 @@ export default function DriverScheduleDemoPage({
   const viewed = days.find(item => item.day === viewDay) ?? current;
   const lastDay = current?.daily_dispatch ? LAST_DAY : 5;
   const nextDay = current && current.day < lastDay ? current.day + 1 : null;
+  const demoNewOrders = nextDay === 2 ? current?.demo_new_orders ?? [] : [];
+  const demoNewOrderCount = demoNewOrders.filter(order => selected.includes(order.id)).length;
+  const stagedDemoCount = proposal ? 0 : demoNewOrderCount;
+  const canEditAddedOrders = !busy && (!state.replanJobId || !!proposal);
   const older = compareDays && days.find(item => item.day === compareDays.older);
   const newer = compareDays && days.find(item => item.day === compareDays.newer);
   const isProposalCompare = Boolean(proposal && current);
@@ -525,12 +530,25 @@ export default function DriverScheduleDemoPage({
     }));
   }
 
+  function stageDemoNewOrders(add: boolean) {
+    setError(null);
+    setProposal(null);
+    const ids = new Set(demoNewOrders.map(order => order.id));
+    setState(previous => ({
+      ...previous,
+      replanJobId: null,
+      selected: add ? [...new Set([...previous.selected, ...ids])] : previous.selected.filter(id => !ids.has(id)),
+    }));
+    setDemoNewOrdersOpen(false);
+  }
+
   const dayOptions = days.map(day => ({ value: day.day, label: `Ngày ${day.day}` }));
   const beforeHeaderLabel = `Lịch ngày ${beforeResult?.day ?? viewed?.day ?? 1}`;
   const afterHeaderLabel = isProposalCompare
     ? `Đề xuất ngày ${afterResult?.day}`
     : `Lịch ngày ${afterResult?.day}`;
   const economyCandidate = job?.candidates.find(candidate => candidate.comparison_role === 'ECONOMY');
+  const initialBatchOrderCount = job?.progress?.pool_order_count ?? input?.order_count;
   const RootTag = embedded ? 'section' : 'main';
 
   return (
@@ -545,7 +563,7 @@ export default function DriverScheduleDemoPage({
           {embedded ? (
             <h2 id="driver-demo-title" className="driver-demo__heading">
               {isContinuation ? 'Tiếp tục lịch từ ngày 1'
-                : source === 'database' ? 'Bộ 500 đơn demo từ database' : 'Demo lịch tài xế nhiều ngày'}
+                : source === 'database' ? (input ? `Bộ ${input.order_count} đơn demo từ database` : 'Bộ đơn demo từ database') : 'Demo lịch tài xế nhiều ngày'}
             </h2>
           ) : (
             <h1 id="driver-demo-title">Demo lịch tài xế</h1>
@@ -643,7 +661,7 @@ export default function DriverScheduleDemoPage({
                 {candidate.comparison_role === 'ECONOMY' && ' · Mốc tiết kiệm'}
                 {candidate.comparison_role === 'BALANCED' && ' · Cân bằng giờ lái'}
               </strong><small>{candidate.trip_count} chuyến · {candidate.driver_count} tài xế · dự kiến giao {candidate.orders_day_one} đơn trong ngày 1{candidate.transfer_order_count ? ` · ${candidate.transfer_order_count} đơn trung chuyển kho` : ''}</small>
-                {candidate.scheduled_order_count !== undefined && <small>Đã phân {candidate.scheduled_order_count}{input ? `/${input.order_count}` : ''} đơn trong đợt ngày 1</small>}
+                {candidate.scheduled_order_count !== undefined && <small>Đã lên lịch {candidate.scheduled_order_count}{initialBatchOrderCount != null ? `/${initialBatchOrderCount}` : ''} đơn của đợt ngày 1</small>}
                 {candidate.peak_driving_sec !== undefined && candidate.p90_driving_sec !== undefined && (
                   <small>Giờ lái cao nhất {formatDuration(candidate.peak_driving_sec)} · P90 {formatDuration(candidate.p90_driving_sec)}</small>
                 )}
@@ -725,7 +743,7 @@ export default function DriverScheduleDemoPage({
 
         <section className="driver-demo__stats" aria-label="Tổng quan đơn và lịch demo">
           <div><span><CheckCircleOutlined /> {completed ? 'Đã giao' : 'Dự kiến giao'} ngày {viewed.day}</span><strong>{dayCompletedCount}</strong><small>{viewed.completed_order_ids.length} đơn {completed ? 'đã giao' : 'dự kiến giao'} lũy kế</small></div>
-          {viewed.daily_dispatch ? <div><span><CalendarOutlined /> Đơn chờ phân</span><strong>{viewed.pending_order_ids?.length ?? 0}</strong><small>{viewed.orders.length - viewed.completed_order_ids.length - (viewed.pending_order_ids?.length ?? 0)} đơn đã phân, chờ giao</small></div>
+          {viewed.daily_dispatch ? <div><span><CalendarOutlined /> Đơn chờ phân</span><strong>{(viewed.pending_order_ids?.length ?? 0) + (viewed === current ? stagedDemoCount : 0)}</strong><small>{viewed.orders.length - viewed.completed_order_ids.length - (viewed.pending_order_ids?.length ?? 0)} đơn đã phân, chờ giao</small></div>
             : <div><span><CalendarOutlined /> {completed ? 'Đơn còn lại cuối ngày' : 'Dự kiến còn cuối ngày'}</span><strong>{viewed.orders.length - viewed.completed_order_ids.length}</strong><small>trong {viewed.orders.length} đơn của lượt</small></div>}
           <div><span><PlusOutlined /> Đơn mới ngày {viewed.day}</span><strong>{viewed.orders.length - (days[viewed.day - 2]?.orders.length ?? viewed.orders.length)}</strong><small>{viewed.orders.filter(order => !order.is_new).length} đơn · {viewed.package_count.toLocaleString('vi-VN')} kiện gốc</small></div>
           <div><span><HistoryOutlined /> {compare ? 'Đơn đổi lịch' : 'Chuyến chuyển tiếp'}</span><strong>{compare ? changes.filter(order => before.has(order.id)).length : viewed.plan.shifts.filter(shift => shift.locked).length}</strong><small>{compare ? `So sánh ${beforeHeaderLabel.toLowerCase()} và ${afterHeaderLabel.toLowerCase()}` : 'còn chạy ở đầu ngày'}</small></div>
@@ -818,7 +836,9 @@ export default function DriverScheduleDemoPage({
               <div className="driver-demo__dispatch-summary">
                 <h3>{isContinuation || current.catalog.length === 0 ? `Đơn chờ ngày ${nextDay}` : `Thêm đơn ngày ${nextDay}`}</h3>
                 <p>
-                  {isContinuation
+                  {stagedDemoCount > 0
+                    ? `${(current.pending_order_ids?.length ?? 0) + stagedDemoCount} đơn chờ xếp, gồm ${stagedDemoCount} đơn demo mới.`
+                    : isContinuation
                     ? `${current.pending_order_ids?.length ?? 0} đơn còn chờ từ đợt điều phối đã chọn.`
                     : current.daily_dispatch && current.catalog.length === 0
                     ? `${current.pending_order_ids?.length ?? 0} đơn đang chờ phân cho đợt ngày ${nextDay}.`
@@ -841,6 +861,11 @@ export default function DriverScheduleDemoPage({
                   </div>
                 )}
               </div>
+              {demoNewOrders.length > 0 && (
+                <Button icon={<PlusOutlined />} onClick={() => setDemoNewOrdersOpen(true)}>
+                  Demo đơn mới
+                </Button>
+              )}
               {current.catalog.length > 0 && (
                 <ul className="demo-order-list demo-order-list--inline">
                   {current.catalog.map(order => {
@@ -858,6 +883,39 @@ export default function DriverScheduleDemoPage({
                 </ul>
               )}
             </div>
+          )}
+
+          {demoNewOrders.length > 0 && (
+            <Modal open={demoNewOrdersOpen} title="Demo đơn mới · Ngày 2"
+              onCancel={() => setDemoNewOrdersOpen(false)} width={680}
+              footer={[
+                ...(demoNewOrderCount > 0 ? [
+                  <Button key="remove" disabled={!canEditAddedOrders} onClick={() => stageDemoNewOrders(false)}>Bỏ đơn demo</Button>,
+                ] : []),
+                <Button key="add" type="primary" disabled={!canEditAddedOrders || demoNewOrderCount === demoNewOrders.length}
+                  onClick={() => stageDemoNewOrders(true)}>
+                  {demoNewOrderCount === demoNewOrders.length ? 'Đã thêm' : `Thêm ${demoNewOrders.length} đơn`}
+                </Button>,
+              ]}>
+              <p>Thêm vào danh sách chờ để xếp cùng các đơn của ngày 2.</p>
+              <ul className="demo-order-catalog" aria-label="Các đơn phát sinh mẫu">
+                {demoNewOrders.map((order, orderIndex) => (
+                  <li key={order.id}>
+                    <details open={orderIndex === 0}>
+                      <summary><strong>{order.code}</strong> · {order.package_count} kiện · {order.total_weight_kg?.toLocaleString('vi-VN')} kg</summary>
+                      <p>Lấy tại {order.pickup} · Giao đến {order.destination}</p>
+                      <ul>
+                        {order.packages.map((pkg, index) => (
+                          <li key={pkg.id}>
+                            Kiện {index + 1} · {pkg.description} · {pkg.length_cm} × {pkg.width_cm} × {pkg.height_cm} cm · {pkg.weight_kg} kg
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  </li>
+                ))}
+              </ul>
+            </Modal>
           )}
 
             {compareDays && !isProposalCompare && <div className="demo-compare-picker">

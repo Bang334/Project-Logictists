@@ -752,6 +752,8 @@ def assign_residual_orders_dynamically(
     committed_by_origin: Dict[int, _CommittedOrderParts] = {}
     existing_orders_by_id: Dict[str, OrderPair] = {o.id: o for o in expanded_base_req.orders}
     for origin_idx, base_order in enumerate(base_request.orders):
+        if "::split:" in base_order.id:
+            continue
         src = base_order.source_order_id or base_order.id
         matched_parts = [
             o for o in expanded_base_req.orders if (o.source_order_id or o.id) == src and "::split:" in o.id
@@ -763,6 +765,8 @@ def assign_residual_orders_dynamically(
     required_sources = set(base_request.rolling_required_order_ids)
     candidates: List[Tuple[int, OrderPair]] = []
     for origin_idx, order in enumerate(base_request.orders):
+        if "::split:" in order.id:
+            continue
         src = order.source_order_id or order.id
         if src in served_sources:
             continue

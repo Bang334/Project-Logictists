@@ -1,4 +1,12 @@
 import axios from 'axios';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
+import {
+  ApplyDriverScheduleDemoDayDto,
+  ApplyDriverScheduleDemoDto,
+  ReplanDriverScheduleDemoDto,
+  StartDriverScheduleDemoDto,
+} from '../../src/trips/dto/replan-driver-schedule-demo.dto';
 import { buildCompanySeedCreateData } from '../../src/settings/settings.helpers';
 import { SettingsService } from '../../src/settings/settings.service';
 import { COMPANY_SETTING_DEFAULTS } from '../../src/settings/settings.types';
@@ -8,6 +16,15 @@ jest.mock('axios');
 
 describe('TripsService driver schedule demo settings', () => {
   afterEach(() => jest.clearAllMocks());
+
+  it('accepts ten demo addition codes and rejects duplicates', () => {
+    const addedOrderIds = Array.from({ length: 10 }, (_, index) => `DEMO-${String(index + 1).padStart(2, '0')}`);
+    const body = { day: 2, previousSnapshotId: 'dc488db1-eabe-483b-ad00-d5cb8af6594f', addedOrderIds };
+    expect(validateSync(plainToInstance(ReplanDriverScheduleDemoDto, body))).toHaveLength(0);
+    expect(validateSync(plainToInstance(ReplanDriverScheduleDemoDto, {
+      ...body, addedOrderIds: [...addedOrderIds, addedOrderIds[0]],
+    }))).toEqual(expect.arrayContaining([expect.objectContaining({ property: 'addedOrderIds' })]));
+  });
 
   it('forwards CONVERGENCE solver settings when earlyStopPatience is unset (legacy row migration)', async () => {
     const prisma = {
@@ -485,7 +502,147 @@ describe('TripsService.runDemoOptimization road geometry', () => {
       safety_limit_seconds: 3600,
       max_time_seconds: 3600,
     });
+    expect(sentPayload.convergence_patience_seconds).toBeUndefined();
     expect(sentPayload.time_budget_seconds).toBeUndefined();
     expect(response.searchBudgetSeconds).toBeNull();
+  });
+
+  it('forwards explicit convergencePatienceSeconds in demo, schedule demo, and database schedule endpoints', async () => {
+    (axios.post as jest.Mock).mockResolvedValue({
+      data: {
+        job_id: 'demo_3d_danang_complex',
+        solver_run_count: 1,
+        fully_served_candidate_count: 1,
+        stop_mode: 'CONVERGENCE',
+        candidates: [
+          {
+            rank: 1,
+            search_strategy: 'Hybrid',
+            solver_objective: 100,
+            is_best_found: true,
+            result: {
+              job_id: 'demo_3d_danang_complex',
+              package_contract_version: '1',
+              status: 'SUCCESS',
+              routes: [],
+              unassigned_orders: [],
+              total_distance_km: 120,
+              total_duration_minutes: 300,
+              total_cost_vnd: 2000000,
+              diagnostics: [],
+            },
+          },
+        ],
+      },
+    });
+
+    const dbOrders = Array.from({ length: 100 }, (_, i) => ({
+      payload: {
+        id: `ord-db-${i}`,
+        order_number: `DB-${i}`,
+        items: [{ id: `pkg-db-${i}-1` }, { id: `pkg-db-${i}-2` }],
+      },
+    }));
+    const mockPrisma = {
+      scheduleDemoOrder: {
+        findMany: jest.fn().mockResolvedValue(dbOrders),
+      },
+    };
+    const mockSettingsService = {
+      resolveEffectiveSettings: jest.fn().mockResolvedValue({
+        stacking: { enabled: true, ownerMode: 'ANY_CUSTOMER', maxTiers: 10, liftClearanceMm: 50, maxTopLoadPercent: 30 },
+        optimization: {
+          stopMode: 'CONVERGENCE',
+          earlyStopPatience: 3,
+          convergencePatienceSeconds: 40,
+          defaultSearchBudgetSeconds: 0,
+          maxTimeSeconds: 3600,
+          hybridSeedCount: 3,
+          dispatchPreparationMinutes: 20,
+          planningMode: 'ECONOMY',
+        },
+        costPenalty: {
+          fuelPricePerLiter: 23_500,
+          monthlyWorkingMinutes: 10_560,
+          workStartTime: '06:00',
+          workEndTime: '22:00',
+          deliveryGraceDays: 3,
+          lateDeliveryPenaltyValue: 200_000,
+        },
+      }),
+    };
+
+    const tripsService = new TripsService(
+      mockPrisma as never,
+      { getRoute: jest.fn() } as never,
+      {} as never,
+      {} as never,
+      mockSettingsService as never,
+    );
+
+    const dbMeta = await tripsService.requestDatabaseScheduleDemo();
+    expect(dbMeta).toMatchObject({
+      dataset_name: 'Bộ 100 đơn · 10 kho trên Database',
+      order_count: 100,
+      package_count: 200,
+      stop_mode: 'CONVERGENCE',
+      search_budget_sec: 0,
+      max_time_sec: 3600,
+    });
+
+    await tripsService.requestDatabaseScheduleDemo({ owner_id: 'u1', request_id: 'req-1' });
+    expect((axios.post as jest.Mock).mock.calls.at(-1)?.[1]).toMatchObject({
+      owner_id: 'u1',
+      request_id: 'req-1',
+      database_orders: expect.arrayContaining([expect.objectContaining({ id: 'ord-db-0' })]),
+      solver_settings: expect.objectContaining({
+        stop_mode: 'CONVERGENCE',
+        convergence_patience_seconds: 40,
+      }),
+    });
+
+    await tripsService.runDemoOptimization({ caseId: 'demo_3d_danang_complex' });
+    expect((axios.post as jest.Mock).mock.calls.at(-1)?.[1]).toMatchObject({
+      case_id: 'demo_3d_danang_complex',
+      stop_mode: 'CONVERGENCE',
+      convergence_patience_seconds: 40,
+    });
+  });
+
+  it('allows rolling_100_10_8 in DB replan and apply DTOs while keeping catalog datasetIds bounded', () => {
+    const validUuid = '11111111-1111-4111-8111-111111111111';
+    expect(
+      validateSync(
+        plainToInstance(ReplanDriverScheduleDemoDto, {
+          day: 2,
+          previousSnapshotId: validUuid,
+          addedOrderIds: [],
+          datasetId: 'rolling_100_10_8',
+        }),
+      ),
+    ).toHaveLength(0);
+    expect(
+      validateSync(
+        plainToInstance(ApplyDriverScheduleDemoDto, {
+          candidateNumber: 1,
+          datasetId: 'rolling_100_10_8',
+        }),
+      ),
+    ).toHaveLength(0);
+    expect(
+      validateSync(
+        plainToInstance(ApplyDriverScheduleDemoDayDto, {
+          datasetId: 'rolling_100_10_8',
+        }),
+      ),
+    ).toHaveLength(0);
+    expect(
+      validateSync(
+        plainToInstance(StartDriverScheduleDemoDto, {
+          requestId: validUuid,
+          datasetId: 'rolling_100_10_8',
+        }),
+      ),
+    ).not.toHaveLength(0);
   });
 });

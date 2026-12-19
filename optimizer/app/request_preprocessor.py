@@ -400,6 +400,7 @@ def _allocate_cargo_to_vehicles(
     fits_set_fn,
     min_bins_override: int = 1,
     demo_stacking: Optional[object] = None,
+    deadline: Optional[float] = None,
 ) -> Optional[List[Tuple[FleetVehicle, List[CargoItem]]]]:
     bins: List[Tuple[FleetVehicle, List[CargoItem]]] = sorted(
         [(v, []) for v in physical_vehicles],
@@ -471,7 +472,9 @@ def _allocate_cargo_to_vehicles(
                 used = sum(1 for _, b_items in active_bins if b_items)
                 return used >= min_bins_override
             visited += 1
-            if visited > state_budget:
+            if visited > state_budget or (
+                deadline is not None and (visited & 31) == 0 and time.perf_counter() >= deadline
+            ):
                 return False
 
             used_count = 0
@@ -570,16 +573,22 @@ def _allocate_cargo_to_vehicles(
                 b_items.pop()
                 bin_weights[idx] -= cargo.weight_kg
                 bin_areas[idx] -= cargo_area
-                if visited > state_budget:
+                if visited > state_budget or (
+                    deadline is not None and time.perf_counter() >= deadline
+                ):
                     return False
             return False
 
         if search(0):
             return [(v, list(b_items)) for v, b_items in active_bins if b_items], False
-        return None, visited > state_budget
+        return None, visited > state_budget or (
+            deadline is not None and time.perf_counter() >= deadline
+        )
 
     max_states = 50_000
     for vehicle_limit in range(min_vehicles, len(bins) + 1):
+        if deadline is not None and time.perf_counter() >= deadline:
+            return None
         # First try the tightest minimum-excess k-vehicle combination (e.g. 10T+8T or 8T+8T+8T)
         # with a bounded probe budget so we preserve larger trucks whenever geometry permits.
         tight_subset = _best_minimum_excess_vehicle_subset(
@@ -1037,6 +1046,7 @@ def split_orders_within_deadline(
             lambda items, vehicle: probe.cargo_set_fits_vehicle(items, vehicle) is True,
             min_bins_override=2 if force_split else 1,
             demo_stacking=request.demo_stacking,
+            deadline=deadline,
         )
         if not used_bins or len(used_bins) <= 1:
             new_orders.append(order)

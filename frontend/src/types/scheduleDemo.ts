@@ -11,6 +11,18 @@ export interface ScheduleDemoOrder {
   total_weight_kg?: number;
 }
 
+export interface ScheduleDemoNewOrder extends ScheduleDemoOrder {
+  pickup: string;
+  packages: {
+    id: string;
+    description: string;
+    length_cm: number;
+    width_cm: number;
+    height_cm: number;
+    weight_kg: number;
+  }[];
+}
+
 export type ScheduleDemoTransferRole = 'HANDOFF_OUT' | 'HANDOFF_IN';
 
 export interface ScheduleDemoStop {
@@ -126,6 +138,7 @@ export interface ScheduleDemoResult {
   drivers: { id: string; name: string }[];
   orders: ScheduleDemoOrder[];
   catalog: ScheduleDemoOrder[];
+  demo_new_orders?: ScheduleDemoNewOrder[];
   plan: ScheduleDemoPlan;
   completed_order_ids: string[];
   daily_dispatch?: boolean;
@@ -194,6 +207,8 @@ export interface ScheduleDemoProgress {
   max_restarts?: number;
   best_score?: number | null;
   best_operating_cost_vnd?: number | null;
+  day1_cost_vnd?: number | null;
+  future_cost_vnd?: number | null;
   initial_operating_cost_vnd?: number | null;
   lowest_operating_cost_vnd?: number | null;
   served_count?: number;
@@ -217,7 +232,6 @@ export const demoCostLabels = {
   overnight_allowance_vnd: 'Phụ cấp nghỉ đêm',
   cargo_holding_cost_vnd: 'Chi phí giữ hàng trên xe',
   late_delivery_penalty_vnd: 'Phạt giao trễ tính vào chi phí',
-  weight_balance_penalty_vnd: 'Điểm phạt mất cân bằng tải quy đổi',
   transfer_fee_vnd: 'Phí trung chuyển qua kho',
   split_fee_vnd: 'Phí tách đơn / chia kiện',
 };
@@ -317,6 +331,8 @@ export function parseScheduleDemoProgress(value: unknown): ScheduleDemoProgress 
     max_restarts: typeof value.max_restarts === 'number' && Number.isFinite(value.max_restarts) ? value.max_restarts : undefined,
     best_score: typeof value.best_score === 'number' && Number.isFinite(value.best_score) ? value.best_score : null,
     best_operating_cost_vnd: parseOperatingCost(value.best_operating_cost_vnd),
+    day1_cost_vnd: parseOperatingCost(value.day1_cost_vnd),
+    future_cost_vnd: parseOperatingCost(value.future_cost_vnd),
     initial_operating_cost_vnd: parseOperatingCost(value.initial_operating_cost_vnd),
     lowest_operating_cost_vnd: parseOperatingCost(value.lowest_operating_cost_vnd),
     served_count: typeof value.served_count === 'number' && Number.isFinite(value.served_count) ? value.served_count : undefined,
@@ -415,6 +431,14 @@ const isOrder = (item: unknown): item is ScheduleDemoOrder =>
   (item.total_weight_kg === undefined || item.total_weight_kg === null ||
     (typeof item.total_weight_kg === 'number' && Number.isFinite(item.total_weight_kg) && item.total_weight_kg >= 0));
 
+const isNewOrder = (item: unknown): item is ScheduleDemoNewOrder =>
+  isRecord(item) && isOrder(item) && nonempty(item.pickup) &&
+  Array.isArray(item.packages) && item.packages.length === item.package_count &&
+  item.packages.every(pkg => isRecord(pkg) && nonempty(pkg.id) && nonempty(pkg.description) &&
+    [pkg.length_cm, pkg.width_cm, pkg.height_cm, pkg.weight_kg].every(
+      value => typeof value === 'number' && Number.isFinite(value) && value > 0,
+    )) && new Set(item.packages.map(pkg => pkg.id)).size === item.packages.length;
+
 export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
   if (!isRecord(value) || !seconds(value.day) || value.day < 1 || value.day > 7 ||
       !nonempty(value.snapshot_id) ||
@@ -426,8 +450,13 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
   const drivers = value.drivers as unknown[];
   const orders = value.orders as unknown[];
   const catalog = value.catalog as unknown[];
+  const demoNewOrders = value.demo_new_orders ?? [];
   if (!drivers.length || !drivers.every(isDriver) || !orders.length || !orders.every(isOrder) || !catalog.every(isOrder)) {
     throw new Error('Dữ liệu đơn hoặc tài xế mẫu không hợp lệ.');
+  }
+  if (!Array.isArray(demoNewOrders) || !demoNewOrders.every(isNewOrder)
+    || new Set(demoNewOrders.map(item => item.id)).size !== demoNewOrders.length) {
+    throw new Error('Danh sách đơn phát sinh demo không hợp lệ.');
   }
   const driverIds = new Set(drivers.map(item => item.id));
   const orderIds = new Set(orders.map(item => item.id));
@@ -655,7 +684,7 @@ export function parseScheduleDemo(value: unknown): ScheduleDemoResult {
     ...(nonempty(value.dataset_id) ? { dataset_id: value.dataset_id } : {}),
     dataset_name: value.dataset_name, package_count: value.package_count,
     replan_candidate_count: value.replan_candidate_count, drivers,
-    orders: normalizedOrders, catalog: normalizedCatalog,
+    orders: normalizedOrders, catalog: normalizedCatalog, demo_new_orders: demoNewOrders,
     plan: {
       shifts: normalizedShifts,
       ...(normalizedHandoffs ? { handoffs: normalizedHandoffs } : {}),

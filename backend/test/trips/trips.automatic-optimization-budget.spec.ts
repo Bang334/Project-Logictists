@@ -1019,7 +1019,7 @@ describe('TripsService automatic optimization search budget', () => {
       expect(rollingPayload).toMatchObject({
         stop_mode: 'CONVERGENCE',
         use_savings_initialization: true,
-        convergence_patience_seconds: 80,
+        convergence_patience_seconds: 40,
       });
       expect(rollingPayload).not.toHaveProperty('construction_patience_seconds');
       expect(rollingPayload).not.toHaveProperty('max_time_seconds');
@@ -1054,6 +1054,68 @@ describe('TripsService automatic optimization search budget', () => {
       expect(sizing.mock.calls.at(-1)?.[4]).toMatchObject({
         routingProvider: 'VALHALLA',
         roadMatrix: expect.objectContaining({ durationsSeconds: expect.any(Array) }),
+      });
+
+      // Fleets > 16 physical vehicles default to 80s auto patience; explicit settings override wins.
+      const largeFleetPrisma = {
+        ...rollingPrisma,
+        vehicle: {
+          findMany: jest.fn().mockResolvedValue([
+            vehicle,
+            ...Array.from({ length: 16 }, (_, i) => ({
+              ...vehicle,
+              id: `veh-${i + 2}`,
+              plateNumber: `51A-100${i + 2}`,
+            })),
+          ]),
+        },
+        driver: {
+          findMany: jest.fn().mockResolvedValue([
+            driver,
+            ...Array.from({ length: 16 }, (_, i) => ({ ...driver, id: `drv-${i + 2}` })),
+          ]),
+        },
+      };
+      sizing.mockReturnValueOnce({ estimatedOrderCount: 1, orderIds: [order.id] });
+      axiosPost.mockResolvedValueOnce({ data: firstOnly });
+      await new TripsService(largeFleetPrisma as never, mapbox as never, {} as never, {} as never)
+        .executeAutomaticOptimization(user, { idempotencyKey: 'rolling-large', branchId, rollingDispatch: true });
+      expect(axiosPost.mock.calls.at(-1)?.[1]).toMatchObject({
+        stop_mode: 'CONVERGENCE',
+        convergence_patience_seconds: 80,
+      });
+
+      const customPatienceSettings = {
+        resolveEffectiveSettings: jest.fn().mockResolvedValue({
+          policyVersion: 'company:v20',
+          stacking: { enabled: true, ownerMode: 'ANY_CUSTOMER', maxTiers: 10, liftClearanceMm: 50, maxTopLoadPercent: 30 },
+          optimization: {
+            stopMode: 'CONVERGENCE',
+            earlyStopPatience: 3,
+            convergencePatienceSeconds: 55,
+            defaultSearchBudgetSeconds: 0,
+            maxTimeSeconds: 3600,
+            hybridSeedCount: 3,
+            planningMode: 'ECONOMY',
+            dispatchPreparationMinutes: 20,
+          },
+          costPenalty: {
+            fuelPricePerLiter: 23_500,
+            monthlyWorkingMinutes: 10_560,
+            workStartTime: '06:00',
+            workEndTime: '22:00',
+            deliveryGraceDays: 3,
+            lateDeliveryPenaltyValue: 200_000,
+          },
+        }),
+      };
+      sizing.mockReturnValueOnce({ estimatedOrderCount: 1, orderIds: [order.id] });
+      axiosPost.mockResolvedValueOnce({ data: firstOnly });
+      await new TripsService(rollingPrisma as never, mapbox as never, {} as never, {} as never, customPatienceSettings as never)
+        .executeAutomaticOptimization(user, { idempotencyKey: 'rolling-custom', branchId, rollingDispatch: true });
+      expect(axiosPost.mock.calls.at(-1)?.[1]).toMatchObject({
+        stop_mode: 'CONVERGENCE',
+        convergence_patience_seconds: 55,
       });
     } finally {
       sizing.mockRestore();

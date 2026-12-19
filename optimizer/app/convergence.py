@@ -14,6 +14,7 @@ StopReason = Literal[
     "USER_STOP",
     "CANCELLED",
     "SAFETY_LIMIT",
+    "NO_MOVES",
     "PROVEN_OPTIMAL",
     "INFEASIBLE",
     "ERROR",
@@ -173,6 +174,8 @@ def resolve_convergence_policy(
 
     if requested_min_explore_seconds is not None:
         effective_raw_explore = max(0.5, float(requested_min_explore_seconds))
+    elif requested_patience_seconds is not None:
+        effective_raw_explore = min(raw_min_explore, max(1.0, float(requested_patience_seconds)))
     else:
         effective_raw_explore = raw_min_explore
 

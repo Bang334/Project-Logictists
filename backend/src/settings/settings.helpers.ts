@@ -33,11 +33,18 @@ function resolveOptimizationSettingsFromRow(
       : rawPatience != null && rawPatience > 0
         ? rawPatience
         : fallback.earlyStopPatience || DEFAULT_CONVERGENCE_PATIENCE;
+  const convergencePatienceSeconds =
+    stopMode === 'FIXED_CEILING'
+      ? null
+      : (row?.convergencePatienceSeconds !== undefined
+          ? row.convergencePatienceSeconds
+          : (fallback.convergencePatienceSeconds ?? null));
   const defaultSearchBudgetSeconds =
     stopMode === 'FIXED_CEILING' ? deriveSearchBudgetSeconds(maxTimeSeconds) : 0;
   return {
     stopMode,
     earlyStopPatience,
+    convergencePatienceSeconds,
     defaultSearchBudgetSeconds,
     maxTimeSeconds,
     hybridSeedCount: row?.hybridSeedCount ?? fallback.hybridSeedCount,
@@ -287,6 +294,12 @@ export function mergeOptimizationSettings(
         : before.earlyStopPatience > 0
           ? before.earlyStopPatience
           : DEFAULT_CONVERGENCE_PATIENCE;
+  const convergencePatienceSeconds =
+    stopMode === 'FIXED_CEILING'
+      ? null
+      : incoming?.convergencePatienceSeconds !== undefined
+        ? incoming.convergencePatienceSeconds
+        : (before.convergencePatienceSeconds ?? null);
   const defaultSearchBudgetSeconds =
     stopMode === 'FIXED_CEILING' ? deriveSearchBudgetSeconds(maxTimeSeconds) : 0;
   return {
@@ -294,6 +307,7 @@ export function mergeOptimizationSettings(
     ...(incoming ?? {}),
     stopMode,
     earlyStopPatience,
+    convergencePatienceSeconds,
     maxTimeSeconds,
     defaultSearchBudgetSeconds,
   };
@@ -322,6 +336,16 @@ export function assertSettingsInvariants(params: {
     throw new BadRequestException({
       code: 'INVALID_EARLY_STOP_PATIENCE',
       message: 'Ngưỡng kiên nhẫn hội tụ phải nằm trong khoảng 1 đến 50',
+    });
+  }
+  if (
+    optimization.stopMode === 'CONVERGENCE' &&
+    optimization.convergencePatienceSeconds != null &&
+    (optimization.convergencePatienceSeconds < 5 || optimization.convergencePatienceSeconds > 600)
+  ) {
+    throw new BadRequestException({
+      code: 'INVALID_CONVERGENCE_PATIENCE_SECONDS',
+      message: 'Trần dừng sớm ALNS phải nằm trong khoảng 5 đến 600 giây',
     });
   }
   if (parseTimeToMinutes(costPenalty.workStartTime) >= parseTimeToMinutes(costPenalty.workEndTime)) {
@@ -407,6 +431,7 @@ export function buildCompanySeedCreateData(
     hybridSeedCount: d.optimization.hybridSeedCount,
     planningMode: d.optimization.planningMode,
     earlyStopPatience: d.optimization.earlyStopPatience,
+    convergencePatienceSeconds: d.optimization.convergencePatienceSeconds ?? null,
     dispatchPreparationMinutes: d.optimization.dispatchPreparationMinutes,
     unassignedOrderPenaltyVnd: null,
     maxRoutesPerDay: null,

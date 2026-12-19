@@ -31,6 +31,12 @@ export function getOptimizationSearchPhase(phase?: string | null) {
         title: 'ALNS · Cải thiện phương án',
         detail: 'Thử gỡ và chèn lại một nhóm đơn để cải thiện phương án, có kiểm tra lịch và xếp dỡ.',
       };
+    case 'CROSS_SEED_RECOMBINATION':
+      return {
+        step: 3,
+        title: 'CP-SAT & Hungarian · Ghép tuyến và phân công tài xế',
+        detail: 'Thử ghép các tuyến từ những lượt tìm kiếm và đối chiếu phương án với kết quả tốt nhất của ALNS.',
+      };
     default:
       return undefined;
   }
@@ -78,7 +84,9 @@ export function buildOptimizationProgressView({
   }
   if (status === 'PENDING') title = 'Đang chờ xử lý';
   if (status === 'RETRYING') title = 'Đang chờ chạy lại sau lỗi tạm thời';
-  if (status === 'STOP_REQUESTED' || progress?.details.stopRequested) title = 'Đang chốt phương án để lưu';
+  if ((status === 'STOP_REQUESTED' || progress?.details.stopRequested) && phase !== 'CROSS_SEED_RECOMBINATION') {
+    title = 'Đang chốt phương án để lưu';
+  }
   if (status === 'CANCEL_REQUESTED') title = 'Đang hủy tối ưu';
   return { step, title, detail: searchPhase?.title === title ? searchPhase.detail : undefined };
 }

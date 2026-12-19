@@ -1,5 +1,6 @@
 import { validationException } from './orders/validation-errors';
 import { NestFactory } from '@nestjs/core';
+import { json, urlencoded } from 'express';
 import { AppModule } from './app.module';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { CorrelationIdInterceptor } from './common/interceptors/correlation-id.interceptor';
@@ -9,6 +10,8 @@ import { ConfiguredIoAdapter } from './events/configured-io.adapter';
 async function bootstrap() {
   const logger = new Logger('TMS_Bootstrap');
   const app = await NestFactory.create(AppModule);
+  app.use(json({ limit: '15mb' }));
+  app.use(urlencoded({ extended: true, limit: '15mb' }));
 
   if (!process.env.VALHALLA_URL?.trim() && !process.env.MAPBOX_ACCESS_TOKEN) {
     logger.warn('Chưa cấu hình VALHALLA_URL hoặc MAPBOX_ACCESS_TOKEN; tính năng tính tuyến/ma trận đường bộ sẽ không khả dụng.');

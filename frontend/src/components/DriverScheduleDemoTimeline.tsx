@@ -338,6 +338,10 @@ function stopMarkerToneClass(stop: Pick<ScheduleDemoStop, 'stop_type' | 'transfe
   return stopToneClass(stop);
 }
 
+function matchesOrderSearch(stop: NormalizedStop, query: string): boolean {
+  return query.length > 0 && stop.orderCode.toLocaleLowerCase('vi').includes(query);
+}
+
 function StopHoverContent({
   stop,
   shift,
@@ -557,6 +561,7 @@ function TimelineTrack({
   variant,
   versionLabel,
   emphasizedOrderIds,
+  orderQuery,
   onSelectShift,
   onHoverBar,
   onHoverStop,
@@ -575,6 +580,7 @@ function TimelineTrack({
   variant: 'single' | 'past' | 'before' | 'after';
   versionLabel: string;
   emphasizedOrderIds: Set<string>;
+  orderQuery: string;
   onSelectShift: (shift: ScheduleDemoShift, variant: 'single' | 'past' | 'before' | 'after') => void;
   onHoverBar: (event: MouseEvent<HTMLButtonElement>, shift: ScheduleDemoShift, versionLabel: string, diffBadge?: string) => void;
   onHoverStop: (event: MouseEvent<HTMLSpanElement>, stop: NormalizedStop, shift: ScheduleDemoShift, versionLabel: string, statusBadge?: string) => void;
@@ -786,6 +792,7 @@ function TimelineTrack({
                 const mLeft = ((stopStart - clippedStart) / barDuration) * 100;
                 const mWidth = Math.max(1.4, ((stopEnd - stopStart) / barDuration) * 100);
                 const isEmphasized = variant !== 'past' && emphasizedOrderIds.has(stop.order_id);
+                const matchesSearch = matchesOrderSearch(stop, orderQuery);
                 const isA1 = committedA1 !== undefined &&
                   stop.order_id === committedA1.order_id &&
                   stop.stop_type === committedA1.stop_type &&
@@ -808,7 +815,10 @@ function TimelineTrack({
                       stop.splitPart ? 'is-split' : '',
                       isEmphasized ? 'is-emphasized' : '',
                       isA1 ? 'is-a1' : '',
+                      matchesSearch ? 'is-order-match' : '',
                     ].filter(Boolean).join(' ')}
+                    role={matchesSearch ? 'img' : undefined}
+                    aria-label={matchesSearch ? `${stop.orderCode} · ${stopActionLabel(stop)}` : undefined}
                     style={{ left: `${mLeft}%`, width: `${Math.min(100 - mLeft, mWidth)}%` }}
                     onMouseEnter={event => {
                       event.stopPropagation();
@@ -853,6 +863,7 @@ function DriverItineraryColumn({
   shifts,
   orders,
   emphasizedOrderIds,
+  orderQuery,
   checkpointSec,
   handoffByOrder,
   driverNames,
@@ -865,6 +876,7 @@ function DriverItineraryColumn({
   shifts: ScheduleDemoShift[];
   orders: Map<string, ScheduleDemoOrder>;
   emphasizedOrderIds: Set<string>;
+  orderQuery: string;
   checkpointSec: number | null;
   handoffByOrder: ReadonlyMap<string, ScheduleDemoHandoff>;
   driverNames: ReadonlyMap<string, string>;
@@ -1010,6 +1022,7 @@ function DriverItineraryColumn({
                                       className={[
                                         isChanged ? 'is-changed' : '',
                                         stop.transfer_role ? 'is-transfer-stop' : '',
+                                        matchesOrderSearch(stop, orderQuery) ? 'is-order-match' : '',
                                       ].filter(Boolean).join(' ') || undefined}
                                     >
                                       <span className={`demo-tl-stop-pill ${stopMarkerToneClass(stop)}`}>
@@ -1424,12 +1437,13 @@ function DriverScheduleDemoTimeline({
   const effectiveFilter: DriverFilterMode = !compareMode && filterMode === 'CHANGED' ? 'ALL' : filterMode;
 
   const focusedNormalizedCode = focusedOrderCode?.trim().toLocaleLowerCase('vi') ?? null;
+  const orderQuery = search.trim().toLocaleLowerCase('vi');
   const isStrictFocusedOrder = Boolean(
-    focusedOrderId && focusedNormalizedCode && search.trim().toLocaleLowerCase('vi') === focusedNormalizedCode,
+    focusedOrderId && focusedNormalizedCode && orderQuery === focusedNormalizedCode,
   );
 
   const filteredDrivers = useMemo(() => {
-    const q = search.trim().toLocaleLowerCase('vi');
+    const q = orderQuery;
     return enrichedDrivers
       .filter(driver => {
         if (effectiveFilter === 'SPLIT' && !driver.splitLabels.length) return false;
@@ -1455,7 +1469,9 @@ function DriverScheduleDemoTimeline({
         }
         return a.name.localeCompare(b.name, 'vi');
       });
-  }, [enrichedDrivers, effectiveFilter, search, compareMode, isStrictFocusedOrder, focusedOrderId]);
+  }, [enrichedDrivers, effectiveFilter, orderQuery, compareMode, isStrictFocusedOrder, focusedOrderId]);
+  const hasOrderMatches = orderQuery.length > 0
+    && filteredDrivers.some(driver => [...driver.orderCodes].some(code => code.includes(orderQuery)));
 
   const toggleExpand = (driverId: string) => {
     setExpandedDriverIds(prev => {
@@ -1595,6 +1611,7 @@ function DriverScheduleDemoTimeline({
       )}
 
       <ul className="demo-tl-legend" aria-label="Chú giải sơ đồ lịch tài xế">
+        {hasOrderMatches && <li><span className="demo-tl-swatch is-order-match" />Mốc của đơn đang tra</li>}
         <li><span className="demo-tl-swatch is-route" />Chuyến di chuyển</li>
         <li><span className="demo-tl-swatch is-pickup" />Lấy hàng</li>
         <li><span className="demo-tl-swatch is-delivery" />Giao hàng</li>
@@ -1821,6 +1838,7 @@ function DriverScheduleDemoTimeline({
                                           variant={variant}
                                           versionLabel={label}
                                           emphasizedOrderIds={emphasizedOrderIds}
+                                          orderQuery={orderQuery}
                                           onSelectShift={(clickedShift, clickedVariant) => openShiftComparison(driver, clickedShift, clickedVariant)}
                                           onHoverBar={handleHoverBar}
                                           onHoverStop={handleHoverStop}
@@ -1873,6 +1891,7 @@ function DriverScheduleDemoTimeline({
                                   shifts={kind === 'same' ? driver.secondary : driver.primary}
                                   orders={orders}
                                   emphasizedOrderIds={kind === 'changed' ? emphasizedOrderIds : unchangedOrderIds}
+                                  orderQuery={orderQuery}
                                   checkpointSec={checkpointSec}
                                   minDay={startDay}
                                   maxDayLimit={endDay}
@@ -1891,6 +1910,7 @@ function DriverScheduleDemoTimeline({
                                     shifts={driver.secondary}
                                     orders={orders}
                                     emphasizedOrderIds={emphasizedOrderIds}
+                                    orderQuery={orderQuery}
                                     checkpointSec={checkpointSec}
                                     minDay={startDay}
                                     maxDayLimit={endDay}
@@ -1908,6 +1928,7 @@ function DriverScheduleDemoTimeline({
                               shifts={driver.primary}
                               orders={orders}
                               emphasizedOrderIds={emphasizedOrderIds}
+                              orderQuery={orderQuery}
                               checkpointSec={checkpointSec}
                               handoffByOrder={activeHandoffByOrder}
                               driverNames={driverNames}

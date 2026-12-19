@@ -22,6 +22,15 @@ beforeAll(() => {
 afterEach(cleanup);
 
 describe('DemoOptimizationProgressCard', () => {
+  it.each(['RUNNING', 'STOP_REQUESTED'] as const)('hiện CP-SAT và Hungarian theo pha backend (%s)', (status) => {
+    render(<DemoOptimizationProgressCard caseName="Demo" status={status} progress={{
+      elapsed_sec: 60, search_budget_sec: 0, max_time_sec: 300, step_index: 1,
+      progress_percent: 62, stage_title: 'Đang tìm', stage_detail: '',
+      phase: 'CROSS_SEED_RECOMBINATION', has_verified_solution: true,
+    }} />);
+    expect(screen.getByRole('status')).toHaveTextContent('CP-SAT & Hungarian');
+  });
+
   it('dùng số chuyến và chi phí của cùng phương án trên cả hai màn demo', () => {
     const progress = {
       elapsed_sec: 60, search_budget_sec: 0, max_time_sec: 300, step_index: 1,

@@ -1022,7 +1022,6 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
       { header: 'Tỉnh đi qua', key: 'provinces', width: 30 },
       { header: 'Phí đường (VND)', key: 'toll', width: 20 },
       { header: 'Phụ cấp qua đêm (VND)', key: 'overnight', width: 24 },
-      { header: 'Phạt lệch tải (VND)', key: 'balance', width: 22 },
       { header: 'Giờ nghỉ bắt buộc', key: 'rest', width: 54 },
     ];
     for (const candidate of candidates) {
@@ -1053,7 +1052,6 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
           provinces: route.province_hops?.join(' → '),
           toll: route.cost?.toll_cost_vnd,
           overnight: route.cost?.overnight_allowance_vnd,
-          balance: route.cost?.weight_balance_penalty_vnd,
           rest: route.rest_breaks?.map(breakEntry =>
             `${formatRestTime(breakEntry.start_time_sec)}–${formatRestTime(breakEntry.end_time_sec)}`,
           ).join('\n'),

@@ -1,4 +1,5 @@
 import { demoScenarios, demoCases } from '../demoScenarios';
+import type { DemoCaseSummaryUI } from '../types';
 import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import axios from 'axios';
@@ -149,6 +150,30 @@ const DEMO_CUSTOM_JSON_SCOPE = 'demo:custom-json';
 const DEMO_CASE_PREFIX = 'demo:case:';
 const DATABASE_DEMO_SCOPE = 'demo:database-500';
 const ROLLING_500_20_30_DEMO_SCOPE = 'demo:dataset:rolling_500_20_30';
+const LEGACY_512_DEMO_CASE: DemoCaseSummaryUI = {
+  id: 'db_legacy_512_orders_demo',
+  filename: 'db_legacy_512_orders_demo.json',
+  name: 'Bộ 512 đơn xuất từ DB cũ (toàn quốc)',
+  category: 'REAL_DATA',
+  category_name: 'Dữ liệu thực tế doanh nghiệp',
+  description: 'Bộ 512 đơn cũ đã xuất ra tệp riêng (32 xe, 30 tài xế, 2.554 kiện) để chạy demo độc lập ngoài database.',
+  orders_count: 512,
+  vehicles_count: 32,
+  drivers_count: 30,
+  total_weight_kg: 174927,
+  total_volume_cbm: 1422.5,
+  suggested_time_limit_sec: 80,
+  supports_stacking: true,
+};
+const allDemoScenarios = [
+  ...demoScenarios,
+  {
+    summary: LEGACY_512_DEMO_CASE,
+    request: { orders: [], vehicles: [], drivers: [], max_time_seconds: 80 },
+    useServerCatalog: true,
+  },
+];
+const allDemoCases: DemoCaseSummaryUI[] = [...demoCases, LEGACY_512_DEMO_CASE];
 
 function RouteDetails({ route, render }: { route: OptimizedRouteUI; render: (route: OptimizedRouteUI) => React.ReactNode }) {
   return <>{render(route)}</>;
@@ -960,7 +985,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   };
 
   const startDemoOptimization = async () => {
-    const selectedDemo = demoScenarios.find(demo => demo.summary.id === selectedDemoCaseId);
+    const selectedDemo = allDemoScenarios.find(demo => demo.summary.id === selectedDemoCaseId);
     if (!isCustomDemoUpload && !selectedDemo) {
       message.warning('Vui lòng chọn kịch bản demo');
       return;
@@ -1013,7 +1038,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       setOptimization(res.data);
       const caseName = isCustomDemoUpload
         ? customDemoFileName || 'JSON tùy chỉnh'
-        : (demoCases.find((c) => c.id === selectedDemoCaseId)?.name || selectedDemoCaseId);
+        : (allDemoCases.find((c) => c.id === selectedDemoCaseId)?.name || selectedDemoCaseId);
       message.success(`Đã tối ưu thành công kịch bản: ${caseName}`);
     } catch (err: any) {
       if (demoRunAbortRef.current !== controller) return;
@@ -1318,7 +1343,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     if (pageMode !== 'DEMO') return null;
     const rawDataset = isCustomDemoUpload
       ? customDemoJson
-      : (demoScenarios.find((d) => d.summary.id === selectedDemoCaseId)?.request as any);
+      : (allDemoScenarios.find((d) => d.summary.id === selectedDemoCaseId)?.request as any);
     return mapDemoDatasetToPreDispatchResources(rawDataset);
   }, [pageMode, isCustomDemoUpload, customDemoJson, selectedDemoCaseId]);
 
@@ -3126,9 +3151,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
 
   const scopeSelectOptions = useMemo(() => {
     const demoGroupOptions = [
-      { value: DATABASE_DEMO_SCOPE, label: 'Bộ demo 500 đơn từ database' },
+      { value: DATABASE_DEMO_SCOPE, label: 'Bộ demo 100 đơn từ database (10 kho · 8 tài xế)' },
       { value: ROLLING_500_20_30_DEMO_SCOPE, label: 'Bộ demo cuốn chiếu 500 đơn · 20 kho (30 xe/tài xế)' },
-      ...demoCases.map((c) => ({
+      ...allDemoCases.map((c) => ({
         value: `${DEMO_CASE_PREFIX}${c.id}`,
         label: `🧪 Demo: ${c.name} (${c.orders_count} đơn · ${c.vehicles_count} xe)`,
       })),
@@ -3425,7 +3450,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       {pageMode === 'DEMO' && (
         <DemoScenarioControlCard
           embeddedInHeader
-          cases={demoCases}
+          cases={allDemoCases}
           loadingCases={false}
           selectedCaseId={selectedDemoCaseId}
           onSelectCaseId={(caseId) => changeScopeSelection(`${DEMO_CASE_PREFIX}${caseId}`)}
@@ -3498,7 +3523,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           caseName={
             isCustomDemoUpload
               ? customDemoFileName || 'JSON tùy chỉnh'
-              : (demoCases.find((c) => c.id === selectedDemoCaseId)?.name || selectedDemoCaseId)
+              : (allDemoCases.find((c) => c.id === selectedDemoCaseId)?.name || selectedDemoCaseId)
           }
           progress={demoProgress}
           status={demoCanceling ? 'CANCEL_REQUESTED' : demoStopping ? 'STOP_REQUESTED' : 'RUNNING'}
@@ -3512,12 +3537,12 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           ordersCount={
             isCustomDemoUpload
               ? (Array.isArray(customDemoJson?.orders) ? customDemoJson.orders.length : undefined)
-              : demoCases.find((c) => c.id === selectedDemoCaseId)?.orders_count
+              : allDemoCases.find((c) => c.id === selectedDemoCaseId)?.orders_count
           }
           vehiclesCount={
             isCustomDemoUpload
               ? (Array.isArray(customDemoJson?.vehicles) ? customDemoJson.vehicles.length : undefined)
-              : demoCases.find((c) => c.id === selectedDemoCaseId)?.vehicles_count
+              : allDemoCases.find((c) => c.id === selectedDemoCaseId)?.vehicles_count
           }
           isStopping={demoStopping}
           isCanceling={demoCanceling}
@@ -3612,11 +3637,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     </span>
                     <span style={{ fontSize: 12, color: '#3b82f6', fontWeight: 600 }}>đơn</span>
                   </div>
-                  <div style={{ marginTop: 8 }}>
-                    <Tag color="blue" style={{ margin: 0, fontSize: 11, borderRadius: 4, padding: '1px 8px' }}>
-                      Chờ điều phối
-                    </Tag>
-                  </div>
                 </div>
                 <div
                   style={{
@@ -3662,11 +3682,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                       {counts.packages}
                     </span>
                     <span style={{ fontSize: 12, color: '#9333ea', fontWeight: 600 }}>kiện</span>
-                  </div>
-                  <div style={{ marginTop: 8 }}>
-                    <Tag color="purple" style={{ margin: 0, fontSize: 11, borderRadius: 4, padding: '1px 8px' }}>
-                      Tổng kiện con
-                    </Tag>
                   </div>
                 </div>
                 <div
@@ -3714,11 +3729,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                     </span>
                     <span style={{ fontSize: 12, color: '#16a34a', fontWeight: 600 }}>xe tải</span>
                   </div>
-                  <div style={{ marginTop: 8 }}>
-                    <Tag color={counts.vehicles ? 'success' : 'warning'} style={{ margin: 0, fontSize: 11, borderRadius: 4, padding: '1px 8px' }}>
-                      {counts.vehicles ? 'Đã xác nhận tại kho, đủ số đo cửa' : 'Kiểm tra xác nhận tại kho và số đo cửa'}
-                    </Tag>
-                  </div>
                 </div>
                 <div
                   style={{
@@ -3764,11 +3774,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                       {driverCountError ? '—' : counts.drivers}
                     </span>
                     <span style={{ fontSize: 12, color: '#d97706', fontWeight: 600 }}>tài xế</span>
-                  </div>
-                  <div style={{ marginTop: 8 }}>
-                    <Tag color="warning" style={{ margin: 0, fontSize: 11, borderRadius: 4, padding: '1px 8px' }}>
-                      {driverCountError ? 'Chưa tải được' : 'Trong ca lúc bắt đầu'}
-                    </Tag>
                   </div>
                 </div>
                 <div
@@ -3818,7 +3823,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
               style={{ marginBottom: 12 }}
               message={`Đã xếp ${result.rolling_dispatch.scheduledOrderCount}/${result.rolling_dispatch.candidateOrderCount} đơn ứng viên`}
               description={[
-                `${result.rolling_dispatch.deferredOrders.length} ứng viên chờ đợt sau`,
                 `${result.rolling_dispatch.outsideCandidateCount} đơn ngoài đợt xét`,
                 `${result.rolling_dispatch.readyOrderCount} đơn sẵn sàng`,
                 result.rolling_dispatch.deferredLatePenaltyEstimateVnd > 0

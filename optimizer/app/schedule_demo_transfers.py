@@ -297,11 +297,15 @@ def refine_plan_with_transfers(
     max_disjoint_pairs: int = 3,
     max_trials_per_round: int = 48,
     cancel_event: Event | None = None,
+    stop_event: Event | None = None,
 ) -> tuple[FleetOptimizationResponse, tuple[DemoTransferHandoff, ...]]:
     """Search for cost-saving warehouse handoffs while preserving all served orders and 3D constraints."""
+    def should_stop() -> bool:
+        return any(event is not None and event.is_set() for event in (cancel_event, stop_event))
+
     if budget_seconds <= 0.2 or len(plan.routes) < 2:
         return plan, ()
-    if cancel_event is not None and cancel_event.is_set():
+    if should_stop():
         return plan, ()
 
     warehouses = build_demo_trial_warehouses(request)
@@ -327,7 +331,7 @@ def refine_plan_with_transfers(
 
     for round_idx in range(max_disjoint_pairs):
         now = perf_counter()
-        if now >= overall_deadline or (cancel_event is not None and cancel_event.is_set()):
+        if now >= overall_deadline or should_stop():
             break
         eligible_indices = [
             idx for idx, route in enumerate(current_routes)
@@ -346,7 +350,7 @@ def refine_plan_with_transfers(
         round_share = 0.65 if round_idx == 0 and remaining_rounds > 1 else 1.0 / remaining_rounds
         step_deadline = min(overall_deadline, now + max(1.5, (overall_deadline - now) * round_share))
         trial, _ = search_transfers(round_req, round_plan, warehouses, step_deadline, max_trials_per_round)
-        if trial is None or not trial.handoffs:
+        if should_stop() or trial is None or not trial.handoffs:
             break
 
         changed_local = [
