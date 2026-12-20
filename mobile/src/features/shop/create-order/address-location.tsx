@@ -1,3 +1,4 @@
+import { useLookupEnabled } from "./lookup-choice";
 import { searchController, type Suggestion, type AddressProvider } from "./address-provider";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
@@ -15,23 +16,30 @@ export function AddressLocation({ side, address, point, onChange, provider, onTe
   const request = useRef(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [proposal, setProposal] = useState<{text: string; pin: Place}>();
+  const [proposal, setProposal] = useState<{text: string; pin: Place; resolved?: boolean}>();
   const pending = proposal?.text === address ? proposal.pin : undefined;
   // Cancel only when the input identity changes, not when a second GPS attempt clears a pin.
   const [open, setOpen] = useState(false);
   const [search] = useState(searchController);
   const [results,setResults] = useState<Suggestion[]>([]);
-  const [lookup,setLookup] = useState(false);
+  const lookup = useLookupEnabled() && !!provider;
   const [extra,setExtra] = useState("");
   const [resolving,setResolving] = useState(false);
   const latestText = useRef(onText);
   useLayoutEffect(() => { latestText.current = onText; });
   const input = JSON.stringify([side, address]);
+  const [previousLookup, setPreviousLookup] = useState(lookup);
+  if (previousLookup !== lookup) {
+    setPreviousLookup(lookup);
+    setResults([]);
+    setMessage("");
+    setResolving(lookup && !point && !(pending && proposal?.resolved) && (!!pending || address.trim().length >= 3));
+  }
   const [previousInput, setPreviousInput] = useState(input);
   if (previousInput !== input) {
     setPreviousInput(input);
     setExtra("");
-    setResolving(lookup && (proposal?.text === address || address.trim().length >= 3));
+    setResolving(lookup && !point && !(pending && proposal?.resolved) && (!!pending || address.trim().length >= 3));
     if (proposal?.text !== address) setProposal(undefined);
     setBusy(false);
     setOpen(false);
@@ -43,7 +51,11 @@ export function AddressLocation({ side, address, point, onChange, provider, onTe
     return invalidate;
   }, [input, search]);
   useEffect(() => {
-    if (!lookup || !provider || busy || open || (!pending && address.trim().length < 3)) return;
+    if (!lookup || !provider) {
+      search.cancel();
+      return;
+    }
+    if (point || (pending && proposal?.resolved) || busy || open || (!pending && address.trim().length < 3)) return;
     if (pending) {
       search.schedule(signal => provider.reverse(pending, signal), rows => {
         if (!rows[0]) return failed();
@@ -57,7 +69,7 @@ export function AddressLocation({ side, address, point, onChange, provider, onTe
       }, failed);
     }
     return () => search.cancel();
-  }, [address, lookup, pending, provider, search, busy, open]);
+  }, [address, lookup, pending, provider, search, busy, open, point, proposal]);
 
   function failed() {
     setResolving(false);
@@ -67,8 +79,7 @@ export function AddressLocation({ side, address, point, onChange, provider, onTe
     setResolving(false);
     setResults([]);
     setMessage("");
-    setLookup(false);
-    setProposal({pin,text});
+    setProposal({pin,text,resolved:true});
     latestText.current?.(text);
   }
   function select(row:Suggestion) {
@@ -127,7 +138,6 @@ export function AddressLocation({ side, address, point, onChange, provider, onTe
     Keyboard.dismiss();
     request.current++;
     search.cancel();
-    setLookup(false);
     setResults([]);
     setOpen(false);
     setProposal(undefined);
@@ -146,18 +156,9 @@ export function AddressLocation({ side, address, point, onChange, provider, onTe
     </Pressable>
   </View>;
 
-  function toggleLookup() {
-    if (busy) { request.current++; setBusy(false); }
-    search.cancel();
-    setResolving(!lookup && (!!pending || address.trim().length >= 3));
-    setResults([]);
-    setMessage("");
-    setLookup(!lookup);
-  }
   function discardPin() {
     search.cancel();
     setExtra("");
-    setLookup(false);
     setResolving(false);
     setResults([]);
     setMessage("");
@@ -181,14 +182,6 @@ export function AddressLocation({ side, address, point, onChange, provider, onTe
       </Pressable>)}
     </View>}
     {!!message && <Text accessibilityLiveRegion="polite" style={styles.meta}>{message}</Text>}
-    {provider && (!pending || lookup || (!address.trim() && !extra.trim())) && <Pressable accessibilityRole="switch"
-      accessibilityState={{checked:lookup}} onPress={toggleLookup} style={ui.consent}>
-      <View style={[ui.track, lookup && ui.active]}><View style={ui.knob}/></View>
-      <Text style={[styles.meta,ui.description]}>
-        <Text style={ui.link}>{lookup ? "Dừng tra cứu" : "Cho phép tra cứu địa chỉ và ghim"}</Text>
-        {" qua VIETMAP"}
-      </Text>
-    </Pressable>}
     <View style={ui.actions}>
       {side === "sender" && (!pending || pending.label.startsWith("GPS")) &&
         <Pressable accessibilityRole="button" disabled={busy} style={ui.action} onPress={() => void locate()}>
@@ -220,10 +213,6 @@ const ui = StyleSheet.create({
   action: { flexGrow: 1, flexBasis: 116, minHeight: 48, justifyContent: "center", padding: 8, borderRadius: 12, backgroundColor: "#EFF6FF" },
   link: { color: "#1E3A8A", fontSize: 14, fontWeight: "600", textAlign: "center" },
   edit: { minHeight: 48, justifyContent: "center", paddingHorizontal: 8 },
-  consent: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 48 },
-  track: { width: 36, borderRadius: 12, padding: 3, backgroundColor: "#64748B" },
-  active: { alignItems: "flex-end", backgroundColor: "#1E3A8A" },
-  knob: { width: 16, height: 16, borderRadius: 8, backgroundColor: "white" },
   description: { flexGrow: 1, flexBasis: 120, gap: 4 },
   summary: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", backgroundColor: "#EFF6FF", padding: 12, borderRadius: 12, gap: 8 },
   suggestions: { borderColor: "#CBD5E1", borderWidth: 1, borderRadius: 12, overflow: "hidden" },
