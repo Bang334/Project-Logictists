@@ -218,6 +218,10 @@ def cargo_fits_vehicle_spec(
     return _cargo_fits_vehicle(cargo, vehicle, demo_stacking)
 
 
+def volume_cm3(box: CargoItem | VehicleFloor) -> float:
+    return box.length_cm * box.width_cm * box.height_cm
+
+
 def _minimum_bin_count_for_total(required: float, capacities: List[float]) -> int:
     accumulated = 0.0
     for idx, cap in enumerate(sorted(capacities, reverse=True)):
@@ -422,6 +426,7 @@ def _allocate_cargo_to_vehicles(
         ),
     )
     total_weight = sum(c.weight_kg for c in sorted_cargo)
+    total_volume = sum(map(volume_cm3, sorted_cargo))
     total_area = sum(c.length_cm * c.width_cm for c in sorted_cargo)
     if (
         total_weight > sum(v.payload_limit_kg for v, _ in bins) + _GEOMETRY_TOLERANCE
@@ -432,6 +437,7 @@ def _allocate_cargo_to_vehicles(
 
     min_vehicles = max(
         min_bins_override,
+        _minimum_bin_count_for_total(total_volume, [volume_cm3(v) for v, _ in bins]),
         _minimum_bin_count_for_total(
             total_weight, [v.payload_limit_kg for v, _ in bins]
         ),
@@ -806,6 +812,8 @@ class _CargoFitProbe:
         total_weight = sum(item.weight_kg for item in items)
         if total_weight > vehicle.payload_limit_kg + _GEOMETRY_TOLERANCE:
             return False
+        if sum(map(volume_cm3, items)) > volume_cm3(vehicle) + _GEOMETRY_TOLERANCE:
+            return False
         total_area = sum(item.length_cm * item.width_cm for item in items)
         if (
             total_area
@@ -975,6 +983,60 @@ def find_oversized_splittable_order_ids(
     if probe.is_deadline_hit_for_order:
         unchecked_count += 1
     return oversized_ids, unchecked_count
+
+
+def balanced_package_groups(order: OrderPair, count: int) -> List[List[CargoItem]]:
+    """Balance the larger of each package's shares of total weight and volume."""
+    total_volume = sum(map(volume_cm3, order.items))
+    total_weight = max(order.total_weight_kg, 1e-9)
+
+    def size(item: CargoItem) -> float:
+        return max(volume_cm3(item) / total_volume, item.weight_kg / total_weight)
+
+    groups: List[List[CargoItem]] = [[] for _ in range(count)]
+    loads = [0.0] * count
+    for item in sorted(order.items, key=size, reverse=True):
+        slot = min(range(count), key=loads.__getitem__)
+        groups[slot].append(item)
+        loads[slot] += size(item)
+    return groups
+
+
+def balanced_split_seed(
+    request: FleetOptimizationRequest, targets: Set[str], deadline: float,
+    *, extra_part: bool = False,
+) -> Optional[FleetOptimizationRequest]:
+    """Try balanced whole-package groups before searching tighter combinations."""
+    probe = _CargoFitProbe(request, deadline=deadline)
+    fleet = _sorted_physical_vehicles(request)
+    expanded: List[OrderPair] = []
+    origins: List[int] = []
+    for idx, order in enumerate(request.orders):
+        if order.id not in targets:
+            expanded.append(order)
+            origins.append(idx)
+            continue
+        compatible, geometries = probe.compatible_unique_geometries(order, fleet)
+        if not compatible or order.split_group_id:
+            return None
+        limit = min(len(compatible), len(order.items))
+        if limit < 2:
+            return None
+        bulky = sum(map(volume_cm3, order.items)) > max(map(volume_cm3, compatible))
+        for count in range(min(3, limit) if extra_part and bulky else 2, limit + 1):
+            if time.perf_counter() >= deadline:
+                return None
+            groups = balanced_package_groups(order, count)
+            # A layout certificate for one layer is only a filter. The solver
+            # must still validate the actual vehicle, schedule and all 3D moves.
+            if all(any(_quick_single_tier_shelf_fits(part, v, request.demo_stacking)
+                       for v in geometries) for part in groups):
+                expanded.extend(build_split_order_parts(order, [(None, part) for part in groups]))
+                origins.extend([idx] * count)
+                break
+        else:
+            return None
+    return expand_request_for_split_orders(request, expanded, origins)
 
 
 def split_orders_within_deadline(

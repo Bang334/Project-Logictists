@@ -72,6 +72,7 @@ interface Props {
   isSimulating?: boolean;
   simulationPlayback?: { playing: boolean; onToggle: () => void };
   pairedWithMap?: boolean;
+  showPackageDetails?: boolean;
 }
 
 // Bảng màu sang trọng và đồng nhất theo đơn hàng
@@ -103,6 +104,7 @@ export const FloorPackingVisualizer: React.FC<Props> = ({
   isSimulating = false,
   simulationPlayback,
   pairedWithMap = false,
+  showPackageDetails = true,
 }) => {
   const [internalStep, setInternalStep] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -2213,10 +2215,7 @@ export const FloorPackingVisualizer: React.FC<Props> = ({
         );
       })()}
 
-      {/* ============================================================ */}
-      {/* 3. THÔNG TIN KIỆN HÀNG TRÊN XE (KIỆN LỚN & CHI TIẾT KIỆN CON) */}
-      {/* ============================================================ */}
-      <div
+      {showPackageDetails && <div
         style={{
           marginTop: 16,
           paddingTop: 14,
@@ -2571,7 +2570,7 @@ export const FloorPackingVisualizer: React.FC<Props> = ({
             })}
           </div>
         )}
-      </div>
+      </div>}
     </Card>
   );
 };

@@ -81,6 +81,7 @@ class FleetVehicle(VehicleFloor):
     end_depot: Optional[LocationPoint] = None
     model: Optional[str] = None
     vehicle_type: Optional[str] = None
+    required_license_category: Optional[Literal["B", "C1", "C", "CE"]] = None
     toll_factor: float = Field(default=1.0, gt=0)
     fuel_consumption_liters_per_100_km: float = Field(
         ge=0, description="Baseline fuel consumption without cargo"
@@ -119,7 +120,8 @@ class DriverOption(StrictContractModel):
 
 
 def can_driver_drive_vehicle(
-    driver_license: str, payload_limit_kg: float, vehicle_type: str = ""
+    driver_license: str, payload_limit_kg: float, vehicle_type: str = "",
+    required_license_category: Optional[str] = None,
 ) -> bool:
     """
     Quy định tương thích GPLX theo Luật Trật tự, an toàn giao thông đường bộ 2024
@@ -135,6 +137,14 @@ def can_driver_drive_vehicle(
     # Xe đầu kéo hoặc container bắt buộc bằng CE (hoặc FC cũ còn hạn)
     if any(keyword in v_type for keyword in ["container", "đầu kéo", "sơ mi", "rơ moóc"]):
         return lic in ["CE", "FC"]
+
+    if required_license_category:
+        permissions = {
+            "B": {"B"}, "B2": {"B"}, "C1": {"B", "C1"},
+            "C": {"B", "C1", "C"}, "CE": {"B", "C1", "C", "CE"},
+            "FC": {"B", "C1", "C", "CE"},
+        }
+        return required_license_category.strip().upper() in permissions.get(lic, set())
 
     # Hạng CE / FC điều khiển được mọi dòng xe tải
     if lic in ["CE", "FC"]:
@@ -165,6 +175,8 @@ class DrivingRestPolicy(StrictContractModel):
     max_continuous_driving_sec: int = Field(default=4 * 3600, gt=0)
     short_rest_duration_sec: int = Field(default=15 * 60, ge=0)
     max_daily_driving_sec: int = Field(default=10 * 3600, gt=0)
+    max_daily_work_sec: Optional[int] = Field(default=None, gt=0, le=86400)
+    max_overtime_minutes: int = Field(default=0, ge=0, le=120)
     daily_rest_duration_sec: int = Field(default=8 * 3600, ge=0)
     # Local Monday 00:00 relative to the planning epoch, including midweek starts.
     week_start_sec: Optional[int] = Field(default=None, gt=-604800, le=0)
@@ -753,6 +765,8 @@ class RouteCostBreakdown(StrictContractModel):
     vehicle_fixed_cost_vnd: int
     driver_fixed_salary_allocation_vnd: int
     driver_trip_pay_vnd: int
+    # Included in driver_trip_pay_vnd for existing trip-cost consumers.
+    overtime_pay_vnd: int = Field(default=0, ge=0)
     toll_cost_vnd: int = 0
     overnight_allowance_vnd: int = 0
     weight_balance_penalty_vnd: int = 0

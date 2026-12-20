@@ -194,6 +194,7 @@ def _build_interchangeable_vehicle_groups(
             v.door_position,
             float(v.door_width_cm) if v.door_width_cm is not None else None,
             v.vehicle_type or "",
+            v.required_license_category,
             v.model or "",
             v.temperature_mode,
             v.allows_hazmat,
@@ -531,12 +532,15 @@ def solve_cross_seed_set_partitioning(
     time_limit_sec: float = 1.5,
     max_audit_retries: int = 3,
     should_stop: Optional[Callable[[], bool]] = None,
+    allow_single_plan: bool = False,
+    stats: Optional[Dict[str, int]] = None,
+    on_solve: Optional[Callable[[], None]] = None,
 ) -> Optional[Tuple[FleetOptimizationResponse, PlanningObjectiveBreakdown]]:
     """Combine routes across seeds using CP-SAT, auditing any selected pool stubs on demand."""
     if should_stop is not None and should_stop():
         return None
     use_stubs = bool(alns_pool_stubs and route_auditor is not None)
-    if not complete_plans or (len(complete_plans) < 2 and not extra_routes and not use_stubs):
+    if not complete_plans or (len(complete_plans) < 2 and not extra_routes and not use_stubs and not allow_single_plan):
         return None
     if not expected_items or not request.drivers:
         return None
@@ -767,7 +771,12 @@ def solve_cross_seed_set_partitioning(
         )
         if should_stop is not None and should_stop():
             return None
+        if on_solve is not None:
+            on_solve()
+            on_solve = None
         status = solver.Solve(model)
+        if stats is not None:
+            stats["cp_calls"] = stats.get("cp_calls", 0) + 1
         if should_stop is not None and should_stop():
             return None
         if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -853,6 +862,7 @@ def solve_cross_seed_set_partitioning(
         selected_routes.sort(
             key=lambda r: (r.service_day_index, r.start_time_sec, r.route_id or r.vehicle_id)
         )
+        before_matching = sum(r.cost.total_cost_vnd for r in selected_routes if r.cost)
         try:
             DriverMatcher(request).assign_drivers_to_routes(selected_routes)
         except ValueError:
@@ -866,6 +876,8 @@ def solve_cross_seed_set_partitioning(
         total_distance_km = round(sum(r.total_distance_km for r in selected_routes), 2)
         total_duration_minutes = round(sum(r.total_duration_minutes for r in selected_routes), 2)
         total_cost_vnd = sum(r.cost.total_cost_vnd for r in selected_routes if r.cost is not None)
+        if stats is not None:
+            stats["matching_saving_vnd"] = before_matching - total_cost_vnd
 
         diag_msg = (
             f"Cross-seed CP-SAT (ALNS route pool): đã tổ hợp và kiểm chứng 3D {used_stub_count} tuyến từ bể tuyến đa seed."

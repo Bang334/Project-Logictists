@@ -228,6 +228,7 @@ export const demoCostLabels = {
   vehicle_fixed_cost_vnd: 'Chi phí cố định của xe',
   driver_fixed_salary_allocation_vnd: 'Lương cố định phân bổ theo chuyến',
   driver_trip_pay_vnd: 'Tiền công theo chuyến và quãng đường',
+  overtime_pay_vnd: 'Tiền tăng ca',
   toll_cost_vnd: 'Phí đường bộ',
   overnight_allowance_vnd: 'Phụ cấp nghỉ đêm',
   cargo_holding_cost_vnd: 'Chi phí giữ hàng trên xe',
@@ -240,7 +241,7 @@ export type DemoCost = Partial<Record<keyof typeof demoCostLabels, number>>;
 type DemoObjective = { driver_idle_salary_allocation_vnd: number; operational_late_penalty_vnd: number; selection_score_vnd: number };
 
 const REQUIRED_COST_KEYS = (Object.keys(demoCostLabels) as (keyof typeof demoCostLabels)[])
-  .filter(key => key !== 'transfer_fee_vnd' && key !== 'split_fee_vnd');
+  .filter(key => key !== 'transfer_fee_vnd' && key !== 'split_fee_vnd' && key !== 'overtime_pay_vnd');
 
 function parseDemoCost(value: unknown): DemoCost | undefined {
   if (!isRecord(value)) return undefined;
@@ -252,6 +253,10 @@ function parseDemoCost(value: unknown): DemoCost | undefined {
     return undefined;
   }
   const result: DemoCost = {};
+  if (value.overtime_pay_vnd != null) {
+    if (!seconds(value.overtime_pay_vnd)) return undefined;
+    result.overtime_pay_vnd = value.overtime_pay_vnd;
+  }
   for (const key of REQUIRED_COST_KEYS) {
     result[key] = value[key] as number;
   }

@@ -20,6 +20,8 @@ from .interprovincial import (
     max_calendar_driving_seconds,
     DriverRestState,
     apply_driver_rest_credit,
+    earliest_work_service,
+    align_service_after_night_rest,
     is_item_hazmat,
     is_location_accessible_for_vehicle,
     is_temperature_compatible,
@@ -54,7 +56,7 @@ from .multi_start import MultiStartFleetOptimizer
 from .planning_objective import plan_cost_with_lateness
 from .schedule_demo_transfers import refine_batch_candidates_with_transfers
 from .demo import router as demo_router
-from .schedule_demo import active_schedule_job_count, router as schedule_demo_router
+from .schedule_demo import active_schedule_job_count, refine_driver_overtime, router as schedule_demo_router
 from .stacking import validate_stop_actions
 from .route_timeline import build_unload_paths
 from .inprogress_evaluator import evaluate_inprogress_trip
@@ -141,10 +143,14 @@ def schedule_manual(request: ManualScheduleRequest):
         departure = arrival
         if 0 < index <= len(request.stops):
             stop = request.stops[index - 1]
-            service_start = max(arrival, offset + stop.earliest_sec)
+            ready = earliest_work_service(max(arrival, offset + stop.earliest_sec), stop.service_sec, state, policy)
+            service_start = align_service_after_night_rest(ready, stop.service_sec, policy) if math.isfinite(ready) else ready
+            if not math.isfinite(service_start):
+                raise HTTPException(422, "Thời gian bốc dỡ không nằm vừa ngoài khung nghỉ đêm bắt buộc")
             departure = service_start + stop.service_sec
-            apply_driver_rest_credit(state, round(service_start - arrival), stop.service_sec, policy)
-            stops.append({"arrival_sec": arrival - offset, "departure_sec": departure - offset})
+            apply_driver_rest_credit(state, round(service_start - arrival), stop.service_sec, policy,
+                                     service_start=round(service_start))
+            stops.append({"arrival_sec": service_start - offset, "departure_sec": departure - offset})
     if departure > offset + request.latest_end_sec:
         raise HTTPException(422, "Khung giờ chuyến không đủ sau khi tính thời gian nghỉ bắt buộc")
     if (request.driving_history_intervals_sec is not None and request.driving_rest_policy.enabled
@@ -274,6 +280,11 @@ def _published_fleet_batch(
     request: FleetOptimizationRequest, batch: FleetOptimizationBatchResponse,
 ) -> FleetOptimizationBatchResponse:
     """Reflect transfer refinement and final ranking in the displayed route cost."""
+    for candidate in batch.candidates:
+        original_cost = candidate.result.total_cost_vnd
+        refine_driver_overtime(request, candidate.result)
+        if candidate.result.total_cost_vnd != original_cost and candidate.result.planning_objective:
+            candidate.solver_objective = candidate.result.planning_objective.selection_score_vnd
     candidates = annotate_batch_candidates(request, batch.candidates)
     if request.rolling_next_dispatch_sec is not None:
         from .rolling_capacity import departure_work

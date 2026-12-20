@@ -19,8 +19,8 @@ export function getDriverLicenseMeta(licenseClass?: string | null): DriverLicens
         code,
         label: 'Hạng B',
         color: 'green',
-        scopeText: 'Lái xe tải ≤ 3.5T',
-        shortScopeText: 'Xe tải ≤ 3.5T',
+        scopeText: 'Xe tải có khối lượng toàn bộ thiết kế ≤ 3,5 tấn',
+        shortScopeText: 'KL toàn bộ thiết kế ≤ 3,5 tấn',
         isLegacy: false,
       };
     case 'B2':
@@ -28,8 +28,8 @@ export function getDriverLicenseMeta(licenseClass?: string | null): DriverLicens
         code,
         label: 'Hạng B2',
         color: 'green',
-        scopeText: 'Lái xe ≤ 3.5T (Cũ → B)',
-        shortScopeText: 'Xe ≤ 3.5T (Cũ → B)',
+        scopeText: 'Bằng cũ còn hạn · Xe tải có trọng tải thiết kế dưới 3,5 tấn',
+        shortScopeText: 'Bằng cũ · Trọng tải < 3,5 tấn',
         isLegacy: true,
       };
     case 'C1':
@@ -37,8 +37,8 @@ export function getDriverLicenseMeta(licenseClass?: string | null): DriverLicens
         code,
         label: 'Hạng C1',
         color: 'gold',
-        scopeText: 'Lái xe tải 3.5T – 7.5T',
-        shortScopeText: 'Xe tải ≤ 7.5T',
+        scopeText: 'Xe tải có khối lượng toàn bộ thiết kế > 3,5 đến 7,5 tấn; gồm hạng B',
+        shortScopeText: 'KL toàn bộ thiết kế ≤ 7,5 tấn',
         isLegacy: false,
       };
     case 'C':
@@ -46,8 +46,8 @@ export function getDriverLicenseMeta(licenseClass?: string | null): DriverLicens
         code,
         label: 'Hạng C',
         color: 'orange',
-        scopeText: 'Lái xe tải > 7.5T & tải đơn',
-        shortScopeText: 'Xe tải nặng (> 7.5T)',
+        scopeText: 'Xe tải có khối lượng toàn bộ thiết kế > 7,5 tấn; gồm hạng B và C1',
+        shortScopeText: 'Xe tải đơn · Gồm B, C1',
         isLegacy: false,
       };
     case 'CE':
@@ -55,7 +55,7 @@ export function getDriverLicenseMeta(licenseClass?: string | null): DriverLicens
         code,
         label: 'Hạng CE',
         color: 'magenta',
-        scopeText: 'Lái mọi xe & Đầu kéo/Cont',
+        scopeText: 'Xe hạng C kéo rơ moóc trên 750 kg và đầu kéo kéo sơ mi rơ moóc',
         shortScopeText: 'Đầu kéo, Container',
         isLegacy: false,
       };
@@ -84,9 +84,9 @@ export const DRIVER_LICENSE_SELECT_OPTIONS = [
   {
     label: 'Phân hạng mới (từ 01/01/2025)',
     options: [
-      { value: 'B', label: 'Hạng B — Xe tải ≤ 3.5T (thay B2 cũ)' },
-      { value: 'C1', label: 'Hạng C1 — Xe tải > 3.5T đến 7.5T' },
-      { value: 'C', label: 'Hạng C — Xe tải > 7.5T & xe tải đơn' },
+      { value: 'B', label: 'Hạng B — KL toàn bộ thiết kế ≤ 3,5 tấn' },
+      { value: 'C1', label: 'Hạng C1 — KL toàn bộ thiết kế > 3,5 đến 7,5 tấn' },
+      { value: 'C', label: 'Hạng C — KL toàn bộ thiết kế > 7,5 tấn; gồm B, C1' },
       { value: 'CE', label: 'Hạng CE — Đầu kéo, Container (thay FC cũ)' },
     ],
   },

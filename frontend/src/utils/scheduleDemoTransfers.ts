@@ -172,7 +172,7 @@ function shiftMatchesOrderRole(
   );
 }
 
-function findMatchingShift(
+export function findMatchingShift(
   shifts: readonly ScheduleDemoShift[],
   routeId: string,
   driverId: string,

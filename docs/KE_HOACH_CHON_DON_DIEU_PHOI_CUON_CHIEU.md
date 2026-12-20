@@ -1,5 +1,17 @@
 # Kế hoạch chọn đơn chuyển hàng giữa các kho theo từng đợt
 
+### Giờ làm và tăng ca trong điều phối liên kho cuốn chiếu
+
+Lượt lập lịch mới cho xe khởi hành từ 06:00 theo thời gian sẵn sàng và giờ yêu cầu. Giờ làm gồm lái xe và thao tác nhận/giao hàng. Thời gian thao tác không được tính là nghỉ. Mức làm việc thường trong mô phỏng là 10 giờ/ngày. Giới hạn lái xe, nghỉ đêm 22:00–06:00 và giờ kho vẫn áp dụng khi tăng ca.
+
+Sau khi phân công, thử các mức tăng ca tối đa từ 15 đến 120 phút, cách nhau 15 phút cho từng ngày trên cùng tuyến. Giữ phương án khi ít nhất một đơn giao sớm hơn, không đơn nào giao muộn hơn, phần giảm phạt và phụ cấp qua đêm lớn hơn tiền tăng ca và tổng chi phí giảm. Giữ phần đã khóa, bố trí hàng, tài xế và các chuyến có bàn giao qua kho. Tiền tăng ca theo thời gian thực làm vượt 10 giờ, tính bằng 1,5 lần lương tháng chia số phút công tháng nhân số phút vượt, làm tròn đến đồng. Đây là chi phí dự toán của demo. Trong kết quả đội xe, tiền công chuyến đã bao gồm tiền tăng ca. Bảng chi tiết demo tách khoản này thành dòng riêng.
+
+### Làm rõ nghỉ đêm bắt buộc ngày 19/12/2026
+
+Khung 22:00–06:00 là thời gian ngủ bắt buộc theo cấu hình demo, áp dụng cả lái xe và thao tác lấy/giao hàng. Không bắt đầu thao tác trong khung này hoặc cho thao tác kéo dài qua 22:00. Ví dụ lấy hàng 05:00–05:19 phải chuyển sang sớm nhất 06:00–06:19 nếu còn thỏa giờ kho, hạn và ca tài nguyên. Sau khi dời giờ vẫn kiểm tra lại các cửa sổ liên quan.
+
+Trong khoảng chờ tại kho, phần trùng giờ ngủ được ghi nhận là nghỉ đêm, phần còn lại mới là chờ. Không dịch giấc ngủ sang 21:15–05:15 để giao lúc 05:15. Khi tính ngày tiếp theo từ lịch cũ, hệ thống giữ các thao tác đã chạy, điểm xe đang đi tới và vị trí kiện đang chở. Nếu một thao tác tương lai rơi vào giờ ngủ, hệ thống tính lại giờ từ điểm đó và dùng lịch đã chỉnh làm đầu vào cho ALNS. Ảnh chụp gốc được giữ nguyên. Nếu phần đã chạy hoặc bàn giao trung chuyển đã chốt vi phạm khung ngủ, hoặc không còn cửa sổ hợp lệ sau khi dời giờ, lượt tính báo lỗi cụ thể.
+
 ### Demo lịch tài xế từ ngày 2, cập nhật 19/12/2026
 
 Từ ngày 2, chọn ứng viên một lần trước khi ghép chuyến. Trần bằng ba lần năng lực ước tính của ngày, bao gồm các đơn cũ phải bảo toàn trong đợt. Khi có đơn cũ mở lại, dùng số đơn bắt buộc làm ước tính theo quy tắc ngày 17/12. Ví dụ với 73 đơn mở lại và 258 đơn chờ, xét 219 đơn gồm 73 đơn cũ và 146 đơn chờ. 112 đơn còn lại tiếp tục chờ. Bước chèn cuối không lấy thêm đơn ngoài tập đã chọn.
@@ -65,6 +77,16 @@ Giới hạn 151 kiện lấy theo mẫu lớn hơn trong [đối chiếu 30 đ�
 - Backend truyền `week_start_sec` là số giây từ gốc thời gian kế hoạch tới 00:00 thứ Hai đầu tuần chứa gốc. Nếu gốc nằm giữa tuần thì giá trị âm. Bộ giải có thể suy ra mốc từ các ca liên tiếp có `calendar_week_index` đổi tuần trong dữ liệu cũ. Nếu dữ liệu cũ thiếu cả hai thông tin thì ngày 0 được coi là thứ Hai.
 
 ## Quy tắc điều phối cuốn chiếu đã chốt ngày 05/12/2026
+
+**20/12/2026 — Đơn quá thể tích ở vòng ALNS đầu.** Savings được phép trả phương án thiếu đơn. Khi chuyển sang ALNS, tổng số đơn vẫn gồm các đơn chờ tách. Với ca 112 đơn, lần sửa đầu phải xếp đủ 112 đơn gốc. Nếu có đơn vượt thể tích thùng lớn nhất, các lượt tìm kiếm thử chia theo kiện với số phần khác nhau, ưu tiên chèn vào chặng xe trống rồi xét chặng còn đủ chỗ. Khi cần gỡ đơn lân cận để chèn lại, ngưỡng ba đơn còn thiếu tính theo đơn gốc.
+
+Khi xếp đủ, lưu phương án đã kiểm chứng trước khi thử chia lại. Ở lượt cải thiện tiếp theo, có thể gỡ toàn bộ phần của một đơn lớn và thử đổi số phần, tỷ lệ chia hoặc chuyến nhận kiện. Chỉ thay phương án tốt nhất khi vẫn đủ 100% đơn và kiện, lịch và xếp dỡ hợp lệ, thứ hạng tốt hơn. Nếu lượt thử thiếu kiện hoặc hết thời gian, giữ phương án đủ đơn trước đó. Nếu chưa từng tìm được nghiệm đủ khi hết ngân sách, báo số đơn thực tế và các đơn còn thiếu.
+
+Với lịch đang chạy, vòng đầu xét toàn bộ đơn còn thiếu. Số phần tối thiểu được ước tính theo cả khối lượng và thể tích của từng xe tương thích. Chỉ ghi nhận đơn khi xếp đủ kiện và thỏa kiểm tra 3D, lịch và các điểm khóa. Nếu chưa tìm được nghiệm đủ trong ngân sách, giữ số đơn thực tế đã kiểm chứng và tiếp tục tìm khi còn thời gian.
+
+**20/12/2026 — Ước tính tải và tách đơn trước ALNS.** Khi chọn đơn, lấy số lượt tối thiểu lớn hơn giữa nhu cầu theo khối lượng và theo thể tích lòng thùng, làm tròn lên cho từng xe. Nếu thiếu kích thước, chỉ dùng phần dữ liệu đã biết để ước tính. Số ứng viên thay đổi theo ca, tài xế, xe và khối lượng công việc. Việc xếp được hàng vẫn cần kiểm tra 3D và lịch thực tế.
+
+Với đơn quá tải, một số lượt tìm kiếm thử xếp đơn cồng kềnh trước. Khi chèn vào tuyến Savings, giữ lại 30% thời gian xử lý tách đơn, tối đa 4 giây, để thử chia các đơn quá tải còn thiếu thành các phần cho ALNS sắp xếp. Chỉ tính đơn gốc đã xếp khi đủ các phần. Các đơn ngoài nhóm ứng viên vẫn chờ đợt sau.
 
 Khi dừng tìm kiếm và lấy phương án ngày 2, nếu có chuyến mới và chuyến đang chạy, hệ thống vẫn thử ghép vào phần lịch sau điểm khóa trong ngân sách đã dành cho bước này. Lịch có thể giữ nguyên nếu không có cách ghép hợp lệ tốt hơn. Nút hủy vẫn hủy toàn bộ lượt tính.
 

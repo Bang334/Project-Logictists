@@ -13,6 +13,24 @@ describe('rolling dispatch search pool', () => {
   }));
   const drivers = Array.from({ length: 100 }, () => ({ license_class: 'C', available_end_sec: 1_200 }));
 
+  it('estimates loads by the tighter of volume and weight without adding them twice', () => {
+    const destination = { ...location, latitude: 21.1 };
+    const vehicle = { ...vehicles[0], length_cm: 500, width_cm: 200, height_cm: 200, available_end_sec: 3600 };
+    const roadMatrix = {
+      coordIndexByKey: new Map([[rollingCoordinateKey(location), 0], [rollingCoordinateKey(destination), 1]]),
+      durationsSeconds: [[0, 600], [600, 0]],
+    };
+    const estimate = (length_cm: number, weight_kg: number) => sizeRollingDispatch(
+      [{ ...orders[0], delivery_location: destination, items: Array.from({ length: 2 },
+        () => ({ length_cm, width_cm: 200, height_cm: 200, weight_kg })) }],
+      [{ ...vehicle, return_to_depot: false }], [{ ...drivers[0], available_end_sec: 3600 }], new Set(), { roadMatrix },
+    ).estimatedOrderCount;
+    expect(estimate(250, 2500)).toBe(2);
+    expect(estimate(251, 100)).toBe(1);
+    expect(estimate(250, 2501)).toBe(1);
+    expect(estimate(251, 2501)).toBe(1);
+  });
+
   it('uses real Valhalla roadMatrix durations for workload estimation and road-time hub clustering', () => {
     const a = { id: 'a', latitude: 21.0, longitude: 105.0 };
     const b = { id: 'b', latitude: 21.1, longitude: 105.0 }; // ~11km straight line, but separated by mountain pass (6000s)

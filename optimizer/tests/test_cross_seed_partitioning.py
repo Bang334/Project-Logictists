@@ -181,6 +181,41 @@ def _sample_problem():
     return req, vehicles, orders, expected
 
 
+def test_single_incumbent_can_be_reoptimized_and_rematched_independently():
+    from app.multi_start import _rematch_drivers
+
+    req, vehicles, orders, expected = _sample_problem()
+    req.drivers[0].trip_base_pay_vnd = 500_000
+    route = _route_for_orders(vehicle=vehicles[0], orders=orders, cost_vnd=900_000)
+    route.driver_id = "drv0"
+    route.cost.driver_trip_pay_vnd = 500_000
+    route.cost.total_cost_vnd += 500_000
+    plan = FleetOptimizationResponse(job_id=req.job_id, status="SUCCESS",
+                                     total_cost_vnd=route.cost.total_cost_vnd, routes=[route])
+    apply_planning_objective(req, plan)
+    original = plan.model_dump()
+    stats = {}
+    changed = _rematch_drivers(req, plan, stats)
+    assert changed.routes[0].driver_id == "drv1"
+    assert changed.routes[0].stops == route.stops
+    assert stats["driver_saving_vnd"] == plan.total_cost_vnd - changed.total_cost_vnd > 0
+    assert _rematch_drivers(req, changed, {}) is changed
+    assert plan.model_dump() == original
+    started = []
+    assert solve_cross_seed_set_partitioning(
+        req, [plan], {}, compare_horizons=False, allow_single_plan=True, stats=stats,
+        on_solve=lambda: started.append(True),
+    ) is None
+    assert not started
+    assert solve_cross_seed_set_partitioning(
+        req, [plan], expected, compare_horizons=False, allow_single_plan=True, stats=stats,
+        on_solve=lambda: started.append(True),
+    ) is not None
+    assert started == [True]
+    assert stats["cp_calls"] >= 1
+    assert plan.model_dump() == original
+
+
 def test_cross_seed_combines_best_routes_from_two_seeds():
     req, vehicles, orders, expected = _sample_problem()
     # Seed 0 has cheap v0 route for o0, expensive v1 route for o1.

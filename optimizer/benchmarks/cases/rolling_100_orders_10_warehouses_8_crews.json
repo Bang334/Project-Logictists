@@ -14176,7 +14176,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 145000
+      "fixed_operating_cost_vnd": 145000,
+      "required_license_category": "C"
     },
     {
       "id": "e1dc08a0-89b5-46bf-8823-7eb02da20ba7",
@@ -14223,7 +14224,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 125000
+      "fixed_operating_cost_vnd": 125000,
+      "required_license_category": "C"
     },
     {
       "id": "0e8c3ee1-f2d8-42a9-9b34-164e2abf478f",
@@ -14235,10 +14237,10 @@
       "plate_number": "37C-689.12",
       "model": "Hino 500 Series FC9J",
       "vehicle_type": "Xe tải 6.2 tấn (Thùng kín Bắc Trung Bộ)",
-      "length_cm": 670,
-      "width_cm": 225,
-      "height_cm": 215,
-      "payload_limit_kg": 6200,
+      "length_cm": 360,
+      "width_cm": 175,
+      "height_cm": 180,
+      "payload_limit_kg": 1500,
       "door_position": "REAR",
       "door_width_cm": 225.0,
       "temperature_mode": "DRY",
@@ -14270,7 +14272,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 130000
+      "fixed_operating_cost_vnd": 130000,
+      "required_license_category": "B"
     },
     {
       "id": "7d30445e-e4c0-4498-8606-0a73c5b2d183",
@@ -14282,10 +14285,10 @@
       "plate_number": "43C-312.45",
       "model": "Isuzu FVR34SE4",
       "vehicle_type": "Xe tải 8 tấn (Thùng kín)",
-      "length_cm": 820,
-      "width_cm": 235,
-      "height_cm": 235,
-      "payload_limit_kg": 8000,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 235.0,
       "temperature_mode": "DRY",
@@ -14317,7 +14320,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 24,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 160000
+      "fixed_operating_cost_vnd": 160000,
+      "required_license_category": "C1"
     },
     {
       "id": "a9b43f25-324e-4cfc-9195-2ddce774855e",
@@ -14329,10 +14333,10 @@
       "plate_number": "50H-268.79",
       "model": "Isuzu FVR34QE4",
       "vehicle_type": "Xe tải 8 tấn (Thùng kín liên tỉnh Miền Nam)",
-      "length_cm": 820,
-      "width_cm": 235,
-      "height_cm": 230,
-      "payload_limit_kg": 8000,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 235.0,
       "temperature_mode": "DRY",
@@ -14364,7 +14368,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 145000
+      "fixed_operating_cost_vnd": 145000,
+      "required_license_category": "C1"
     },
     {
       "id": "1a73e816-1550-43cf-a9b5-88f509638882",
@@ -14376,10 +14381,10 @@
       "plate_number": "72C-345.67",
       "model": "Isuzu Forward NQR75ME4",
       "vehicle_type": "Xe tải 5.1 tấn (Thùng mui bạt Đông Nam Bộ)",
-      "length_cm": 620,
-      "width_cm": 215,
-      "height_cm": 205,
-      "payload_limit_kg": 5100,
+      "length_cm": 360,
+      "width_cm": 175,
+      "height_cm": 180,
+      "payload_limit_kg": 1500,
       "door_position": "REAR",
       "door_width_cm": 215.0,
       "temperature_mode": "DRY",
@@ -14411,7 +14416,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 16.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 115000
+      "fixed_operating_cost_vnd": 115000,
+      "required_license_category": "B"
     },
     {
       "id": "a669469a-9104-4f69-83b5-6f91acfcc887",
@@ -14458,7 +14464,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 130000
+      "fixed_operating_cost_vnd": 130000,
+      "required_license_category": "C"
     },
     {
       "id": "c8481ff5-8f12-40d2-a896-2f75446dab2e-day-1",
@@ -14505,7 +14512,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 145000
+      "fixed_operating_cost_vnd": 145000,
+      "required_license_category": "C"
     },
     {
       "id": "e1dc08a0-89b5-46bf-8823-7eb02da20ba7-day-1",
@@ -14552,7 +14560,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 125000
+      "fixed_operating_cost_vnd": 125000,
+      "required_license_category": "C"
     },
     {
       "id": "0e8c3ee1-f2d8-42a9-9b34-164e2abf478f-day-1",
@@ -14564,10 +14573,10 @@
       "plate_number": "37C-689.12",
       "model": "Hino 500 Series FC9J",
       "vehicle_type": "Xe tải 6.2 tấn (Thùng kín Bắc Trung Bộ)",
-      "length_cm": 670,
-      "width_cm": 225,
-      "height_cm": 215,
-      "payload_limit_kg": 6200,
+      "length_cm": 360,
+      "width_cm": 175,
+      "height_cm": 180,
+      "payload_limit_kg": 1500,
       "door_position": "REAR",
       "door_width_cm": 225.0,
       "temperature_mode": "DRY",
@@ -14599,7 +14608,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 130000
+      "fixed_operating_cost_vnd": 130000,
+      "required_license_category": "B"
     },
     {
       "id": "7d30445e-e4c0-4498-8606-0a73c5b2d183-day-1",
@@ -14611,10 +14621,10 @@
       "plate_number": "43C-312.45",
       "model": "Isuzu FVR34SE4",
       "vehicle_type": "Xe tải 8 tấn (Thùng kín)",
-      "length_cm": 820,
-      "width_cm": 235,
-      "height_cm": 235,
-      "payload_limit_kg": 8000,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 235.0,
       "temperature_mode": "DRY",
@@ -14646,7 +14656,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 24,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 160000
+      "fixed_operating_cost_vnd": 160000,
+      "required_license_category": "C1"
     },
     {
       "id": "facbe7b0-a72e-4eae-b745-b6d65635c9bd-day-1",
@@ -14658,10 +14669,10 @@
       "plate_number": "NTR-DEMO-04",
       "model": "Nha Trang demo · Thùng cao",
       "vehicle_type": "Nha Trang demo · Thùng cao",
-      "length_cm": 650,
-      "width_cm": 238,
-      "height_cm": 260,
-      "payload_limit_kg": 7500,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 238.0,
       "temperature_mode": "DRY",
@@ -14693,7 +14704,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 0,
-      "fixed_operating_cost_vnd": 147500
+      "fixed_operating_cost_vnd": 147500,
+      "required_license_category": "C1"
     },
     {
       "id": "a9b43f25-324e-4cfc-9195-2ddce774855e-day-1",
@@ -14705,10 +14717,10 @@
       "plate_number": "50H-268.79",
       "model": "Isuzu FVR34QE4",
       "vehicle_type": "Xe tải 8 tấn (Thùng kín liên tỉnh Miền Nam)",
-      "length_cm": 820,
-      "width_cm": 235,
-      "height_cm": 230,
-      "payload_limit_kg": 8000,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 235.0,
       "temperature_mode": "DRY",
@@ -14740,7 +14752,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 145000
+      "fixed_operating_cost_vnd": 145000,
+      "required_license_category": "C1"
     },
     {
       "id": "1a73e816-1550-43cf-a9b5-88f509638882-day-1",
@@ -14752,10 +14765,10 @@
       "plate_number": "72C-345.67",
       "model": "Isuzu Forward NQR75ME4",
       "vehicle_type": "Xe tải 5.1 tấn (Thùng mui bạt Đông Nam Bộ)",
-      "length_cm": 620,
-      "width_cm": 215,
-      "height_cm": 205,
-      "payload_limit_kg": 5100,
+      "length_cm": 360,
+      "width_cm": 175,
+      "height_cm": 180,
+      "payload_limit_kg": 1500,
       "door_position": "REAR",
       "door_width_cm": 215.0,
       "temperature_mode": "DRY",
@@ -14787,7 +14800,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 16.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 115000
+      "fixed_operating_cost_vnd": 115000,
+      "required_license_category": "B"
     },
     {
       "id": "a669469a-9104-4f69-83b5-6f91acfcc887-day-1",
@@ -14834,7 +14848,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 130000
+      "fixed_operating_cost_vnd": 130000,
+      "required_license_category": "C"
     },
     {
       "id": "c8481ff5-8f12-40d2-a896-2f75446dab2e-day-2",
@@ -14881,7 +14896,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 145000
+      "fixed_operating_cost_vnd": 145000,
+      "required_license_category": "C"
     },
     {
       "id": "e1dc08a0-89b5-46bf-8823-7eb02da20ba7-day-2",
@@ -14928,7 +14944,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 125000
+      "fixed_operating_cost_vnd": 125000,
+      "required_license_category": "C"
     },
     {
       "id": "0e8c3ee1-f2d8-42a9-9b34-164e2abf478f-day-2",
@@ -14940,10 +14957,10 @@
       "plate_number": "37C-689.12",
       "model": "Hino 500 Series FC9J",
       "vehicle_type": "Xe tải 6.2 tấn (Thùng kín Bắc Trung Bộ)",
-      "length_cm": 670,
-      "width_cm": 225,
-      "height_cm": 215,
-      "payload_limit_kg": 6200,
+      "length_cm": 360,
+      "width_cm": 175,
+      "height_cm": 180,
+      "payload_limit_kg": 1500,
       "door_position": "REAR",
       "door_width_cm": 225.0,
       "temperature_mode": "DRY",
@@ -14975,7 +14992,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 130000
+      "fixed_operating_cost_vnd": 130000,
+      "required_license_category": "B"
     },
     {
       "id": "7d30445e-e4c0-4498-8606-0a73c5b2d183-day-2",
@@ -14987,10 +15005,10 @@
       "plate_number": "43C-312.45",
       "model": "Isuzu FVR34SE4",
       "vehicle_type": "Xe tải 8 tấn (Thùng kín)",
-      "length_cm": 820,
-      "width_cm": 235,
-      "height_cm": 235,
-      "payload_limit_kg": 8000,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 235.0,
       "temperature_mode": "DRY",
@@ -15022,7 +15040,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 24,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 160000
+      "fixed_operating_cost_vnd": 160000,
+      "required_license_category": "C1"
     },
     {
       "id": "facbe7b0-a72e-4eae-b745-b6d65635c9bd-day-2",
@@ -15034,10 +15053,10 @@
       "plate_number": "NTR-DEMO-04",
       "model": "Nha Trang demo · Thùng cao",
       "vehicle_type": "Nha Trang demo · Thùng cao",
-      "length_cm": 650,
-      "width_cm": 238,
-      "height_cm": 260,
-      "payload_limit_kg": 7500,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 238.0,
       "temperature_mode": "DRY",
@@ -15069,7 +15088,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 0,
-      "fixed_operating_cost_vnd": 147500
+      "fixed_operating_cost_vnd": 147500,
+      "required_license_category": "C1"
     },
     {
       "id": "a9b43f25-324e-4cfc-9195-2ddce774855e-day-2",
@@ -15081,10 +15101,10 @@
       "plate_number": "50H-268.79",
       "model": "Isuzu FVR34QE4",
       "vehicle_type": "Xe tải 8 tấn (Thùng kín liên tỉnh Miền Nam)",
-      "length_cm": 820,
-      "width_cm": 235,
-      "height_cm": 230,
-      "payload_limit_kg": 8000,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 235.0,
       "temperature_mode": "DRY",
@@ -15116,7 +15136,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 145000
+      "fixed_operating_cost_vnd": 145000,
+      "required_license_category": "C1"
     },
     {
       "id": "1a73e816-1550-43cf-a9b5-88f509638882-day-2",
@@ -15128,10 +15149,10 @@
       "plate_number": "72C-345.67",
       "model": "Isuzu Forward NQR75ME4",
       "vehicle_type": "Xe tải 5.1 tấn (Thùng mui bạt Đông Nam Bộ)",
-      "length_cm": 620,
-      "width_cm": 215,
-      "height_cm": 205,
-      "payload_limit_kg": 5100,
+      "length_cm": 360,
+      "width_cm": 175,
+      "height_cm": 180,
+      "payload_limit_kg": 1500,
       "door_position": "REAR",
       "door_width_cm": 215.0,
       "temperature_mode": "DRY",
@@ -15163,7 +15184,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 16.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 115000
+      "fixed_operating_cost_vnd": 115000,
+      "required_license_category": "B"
     },
     {
       "id": "a669469a-9104-4f69-83b5-6f91acfcc887-day-2",
@@ -15210,7 +15232,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 130000
+      "fixed_operating_cost_vnd": 130000,
+      "required_license_category": "C"
     },
     {
       "id": "c8481ff5-8f12-40d2-a896-2f75446dab2e-day-3",
@@ -15257,7 +15280,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 145000
+      "fixed_operating_cost_vnd": 145000,
+      "required_license_category": "C"
     },
     {
       "id": "e1dc08a0-89b5-46bf-8823-7eb02da20ba7-day-3",
@@ -15304,7 +15328,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 125000
+      "fixed_operating_cost_vnd": 125000,
+      "required_license_category": "C"
     },
     {
       "id": "0e8c3ee1-f2d8-42a9-9b34-164e2abf478f-day-3",
@@ -15316,10 +15341,10 @@
       "plate_number": "37C-689.12",
       "model": "Hino 500 Series FC9J",
       "vehicle_type": "Xe tải 6.2 tấn (Thùng kín Bắc Trung Bộ)",
-      "length_cm": 670,
-      "width_cm": 225,
-      "height_cm": 215,
-      "payload_limit_kg": 6200,
+      "length_cm": 360,
+      "width_cm": 175,
+      "height_cm": 180,
+      "payload_limit_kg": 1500,
       "door_position": "REAR",
       "door_width_cm": 225.0,
       "temperature_mode": "DRY",
@@ -15351,7 +15376,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 130000
+      "fixed_operating_cost_vnd": 130000,
+      "required_license_category": "B"
     },
     {
       "id": "7d30445e-e4c0-4498-8606-0a73c5b2d183-day-3",
@@ -15363,10 +15389,10 @@
       "plate_number": "43C-312.45",
       "model": "Isuzu FVR34SE4",
       "vehicle_type": "Xe tải 8 tấn (Thùng kín)",
-      "length_cm": 820,
-      "width_cm": 235,
-      "height_cm": 235,
-      "payload_limit_kg": 8000,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 235.0,
       "temperature_mode": "DRY",
@@ -15398,7 +15424,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 24,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 160000
+      "fixed_operating_cost_vnd": 160000,
+      "required_license_category": "C1"
     },
     {
       "id": "facbe7b0-a72e-4eae-b745-b6d65635c9bd-day-3",
@@ -15410,10 +15437,10 @@
       "plate_number": "NTR-DEMO-04",
       "model": "Nha Trang demo · Thùng cao",
       "vehicle_type": "Nha Trang demo · Thùng cao",
-      "length_cm": 650,
-      "width_cm": 238,
-      "height_cm": 260,
-      "payload_limit_kg": 7500,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 238.0,
       "temperature_mode": "DRY",
@@ -15445,7 +15472,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 0,
-      "fixed_operating_cost_vnd": 147500
+      "fixed_operating_cost_vnd": 147500,
+      "required_license_category": "C1"
     },
     {
       "id": "a9b43f25-324e-4cfc-9195-2ddce774855e-day-3",
@@ -15457,10 +15485,10 @@
       "plate_number": "50H-268.79",
       "model": "Isuzu FVR34QE4",
       "vehicle_type": "Xe tải 8 tấn (Thùng kín liên tỉnh Miền Nam)",
-      "length_cm": 820,
-      "width_cm": 235,
-      "height_cm": 230,
-      "payload_limit_kg": 8000,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 235.0,
       "temperature_mode": "DRY",
@@ -15492,7 +15520,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 145000
+      "fixed_operating_cost_vnd": 145000,
+      "required_license_category": "C1"
     },
     {
       "id": "1a73e816-1550-43cf-a9b5-88f509638882-day-3",
@@ -15504,10 +15533,10 @@
       "plate_number": "72C-345.67",
       "model": "Isuzu Forward NQR75ME4",
       "vehicle_type": "Xe tải 5.1 tấn (Thùng mui bạt Đông Nam Bộ)",
-      "length_cm": 620,
-      "width_cm": 215,
-      "height_cm": 205,
-      "payload_limit_kg": 5100,
+      "length_cm": 360,
+      "width_cm": 175,
+      "height_cm": 180,
+      "payload_limit_kg": 1500,
       "door_position": "REAR",
       "door_width_cm": 215.0,
       "temperature_mode": "DRY",
@@ -15539,7 +15568,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 16.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 115000
+      "fixed_operating_cost_vnd": 115000,
+      "required_license_category": "B"
     },
     {
       "id": "a669469a-9104-4f69-83b5-6f91acfcc887-day-3",
@@ -15586,7 +15616,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 130000
+      "fixed_operating_cost_vnd": 130000,
+      "required_license_category": "C"
     },
     {
       "id": "c8481ff5-8f12-40d2-a896-2f75446dab2e-day-4",
@@ -15633,7 +15664,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 145000
+      "fixed_operating_cost_vnd": 145000,
+      "required_license_category": "C"
     },
     {
       "id": "e1dc08a0-89b5-46bf-8823-7eb02da20ba7-day-4",
@@ -15680,7 +15712,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 125000
+      "fixed_operating_cost_vnd": 125000,
+      "required_license_category": "C"
     },
     {
       "id": "0e8c3ee1-f2d8-42a9-9b34-164e2abf478f-day-4",
@@ -15692,10 +15725,10 @@
       "plate_number": "37C-689.12",
       "model": "Hino 500 Series FC9J",
       "vehicle_type": "Xe tải 6.2 tấn (Thùng kín Bắc Trung Bộ)",
-      "length_cm": 670,
-      "width_cm": 225,
-      "height_cm": 215,
-      "payload_limit_kg": 6200,
+      "length_cm": 360,
+      "width_cm": 175,
+      "height_cm": 180,
+      "payload_limit_kg": 1500,
       "door_position": "REAR",
       "door_width_cm": 225.0,
       "temperature_mode": "DRY",
@@ -15727,7 +15760,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 130000
+      "fixed_operating_cost_vnd": 130000,
+      "required_license_category": "B"
     },
     {
       "id": "7d30445e-e4c0-4498-8606-0a73c5b2d183-day-4",
@@ -15739,10 +15773,10 @@
       "plate_number": "43C-312.45",
       "model": "Isuzu FVR34SE4",
       "vehicle_type": "Xe tải 8 tấn (Thùng kín)",
-      "length_cm": 820,
-      "width_cm": 235,
-      "height_cm": 235,
-      "payload_limit_kg": 8000,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 235.0,
       "temperature_mode": "DRY",
@@ -15774,7 +15808,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 24,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 160000
+      "fixed_operating_cost_vnd": 160000,
+      "required_license_category": "C1"
     },
     {
       "id": "facbe7b0-a72e-4eae-b745-b6d65635c9bd-day-4",
@@ -15786,10 +15821,10 @@
       "plate_number": "NTR-DEMO-04",
       "model": "Nha Trang demo · Thùng cao",
       "vehicle_type": "Nha Trang demo · Thùng cao",
-      "length_cm": 650,
-      "width_cm": 238,
-      "height_cm": 260,
-      "payload_limit_kg": 7500,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 238.0,
       "temperature_mode": "DRY",
@@ -15821,7 +15856,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 0,
-      "fixed_operating_cost_vnd": 147500
+      "fixed_operating_cost_vnd": 147500,
+      "required_license_category": "C1"
     },
     {
       "id": "a9b43f25-324e-4cfc-9195-2ddce774855e-day-4",
@@ -15833,10 +15869,10 @@
       "plate_number": "50H-268.79",
       "model": "Isuzu FVR34QE4",
       "vehicle_type": "Xe tải 8 tấn (Thùng kín liên tỉnh Miền Nam)",
-      "length_cm": 820,
-      "width_cm": 235,
-      "height_cm": 230,
-      "payload_limit_kg": 8000,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 235.0,
       "temperature_mode": "DRY",
@@ -15868,7 +15904,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 145000
+      "fixed_operating_cost_vnd": 145000,
+      "required_license_category": "C1"
     },
     {
       "id": "1a73e816-1550-43cf-a9b5-88f509638882-day-4",
@@ -15880,10 +15917,10 @@
       "plate_number": "72C-345.67",
       "model": "Isuzu Forward NQR75ME4",
       "vehicle_type": "Xe tải 5.1 tấn (Thùng mui bạt Đông Nam Bộ)",
-      "length_cm": 620,
-      "width_cm": 215,
-      "height_cm": 205,
-      "payload_limit_kg": 5100,
+      "length_cm": 360,
+      "width_cm": 175,
+      "height_cm": 180,
+      "payload_limit_kg": 1500,
       "door_position": "REAR",
       "door_width_cm": 215.0,
       "temperature_mode": "DRY",
@@ -15915,7 +15952,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 16.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 115000
+      "fixed_operating_cost_vnd": 115000,
+      "required_license_category": "B"
     },
     {
       "id": "a669469a-9104-4f69-83b5-6f91acfcc887-day-4",
@@ -15962,7 +16000,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 130000
+      "fixed_operating_cost_vnd": 130000,
+      "required_license_category": "C"
     },
     {
       "id": "c8481ff5-8f12-40d2-a896-2f75446dab2e-day-5",
@@ -16009,7 +16048,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 145000
+      "fixed_operating_cost_vnd": 145000,
+      "required_license_category": "C"
     },
     {
       "id": "e1dc08a0-89b5-46bf-8823-7eb02da20ba7-day-5",
@@ -16056,7 +16096,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 125000
+      "fixed_operating_cost_vnd": 125000,
+      "required_license_category": "C"
     },
     {
       "id": "0e8c3ee1-f2d8-42a9-9b34-164e2abf478f-day-5",
@@ -16068,10 +16109,10 @@
       "plate_number": "37C-689.12",
       "model": "Hino 500 Series FC9J",
       "vehicle_type": "Xe tải 6.2 tấn (Thùng kín Bắc Trung Bộ)",
-      "length_cm": 670,
-      "width_cm": 225,
-      "height_cm": 215,
-      "payload_limit_kg": 6200,
+      "length_cm": 360,
+      "width_cm": 175,
+      "height_cm": 180,
+      "payload_limit_kg": 1500,
       "door_position": "REAR",
       "door_width_cm": 225.0,
       "temperature_mode": "DRY",
@@ -16103,7 +16144,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 130000
+      "fixed_operating_cost_vnd": 130000,
+      "required_license_category": "B"
     },
     {
       "id": "7d30445e-e4c0-4498-8606-0a73c5b2d183-day-5",
@@ -16115,10 +16157,10 @@
       "plate_number": "43C-312.45",
       "model": "Isuzu FVR34SE4",
       "vehicle_type": "Xe tải 8 tấn (Thùng kín)",
-      "length_cm": 820,
-      "width_cm": 235,
-      "height_cm": 235,
-      "payload_limit_kg": 8000,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 235.0,
       "temperature_mode": "DRY",
@@ -16150,7 +16192,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 24,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 160000
+      "fixed_operating_cost_vnd": 160000,
+      "required_license_category": "C1"
     },
     {
       "id": "facbe7b0-a72e-4eae-b745-b6d65635c9bd-day-5",
@@ -16162,10 +16205,10 @@
       "plate_number": "NTR-DEMO-04",
       "model": "Nha Trang demo · Thùng cao",
       "vehicle_type": "Nha Trang demo · Thùng cao",
-      "length_cm": 650,
-      "width_cm": 238,
-      "height_cm": 260,
-      "payload_limit_kg": 7500,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 238.0,
       "temperature_mode": "DRY",
@@ -16197,7 +16240,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 0,
-      "fixed_operating_cost_vnd": 147500
+      "fixed_operating_cost_vnd": 147500,
+      "required_license_category": "C1"
     },
     {
       "id": "a9b43f25-324e-4cfc-9195-2ddce774855e-day-5",
@@ -16209,10 +16253,10 @@
       "plate_number": "50H-268.79",
       "model": "Isuzu FVR34QE4",
       "vehicle_type": "Xe tải 8 tấn (Thùng kín liên tỉnh Miền Nam)",
-      "length_cm": 820,
-      "width_cm": 235,
-      "height_cm": 230,
-      "payload_limit_kg": 8000,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 235.0,
       "temperature_mode": "DRY",
@@ -16244,7 +16288,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 145000
+      "fixed_operating_cost_vnd": 145000,
+      "required_license_category": "C1"
     },
     {
       "id": "1a73e816-1550-43cf-a9b5-88f509638882-day-5",
@@ -16256,10 +16301,10 @@
       "plate_number": "72C-345.67",
       "model": "Isuzu Forward NQR75ME4",
       "vehicle_type": "Xe tải 5.1 tấn (Thùng mui bạt Đông Nam Bộ)",
-      "length_cm": 620,
-      "width_cm": 215,
-      "height_cm": 205,
-      "payload_limit_kg": 5100,
+      "length_cm": 360,
+      "width_cm": 175,
+      "height_cm": 180,
+      "payload_limit_kg": 1500,
       "door_position": "REAR",
       "door_width_cm": 215.0,
       "temperature_mode": "DRY",
@@ -16291,7 +16336,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 16.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 115000
+      "fixed_operating_cost_vnd": 115000,
+      "required_license_category": "B"
     },
     {
       "id": "a669469a-9104-4f69-83b5-6f91acfcc887-day-5",
@@ -16338,7 +16384,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 130000
+      "fixed_operating_cost_vnd": 130000,
+      "required_license_category": "C"
     },
     {
       "id": "c8481ff5-8f12-40d2-a896-2f75446dab2e-day-6",
@@ -16385,7 +16432,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 145000
+      "fixed_operating_cost_vnd": 145000,
+      "required_license_category": "C"
     },
     {
       "id": "e1dc08a0-89b5-46bf-8823-7eb02da20ba7-day-6",
@@ -16432,7 +16480,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 125000
+      "fixed_operating_cost_vnd": 125000,
+      "required_license_category": "C"
     },
     {
       "id": "0e8c3ee1-f2d8-42a9-9b34-164e2abf478f-day-6",
@@ -16444,10 +16493,10 @@
       "plate_number": "37C-689.12",
       "model": "Hino 500 Series FC9J",
       "vehicle_type": "Xe tải 6.2 tấn (Thùng kín Bắc Trung Bộ)",
-      "length_cm": 670,
-      "width_cm": 225,
-      "height_cm": 215,
-      "payload_limit_kg": 6200,
+      "length_cm": 360,
+      "width_cm": 175,
+      "height_cm": 180,
+      "payload_limit_kg": 1500,
       "door_position": "REAR",
       "door_width_cm": 225.0,
       "temperature_mode": "DRY",
@@ -16479,7 +16528,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 130000
+      "fixed_operating_cost_vnd": 130000,
+      "required_license_category": "B"
     },
     {
       "id": "7d30445e-e4c0-4498-8606-0a73c5b2d183-day-6",
@@ -16491,10 +16541,10 @@
       "plate_number": "43C-312.45",
       "model": "Isuzu FVR34SE4",
       "vehicle_type": "Xe tải 8 tấn (Thùng kín)",
-      "length_cm": 820,
-      "width_cm": 235,
-      "height_cm": 235,
-      "payload_limit_kg": 8000,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 235.0,
       "temperature_mode": "DRY",
@@ -16526,7 +16576,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 24,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 160000
+      "fixed_operating_cost_vnd": 160000,
+      "required_license_category": "C1"
     },
     {
       "id": "facbe7b0-a72e-4eae-b745-b6d65635c9bd-day-6",
@@ -16538,10 +16589,10 @@
       "plate_number": "NTR-DEMO-04",
       "model": "Nha Trang demo · Thùng cao",
       "vehicle_type": "Nha Trang demo · Thùng cao",
-      "length_cm": 650,
-      "width_cm": 238,
-      "height_cm": 260,
-      "payload_limit_kg": 7500,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 238.0,
       "temperature_mode": "DRY",
@@ -16573,7 +16624,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 0,
-      "fixed_operating_cost_vnd": 147500
+      "fixed_operating_cost_vnd": 147500,
+      "required_license_category": "C1"
     },
     {
       "id": "a9b43f25-324e-4cfc-9195-2ddce774855e-day-6",
@@ -16585,10 +16637,10 @@
       "plate_number": "50H-268.79",
       "model": "Isuzu FVR34QE4",
       "vehicle_type": "Xe tải 8 tấn (Thùng kín liên tỉnh Miền Nam)",
-      "length_cm": 820,
-      "width_cm": 235,
-      "height_cm": 230,
-      "payload_limit_kg": 8000,
+      "length_cm": 500,
+      "width_cm": 200,
+      "height_cm": 210,
+      "payload_limit_kg": 3500,
       "door_position": "REAR",
       "door_width_cm": 235.0,
       "temperature_mode": "DRY",
@@ -16620,7 +16672,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 21,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 145000
+      "fixed_operating_cost_vnd": 145000,
+      "required_license_category": "C1"
     },
     {
       "id": "1a73e816-1550-43cf-a9b5-88f509638882-day-6",
@@ -16632,10 +16685,10 @@
       "plate_number": "72C-345.67",
       "model": "Isuzu Forward NQR75ME4",
       "vehicle_type": "Xe tải 5.1 tấn (Thùng mui bạt Đông Nam Bộ)",
-      "length_cm": 620,
-      "width_cm": 215,
-      "height_cm": 205,
-      "payload_limit_kg": 5100,
+      "length_cm": 360,
+      "width_cm": 175,
+      "height_cm": 180,
+      "payload_limit_kg": 1500,
       "door_position": "REAR",
       "door_width_cm": 215.0,
       "temperature_mode": "DRY",
@@ -16667,7 +16720,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 16.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 115000
+      "fixed_operating_cost_vnd": 115000,
+      "required_license_category": "B"
     },
     {
       "id": "a669469a-9104-4f69-83b5-6f91acfcc887-day-6",
@@ -16714,7 +16768,8 @@
       "toll_factor": 1,
       "fuel_consumption_liters_per_100_km": 18.5,
       "load_fuel_surcharge_percent_at_full_payload": 20,
-      "fixed_operating_cost_vnd": 130000
+      "fixed_operating_cost_vnd": 130000,
+      "required_license_category": "C"
     }
   ],
   "drivers": [
@@ -16758,7 +16813,7 @@
       "crew_branch_id": "b476a0f9-ec22-4208-879f-1fc782a646d6",
       "service_day_index": 0,
       "full_name": "Nguyễn Hữu Thắng",
-      "license_class": "C",
+      "license_class": "C1",
       "fixed_salary_monthly_vnd": 13000000,
       "trip_base_pay_vnd": 190000,
       "per_km_pay_vnd": 1350,
@@ -16775,7 +16830,7 @@
       "crew_branch_id": "b476a0f9-ec22-4208-879f-1fc782a646d6",
       "service_day_index": 0,
       "full_name": "Trần Đình Trọng",
-      "license_class": "C",
+      "license_class": "B",
       "fixed_salary_monthly_vnd": 13500000,
       "trip_base_pay_vnd": 160000,
       "per_km_pay_vnd": 1100,
@@ -16792,7 +16847,7 @@
       "crew_branch_id": "6714a23b-14b0-4439-9429-12572c4a8651",
       "service_day_index": 0,
       "full_name": "Huỳnh Hữu Nghĩa",
-      "license_class": "C",
+      "license_class": "B",
       "fixed_salary_monthly_vnd": 10000000,
       "trip_base_pay_vnd": 100000,
       "per_km_pay_vnd": 1000,
@@ -16809,7 +16864,7 @@
       "crew_branch_id": "6714a23b-14b0-4439-9429-12572c4a8651",
       "service_day_index": 0,
       "full_name": "Lê Minh Khôi",
-      "license_class": "C",
+      "license_class": "C1",
       "fixed_salary_monthly_vnd": 12500000,
       "trip_base_pay_vnd": 150000,
       "per_km_pay_vnd": 1000,
@@ -16877,7 +16932,7 @@
       "crew_branch_id": "b476a0f9-ec22-4208-879f-1fc782a646d6",
       "service_day_index": 1,
       "full_name": "Nguyễn Hữu Thắng",
-      "license_class": "C",
+      "license_class": "C1",
       "fixed_salary_monthly_vnd": 13000000,
       "trip_base_pay_vnd": 190000,
       "per_km_pay_vnd": 1350,
@@ -16911,7 +16966,7 @@
       "crew_branch_id": "b476a0f9-ec22-4208-879f-1fc782a646d6",
       "service_day_index": 1,
       "full_name": "Trần Đình Trọng",
-      "license_class": "C",
+      "license_class": "B",
       "fixed_salary_monthly_vnd": 13500000,
       "trip_base_pay_vnd": 160000,
       "per_km_pay_vnd": 1100,
@@ -16928,7 +16983,7 @@
       "crew_branch_id": "6714a23b-14b0-4439-9429-12572c4a8651",
       "service_day_index": 1,
       "full_name": "Huỳnh Hữu Nghĩa",
-      "license_class": "C",
+      "license_class": "B",
       "fixed_salary_monthly_vnd": 10000000,
       "trip_base_pay_vnd": 100000,
       "per_km_pay_vnd": 1000,
@@ -16945,7 +17000,7 @@
       "crew_branch_id": "6714a23b-14b0-4439-9429-12572c4a8651",
       "service_day_index": 1,
       "full_name": "Lê Minh Khôi",
-      "license_class": "C",
+      "license_class": "C1",
       "fixed_salary_monthly_vnd": 12500000,
       "trip_base_pay_vnd": 150000,
       "per_km_pay_vnd": 1000,
@@ -17013,7 +17068,7 @@
       "crew_branch_id": "b476a0f9-ec22-4208-879f-1fc782a646d6",
       "service_day_index": 2,
       "full_name": "Nguyễn Hữu Thắng",
-      "license_class": "C",
+      "license_class": "C1",
       "fixed_salary_monthly_vnd": 13000000,
       "trip_base_pay_vnd": 190000,
       "per_km_pay_vnd": 1350,
@@ -17047,7 +17102,7 @@
       "crew_branch_id": "b476a0f9-ec22-4208-879f-1fc782a646d6",
       "service_day_index": 2,
       "full_name": "Trần Đình Trọng",
-      "license_class": "C",
+      "license_class": "B",
       "fixed_salary_monthly_vnd": 13500000,
       "trip_base_pay_vnd": 160000,
       "per_km_pay_vnd": 1100,
@@ -17064,7 +17119,7 @@
       "crew_branch_id": "6714a23b-14b0-4439-9429-12572c4a8651",
       "service_day_index": 2,
       "full_name": "Huỳnh Hữu Nghĩa",
-      "license_class": "C",
+      "license_class": "B",
       "fixed_salary_monthly_vnd": 10000000,
       "trip_base_pay_vnd": 100000,
       "per_km_pay_vnd": 1000,
@@ -17081,7 +17136,7 @@
       "crew_branch_id": "6714a23b-14b0-4439-9429-12572c4a8651",
       "service_day_index": 2,
       "full_name": "Lê Minh Khôi",
-      "license_class": "C",
+      "license_class": "C1",
       "fixed_salary_monthly_vnd": 12500000,
       "trip_base_pay_vnd": 150000,
       "per_km_pay_vnd": 1000,
@@ -17149,7 +17204,7 @@
       "crew_branch_id": "b476a0f9-ec22-4208-879f-1fc782a646d6",
       "service_day_index": 3,
       "full_name": "Nguyễn Hữu Thắng",
-      "license_class": "C",
+      "license_class": "C1",
       "fixed_salary_monthly_vnd": 13000000,
       "trip_base_pay_vnd": 190000,
       "per_km_pay_vnd": 1350,
@@ -17183,7 +17238,7 @@
       "crew_branch_id": "b476a0f9-ec22-4208-879f-1fc782a646d6",
       "service_day_index": 3,
       "full_name": "Trần Đình Trọng",
-      "license_class": "C",
+      "license_class": "B",
       "fixed_salary_monthly_vnd": 13500000,
       "trip_base_pay_vnd": 160000,
       "per_km_pay_vnd": 1100,
@@ -17200,7 +17255,7 @@
       "crew_branch_id": "6714a23b-14b0-4439-9429-12572c4a8651",
       "service_day_index": 3,
       "full_name": "Huỳnh Hữu Nghĩa",
-      "license_class": "C",
+      "license_class": "B",
       "fixed_salary_monthly_vnd": 10000000,
       "trip_base_pay_vnd": 100000,
       "per_km_pay_vnd": 1000,
@@ -17217,7 +17272,7 @@
       "crew_branch_id": "6714a23b-14b0-4439-9429-12572c4a8651",
       "service_day_index": 3,
       "full_name": "Lê Minh Khôi",
-      "license_class": "C",
+      "license_class": "C1",
       "fixed_salary_monthly_vnd": 12500000,
       "trip_base_pay_vnd": 150000,
       "per_km_pay_vnd": 1000,
@@ -17285,7 +17340,7 @@
       "crew_branch_id": "b476a0f9-ec22-4208-879f-1fc782a646d6",
       "service_day_index": 4,
       "full_name": "Nguyễn Hữu Thắng",
-      "license_class": "C",
+      "license_class": "C1",
       "fixed_salary_monthly_vnd": 13000000,
       "trip_base_pay_vnd": 190000,
       "per_km_pay_vnd": 1350,
@@ -17319,7 +17374,7 @@
       "crew_branch_id": "b476a0f9-ec22-4208-879f-1fc782a646d6",
       "service_day_index": 4,
       "full_name": "Trần Đình Trọng",
-      "license_class": "C",
+      "license_class": "B",
       "fixed_salary_monthly_vnd": 13500000,
       "trip_base_pay_vnd": 160000,
       "per_km_pay_vnd": 1100,
@@ -17336,7 +17391,7 @@
       "crew_branch_id": "6714a23b-14b0-4439-9429-12572c4a8651",
       "service_day_index": 4,
       "full_name": "Huỳnh Hữu Nghĩa",
-      "license_class": "C",
+      "license_class": "B",
       "fixed_salary_monthly_vnd": 10000000,
       "trip_base_pay_vnd": 100000,
       "per_km_pay_vnd": 1000,
@@ -17353,7 +17408,7 @@
       "crew_branch_id": "6714a23b-14b0-4439-9429-12572c4a8651",
       "service_day_index": 4,
       "full_name": "Lê Minh Khôi",
-      "license_class": "C",
+      "license_class": "C1",
       "fixed_salary_monthly_vnd": 12500000,
       "trip_base_pay_vnd": 150000,
       "per_km_pay_vnd": 1000,
@@ -17421,7 +17476,7 @@
       "crew_branch_id": "b476a0f9-ec22-4208-879f-1fc782a646d6",
       "service_day_index": 5,
       "full_name": "Nguyễn Hữu Thắng",
-      "license_class": "C",
+      "license_class": "C1",
       "fixed_salary_monthly_vnd": 13000000,
       "trip_base_pay_vnd": 190000,
       "per_km_pay_vnd": 1350,
@@ -17455,7 +17510,7 @@
       "crew_branch_id": "b476a0f9-ec22-4208-879f-1fc782a646d6",
       "service_day_index": 5,
       "full_name": "Trần Đình Trọng",
-      "license_class": "C",
+      "license_class": "B",
       "fixed_salary_monthly_vnd": 13500000,
       "trip_base_pay_vnd": 160000,
       "per_km_pay_vnd": 1100,
@@ -17472,7 +17527,7 @@
       "crew_branch_id": "6714a23b-14b0-4439-9429-12572c4a8651",
       "service_day_index": 5,
       "full_name": "Huỳnh Hữu Nghĩa",
-      "license_class": "C",
+      "license_class": "B",
       "fixed_salary_monthly_vnd": 10000000,
       "trip_base_pay_vnd": 100000,
       "per_km_pay_vnd": 1000,
@@ -17489,7 +17544,7 @@
       "crew_branch_id": "6714a23b-14b0-4439-9429-12572c4a8651",
       "service_day_index": 5,
       "full_name": "Lê Minh Khôi",
-      "license_class": "C",
+      "license_class": "C1",
       "fixed_salary_monthly_vnd": 12500000,
       "trip_base_pay_vnd": 150000,
       "per_km_pay_vnd": 1000,
@@ -17557,7 +17612,7 @@
       "crew_branch_id": "b476a0f9-ec22-4208-879f-1fc782a646d6",
       "service_day_index": 6,
       "full_name": "Nguyễn Hữu Thắng",
-      "license_class": "C",
+      "license_class": "C1",
       "fixed_salary_monthly_vnd": 13000000,
       "trip_base_pay_vnd": 190000,
       "per_km_pay_vnd": 1350,
@@ -17591,7 +17646,7 @@
       "crew_branch_id": "b476a0f9-ec22-4208-879f-1fc782a646d6",
       "service_day_index": 6,
       "full_name": "Trần Đình Trọng",
-      "license_class": "C",
+      "license_class": "B",
       "fixed_salary_monthly_vnd": 13500000,
       "trip_base_pay_vnd": 160000,
       "per_km_pay_vnd": 1100,
@@ -17608,7 +17663,7 @@
       "crew_branch_id": "6714a23b-14b0-4439-9429-12572c4a8651",
       "service_day_index": 6,
       "full_name": "Huỳnh Hữu Nghĩa",
-      "license_class": "C",
+      "license_class": "B",
       "fixed_salary_monthly_vnd": 10000000,
       "trip_base_pay_vnd": 100000,
       "per_km_pay_vnd": 1000,
@@ -17625,7 +17680,7 @@
       "crew_branch_id": "6714a23b-14b0-4439-9429-12572c4a8651",
       "service_day_index": 6,
       "full_name": "Lê Minh Khôi",
-      "license_class": "C",
+      "license_class": "C1",
       "fixed_salary_monthly_vnd": 12500000,
       "trip_base_pay_vnd": 150000,
       "per_km_pay_vnd": 1000,

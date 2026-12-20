@@ -4,6 +4,16 @@ from app.request_preprocessor import _CargoFitProbe, split_infeasible_orders_acr
 from test_benchmark_contract import comparison_request
 
 
+def test_volume_overflow_detected_even_after_layout_deadline():
+    from app.request_preprocessor import find_oversized_splittable_order_ids
+    request = bundle_request(2, 2)
+    request.demo_stacking = comparison_request().demo_stacking
+    for item in request.orders[0].items:
+        item.length_cm = 60
+        item.height_cm = 90
+    assert find_oversized_splittable_order_ids(request, deadline=0)[0] == {"bundle"}
+
+
 def bundle_request(packages, vehicles):
     request = comparison_request()
     template = request.orders[0]

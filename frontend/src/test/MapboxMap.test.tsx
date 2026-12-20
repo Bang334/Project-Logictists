@@ -33,7 +33,7 @@ const mapboxMocks = vi.hoisted(() => {
     zoom = 11;
     zooming = false;
     zoomStart?: (event: { originalEvent?: Event; error?: Error }) => void;
-    easeTo = vi.fn(({ zoom }: { zoom: number }) => { this.zoom = zoom; });
+    easeTo = vi.fn(({ zoom }: { zoom?: number }) => { this.zoom = zoom ?? this.zoom; });
     jumpTo = vi.fn(({ zoom }: { center: [number, number]; zoom?: number }) => { this.zoom = zoom ?? this.zoom; });
 
     constructor(readonly options?: { style?: unknown; accessToken?: string }) {
@@ -302,7 +302,7 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     expect(map.easeTo).not.toHaveBeenCalled();
   });
 
-  it('pauses at the selected stop, zooms to the truck and highlights the next leg', () => {
+  it('pauses at the selected stop, preserves zoom and highlights the next leg', () => {
     let nextFrame: FrameRequestCallback | undefined;
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
       nextFrame = callback;
@@ -332,7 +332,8 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
 
     expect(getByRole('button', { name: 'Chạy mô phỏng' })).toBeInTheDocument();
     const truck = mapboxMocks.markerInstances[mapboxMocks.markerInstances.length - 1];
-    expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ center: coordinates[1], zoom: 13 }));
+    expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ center: coordinates[1] }));
+    expect(map.easeTo.mock.calls[map.easeTo.mock.calls.length - 1][0]).not.toHaveProperty('zoom');
     expect(truck).toMatchObject({ coordinate: coordinates[1] });
     expect(map.getSource('next-route')?.setData).toHaveBeenLastCalledWith(expect.objectContaining({
       geometry: { type: 'LineString', coordinates: [coordinates[1], coordinates[2]] },
@@ -346,7 +347,7 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     });
     expect(truck).not.toMatchObject({ coordinate: coordinates[1] });
     expect(map.jumpTo).toHaveBeenLastCalledWith({ center: (truck as InstanceType<typeof mapboxMocks.MockMarker>).coordinate });
-    expect(map.getZoom()).toBe(13);
+    expect(map.getZoom()).toBe(11);
 
     const updatesBeforeZoom = map.jumpTo.mock.calls.length;
     map.zooming = true;

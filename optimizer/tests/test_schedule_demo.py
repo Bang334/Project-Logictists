@@ -1056,7 +1056,8 @@ def test_daily_active_crew_takes_backlog_and_new_order_before_departures(day, mo
 
 
 @pytest.mark.parametrize('second_allowed', [True, False])
-def test_active_split_needs_every_package_on_a_compatible_route(second_allowed):
+@pytest.mark.parametrize('bulky', [False, True])
+def test_active_split_needs_every_package_on_a_compatible_route(second_allowed, bulky):
     base = comparison_request()
     vehicles = [base.vehicles[0].model_copy(update={'id': name}) for name in ('v1', 'v2')]
     drivers = [base.drivers[0].model_copy(update={'id': name}) for name in ('d1', 'd2')]
@@ -1069,6 +1070,11 @@ def test_active_split_needs_every_package_on_a_compatible_route(second_allowed):
                 'id': f'{oid}-{n}', 'order_id': oid, 'weight_kg': weight,
             }) for n, weight in enumerate(weights)],
         })
+    if bulky:
+        for item in orders['large'].items:
+            item.weight_kg = 10
+            item.length_cm = 60
+            item.height_cm = 90
     matrix = [[abs(a - b) * 100 for a in range(8)] for b in range(8)]
     request = base.model_copy(update={
         'vehicles': vehicles, 'drivers': drivers, 'orders': list(orders.values()),
@@ -1116,6 +1122,7 @@ def test_active_split_needs_every_package_on_a_compatible_route(second_allowed):
     assert progress[0]['phase'] == 'ALNS' and progress[0]['served_count'] == 0
     if second_allowed:
         assert stop.is_set()
+        assert next(p['cycle'] for p in progress if p['served_count']) == 1
         assert progress[-1]['served_count'] == progress[-1]['candidate_count'] == 1
         assert all('large' in schedule_demo.planned_order_ids([r]) for r in optimized)
         schedule_demo.verify_manifest(optimized, list(orders.values()))
@@ -1947,8 +1954,7 @@ def test_overnight_wait_splits_into_wait_and_daily_sleep_across_timeline_and_anc
     )
     order_by_id = {'o1': order}
     node_map = {'p1': 1, 'd1': 2}
-    # 0->1 = 10h drive? 08:00 + 11h + 30m? Use explicit depart at 19:00? Simulate 10.5h leg ending at 19:30 with 600s stop1
-    # Actually 08:00 + 10m + 11h20m? Even cleaner: 19:00 start? Start at 19:00 (68_400), drive 30m -> arrives 19:30 (70_200), wait 9h45m until 05:15 (105_300)!
+    # Reach delivery at 19:40. Its 05:15 opening must not interrupt 22:00–06:00 sleep.
     veh_evening = veh.model_copy(update={'available_start_sec': 19 * 3600})
     order_evening = order.model_copy(update={'pickup_window_start_sec': 19 * 3600})
     order_by_id['o1'] = order_evening
@@ -1975,8 +1981,9 @@ def test_overnight_wait_splits_into_wait_and_daily_sleep_across_timeline_and_anc
     br = sim.rest_breaks[0]
     assert br.reason == 'DAILY_LIMIT'
     assert br.duration_sec == 8 * 3600
-    assert br.start_time_sec == DAY + 5 * 3600 + 15 * 60 - 8 * 3600  # 21:15 Day 1
-    assert br.end_time_sec == DAY + 5 * 3600 + 15 * 60               # 05:15 Day 2
+    assert br.start_time_sec == 22 * 3600
+    assert br.end_time_sec == DAY + 6 * 3600
+    assert sim.scheduled_stops[1].arrival_time_sec == DAY + 6 * 3600
     assert sim.mandatory_rest_sec == 8 * 3600
 
     timeline = schedule_segments(sim.route_start_sec, sim.route_end_sec, sim.scheduled_stops,
@@ -1986,8 +1993,8 @@ def test_overnight_wait_splits_into_wait_and_daily_sleep_across_timeline_and_anc
         ('DRIVE', 600),
         ('SERVICE', 600),
         ('DRIVE', 1_200),
-        ('WAIT', 5_700),       # 19:40 -> 21:15 (1h35m wait)
-        ('REST_DAILY', 28_800), # 21:15 -> 05:15 (8h sleep)
+        ('WAIT', 8_400),       # 19:40 -> 22:00
+        ('REST_DAILY', 28_800), # 22:00 -> 06:00
         ('SERVICE', 600),
     ]
 
@@ -2007,6 +2014,92 @@ def test_overnight_wait_splits_into_wait_and_daily_sleep_across_timeline_and_anc
                             sim2.return_travel_time_sec, sim2.rest_breaks)
     assert tl2 is not None
     assert [seg.type for seg in tl2] == ['DRIVE', 'SERVICE', 'DRIVE', 'WAIT', 'REST_DAILY', 'WAIT', 'SERVICE']
+
+
+@pytest.mark.parametrize('allowance, service_minutes, expected_pay', [
+    (0, 30, 0), (10_000, 30, 0), (350_000, 30, 45_000),
+    (350_000, 120, 180_000), (350_000, 121, 0),
+])
+def test_overtime_requires_earlier_delivery_and_net_savings(allowance, service_minutes, expected_pay):
+    base = comparison_request()
+    vehicle = base.vehicles[0].model_copy(update={'return_to_depot': False, 'available_start_sec': 21600})
+    driver = base.drivers[0].model_copy(update={'fixed_salary_monthly_vnd': 10_560_000})
+    order = base.orders[0].model_copy(update={
+        'source_order_id': None, 'split_group_id': None,
+        'pickup_service_time_sec': 3600, 'delivery_service_time_sec': service_minutes * 60,
+    })
+    rest = DrivingRestPolicy(max_daily_work_sec=36000, max_overtime_minutes=120,
+                             rest_allowance_during_service=False, overnight_allowance_vnd=allowance,
+                             night_rest_window_start_sec=79200, night_rest_window_end_sec=21600)
+    base = base.model_copy(update={
+        'vehicles': [vehicle], 'drivers': [driver], 'orders': [order],
+        'policy': base.policy.model_copy(update={'driving_rest_policy': rest, 'late_delivery_penalty_mode': 'NONE',
+                                                 'monthly_working_minutes': 10560}),
+        'duration_matrix_seconds': [[0, 14400, 0], [0, 0, 18000], [0, 0, 0]],
+        'distance_matrix_meters': [[0, 140000, 0], [0, 0, 180000], [0, 0, 0]],
+    })
+    orders, indexes = {order.id: order}, {order.id: 1}
+    item = order.items[0].id
+    specs = [('PICKUP', order.id, [item], []), ('DELIVERY', order.id, [], [item])]
+    sim = schedule_demo._simulate_full_route(base, vehicle, 0, specs, orders, indexes, 21600)
+    assert sim.feasible and sim.scheduled_stops[-1].arrival_time_sec == DAY + 21600
+    assert sum(br.reason == 'CONTINUOUS_DRIVING' for br in sim.rest_breaks) == 2
+    route = ReplayRoute(route_id=vehicle.id, vehicle_id=vehicle.id, driver_id=driver.id,
+                        start_time_sec=21600, end_time_sec=21600, total_driving_sec=0, stops=[])
+    saved = schedule_demo._project_timeline(route, sim, [], [[], []])
+    changes = schedule_demo._profitable_overtime(base, (saved,), 0, orders, indexes)
+    if not expected_pay:
+        assert not changes
+        return
+    revised, _, cost = changes[route.route_id]
+    assert revised.end_time_sec < DAY
+    assert cost.driver_trip_pay_vnd == cost.overtime_pay_vnd == expected_pay
+    assert revised.cost_breakdown.overtime_pay_vnd == expected_pay
+    assert revised.cost_breakdown.driver_trip_pay_vnd == 0
+    assert schedule_demo._overtime_seconds(revised.timeline, rest) == {0: service_minutes * 60}
+    replay = schedule_demo.Replay(base, {}, 'test', 'v')
+    assert schedule_demo._demo_recorded_plan_cost(replay, (revised,), orders, indexes, monotonic() + 2) == cost.total_cost_vnd
+
+
+@pytest.mark.parametrize('can_finish', [True, False])
+def test_daily_replan_retimes_sleeping_crew_with_cargo_at_midnight(can_finish):
+    base = comparison_request()
+    order = base.orders[0].model_copy(update={
+        'source_order_id': None, 'split_group_id': None,
+        'delivery_window_start_sec': DAY + 5 * 3600,
+        'delivery_window_end_sec': DAY + (7 * 3600 if can_finish else 5 * 3600 + 1800),
+    })
+    base = base.model_copy(update={'orders': [order]})
+    vehicle = base.vehicles[0]
+    orders, indexes = {order.id: order}, {order.id: 1}
+    item = order.items[0]
+    specs = [('PICKUP', order.id, [item.id], []), ('DELIVERY', order.id, [], [item.id])]
+    start = 19 * 3600
+    route = ReplayRoute(route_id=vehicle.id, vehicle_id=vehicle.id, driver_id=base.drivers[0].id,
+                        start_time_sec=start, end_time_sec=start, total_driving_sec=0, stops=[])
+    sim = schedule_demo._simulate_full_route(base, vehicle, 0, specs, orders, indexes, start)
+    assert sim.feasible
+    ok, placements = schedule_demo._validate_suffix_with_frozen_onboard(vehicle, None, {}, specs, {item.id: item})
+    assert ok
+    legacy = schedule_demo._project_timeline(route, sim, [], placements)
+    assert legacy.stops[1].arrival_time_sec == DAY + 5 * 3600
+    snapshot = schedule_demo.DemoSnapshot(replay_version='v', owner_id='u', day=1, additions=(),
+                                          routes=(legacy,), daily_dispatch=True)
+    policy = DrivingRestPolicy(night_rest_window_start_sec=22 * 3600, night_rest_window_end_sec=6 * 3600)
+    replay = schedule_demo.Replay(base.model_copy(update={
+        'policy': base.policy.model_copy(update={'driving_rest_policy': policy}),
+    }), {}, 'test', 'v')
+    settings = schedule_demo.DemoSolverSettings(max_time_seconds=5)
+    if not can_finish:
+        with pytest.raises(schedule_demo.HTTPException, match='khung ngủ'):
+            schedule_demo._replan_daily(replay, snapshot, 2, (), settings)
+        return
+    result = schedule_demo._replan_daily(replay, snapshot, 2, (), settings)
+    repaired, = result.routes
+    assert repaired.stops[0] == legacy.stops[0]
+    assert repaired.stops[0].placed_items and repaired.stops[1].items_unloaded == [item.id]
+    assert repaired.stops[1].arrival_time_sec == DAY + 6 * 3600
+    assert schedule_demo._demo_recorded_plan_cost(replay, result.routes, orders, indexes, monotonic() + 2) is not None
 
 
 def test_to_schedule_splits_saved_long_wait_segments_into_wait_and_daily_sleep():

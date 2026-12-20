@@ -978,6 +978,7 @@ export default function DriverScheduleDemoPage({
           <div ref={transfersSectionRef}>
             <DriverScheduleTransferredOrders
               summary={transferredSummary}
+              plan={activeInspectResult.plan}
               dayLabel={afterResult ? afterHeaderLabel : beforeHeaderLabel}
               focusedOrderId={focusedOrderId}
               onFocusOrder={handleFocusOrder}

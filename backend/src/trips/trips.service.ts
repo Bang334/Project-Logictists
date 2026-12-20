@@ -311,6 +311,7 @@ export class TripsService {
       vehicleTypeRecord?: {
         payloadCapacityKg?: unknown;
         name?: string | null;
+        requiredLicenseCategory?: string | null;
       } | null;
     },
   ): void {
@@ -321,7 +322,7 @@ export class TripsService {
         0,
     );
     const vehicleTypeName = vehicle.vehicleTypeRecord?.name ?? '';
-    if (!canDriverDriveVehicle(licenseClass, payloadKg, vehicleTypeName)) {
+    if (!canDriverDriveVehicle(licenseClass, payloadKg, vehicleTypeName, vehicle.vehicleTypeRecord?.requiredLicenseCategory)) {
       throw new BadRequestException(
         `Tài xế ${driver.fullName ?? ''} (hạng ${licenseClass}) không đủ điều kiện điều khiển xe ${vehicle.plateNumber ?? ''}!`,
       );
@@ -2704,8 +2705,9 @@ export class TripsService {
       typeof this.settingsService?.resolveEffectiveSettings === 'function'
         ? await this.settingsService.resolveEffectiveSettings(companyWide ? null : branchId)
         : null;
-    const effectiveWorkStartTime =
-      effectiveSettings?.costPenalty.workStartTime ?? branch.workStartTime;
+    const effectiveWorkStartTime = rollingDispatch && hubMode
+      ? '06:00'
+      : effectiveSettings?.costPenalty.workStartTime ?? branch.workStartTime;
     const effectiveWorkEndTime =
       effectiveSettings?.costPenalty.workEndTime ?? branch.workEndTime;
 
@@ -2892,7 +2894,13 @@ export class TripsService {
     const historyCutoff = effectiveStartTime ?? planningEpoch;
     const historyStart = startOfWeekInTimeZone(historyCutoff, branch.timezone).getTime();
     const configuredRest = resolveVietnamDrivingRestPolicy(workPolicies, planningEpoch);
-    const drivingRestPolicy = rollingDispatch ? configuredRest : {
+    const drivingRestPolicy = rollingDispatch && hubMode ? {
+      ...configuredRest,
+      enabled: true,
+      rest_allowance_during_service: false,
+      max_daily_work_sec: 10 * 3600,
+      max_overtime_minutes: 120,
+    } : rollingDispatch ? configuredRest : {
       ...configuredRest,
       enabled: true,
       max_weekly_driving_sec: Math.min(configuredRest.max_weekly_driving_sec ?? 48 * 3600, 48 * 3600),
@@ -2942,6 +2950,7 @@ export class TripsService {
         plate_number: vehicle.plateNumber,
         model: vehicle.model,
         vehicle_type: vehicle.vehicleTypeRecord.name,
+        required_license_category: vehicle.vehicleTypeRecord.requiredLicenseCategory,
         length_cm: vehicle.vehicleTypeRecord.lengthCm,
         width_cm: vehicle.vehicleTypeRecord.widthCm,
         height_cm: vehicle.vehicleTypeRecord.heightCm,

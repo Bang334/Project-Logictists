@@ -1,0 +1,69 @@
+.demo-transfer-map {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(280px, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.demo-transfer-map__visual, .demo-transfer-map__details {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.demo-transfer-map__visual > .ant-segmented {
+  justify-self: start;
+}
+
+.demo-transfer-map__heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.demo-transfer-map__heading h3, .demo-transfer-map__step h4 {
+  margin: 0;
+}
+
+.demo-transfer-map__step {
+  padding: 10px 12px;
+  border: 1px solid #d8e3ed;
+  border-inline-start: 4px solid;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.demo-transfer-map__step--hub {
+  border-inline-start-color: #b45309;
+  background: #fffbeb;
+}
+
+.demo-transfer-map__step dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 8px 0 0;
+}
+
+.demo-transfer-map__step dt, .demo-transfer-map__status {
+  color: #45586e;
+}
+
+.demo-transfer-map__step dd, .demo-transfer-map__status p {
+  margin: 0;
+}
+
+.demo-transfer-map__step dd > span {
+  display: block;
+}
+
+.demo-transfer-map__details > .ant-btn {
+  justify-self: start;
+}
+
+@media (max-width: 800px) {
+  .demo-transfer-map {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

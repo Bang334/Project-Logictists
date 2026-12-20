@@ -1299,6 +1299,7 @@ class HybridALNSSolver:
         max_delta: Optional[int] = None,
         distinct_vehicles: bool = False,
         max_evals: Optional[int] = None,
+        empty_gaps_only: bool = False,
     ) -> List[_Insertion]:
         """Return cheapest packing-feasible insertions on explicit vehicles.
 
@@ -1395,7 +1396,19 @@ class HybridALNSSolver:
             end_depot_idx = prescreen_ctx[1] if prescreen_ctx is not None else None
             n_cur = len(current)
             next_stop_check = 0.0
-            for pickup_pos, delivery_pos in self._candidate_positions(n_cur):
+            if empty_gaps_only:
+                # A direct pickup/delivery pair at zero onboard load leaves the
+                # packing of every other leg intact. Still validate the full trip.
+                gaps = [(0, 1)]
+                onboard = 0
+                for pos, stop in enumerate(current, 1):
+                    onboard += 1 if stop.stop_type == "PICKUP" else -1
+                    if onboard == 0:
+                        gaps.append((pos, pos + 1))
+                positions = gaps
+            else:
+                positions = self._candidate_positions(n_cur)
+            for pickup_pos, delivery_pos in positions:
                 now = time.perf_counter()
                 if now >= scan_deadline:
                     break
@@ -1778,11 +1791,12 @@ class HybridALNSSolver:
         else:
             end = now + 12.0
 
-        def _order_priority(oid: str) -> Tuple[int, float, int, str]:
+        def _order_priority(oid: str) -> Tuple[int, int, float, float, int, str]:
             order = self.order_by_id[oid]
             src_id = order.source_order_id or oid
             is_req = 0 if src_id in self._required_source_ids else 1
-            return (is_req, -float(order.total_weight_kg), int(order.delivery_window_end_sec), oid)
+            return (is_req, 0 if order.split_group_id else 1, -order.total_volume_m3 if order.split_group_id else 0,
+                    -float(order.total_weight_kg), int(order.delivery_window_end_sec), oid)
 
         ordered_pending = sorted(dict.fromkeys(pending), key=_order_priority)
         changed = False
@@ -1797,7 +1811,14 @@ class HybridALNSSolver:
             order_end = min(end, now + max(0.15, (end - now) / left))
             best_opt: Optional[_Insertion] = None
             active_indices = [idx for idx, r in enumerate(routes) if r]
-            if active_indices:
+            if self.is_rolling and self.order_by_id[oid].split_group_id and active_indices:
+                gaps = self._insertions_on_vehicles(
+                    oid, routes, active_indices, now + (order_end - now) * 0.5, 1,
+                    empty_gaps_only=True,
+                )
+                if gaps:
+                    best_opt = gaps[0]
+            if active_indices and best_opt is None:
                 per_truck = max(0.04, (order_end - now) * 0.7 / len(active_indices))
                 for idx in active_indices:
                     t_now = time.perf_counter()
@@ -1829,6 +1850,10 @@ class HybridALNSSolver:
                 remaining.append(oid)
 
         pending[:] = remaining
+        if self._split_groups and pending:
+            cleaned, missing = self._sanitize_split_groups(routes, pending)
+            routes[:] = cleaned
+            pending[:] = missing
 
         # Pass 2: for small stubborn leftovers (e.g. 1..12 orders blocked by neighboring
         # stops on tight 3D/schedule routes), locally ruin neighbors and place pending FIRST.
@@ -1846,12 +1871,15 @@ class HybridALNSSolver:
             if self.is_rolling and self._required_source_ids
             else []
         )
+        def few_pending_sources() -> bool:
+            return len({self.order_by_id[oid].source_order_id or oid for oid in pending}) <= 3
+
         run_pass2 = (
             bool(pending)
             and time.perf_counter() < end - 0.15
             and (
                 (not self.is_rolling and len(pending) <= 12)
-                or (self.is_rolling and (len(pending) <= 3 or bool(pass2_required)))
+                or (self.is_rolling and (few_pending_sources() or bool(pass2_required)))
             )
         )
         if run_pass2:
@@ -1900,7 +1928,7 @@ class HybridALNSSolver:
                         routes[:] = cand_routes
                         pending[:] = cand_unassigned
                         pass2_targets = [oid for oid in pass2_targets if oid in set(pending)]
-                        if not pass2_targets and self.is_rolling and len(pending) > 3:
+                        if not pass2_targets and self.is_rolling and not few_pending_sources():
                             break
                         if not pass2_targets:
                             pass2_targets = list(pending)

@@ -27,6 +27,7 @@ from .convergence import (
 from .plan_backup import (
     cleanup_verified_plan_backups,
     load_verified_plan_backups,
+    save_verified_plan_backup,
 )
 
 from .interprovincial import (
@@ -53,16 +54,19 @@ from .models import (
 )
 from .routing_solver import FleetRoutingSolver
 from .request_preprocessor import (
+    balanced_split_seed,
     find_oversized_splittable_order_ids,
     prune_unserviceable_virtual_resources,
     request_with_vehicle_slots,
     split_orders_within_deadline,
+    volume_cm3,
 )
 from .residual_order_split import (
     assign_residual_orders_dynamically,
     build_expanded_request_for_plan,
     partition_phase1_request,
     remove_split_source,
+    repair_split_legs,
 )
 from .search_policy import (
     AdaptiveSearchPolicy,
@@ -76,6 +80,7 @@ from .search_strategies import (
 )
 from .hybrid_alns_engine import LARGE_SEED_ORDER_COUNT, PackingAwareHybridALNSOptimizer
 from .ils_engine import PackingAwareILSOptimizer
+from .driver_matcher import DriverMatcher
 from .cross_seed_partitioning import (
     route_pool_signature,
     solve_cross_seed_set_partitioning,
@@ -439,7 +444,7 @@ def _joint_split_seed(
     existing = sorted({s.order_id for r in plan.routes for s in r.stops
                        if s.order_id and "::split:" in (s.allocation_id or "")})
     previous = None
-    if existing:
+    if existing and holdouts.issubset(existing):
         previous = (build_expanded_request_for_plan(full, plan), plan)
         if seed % 2 == 0:
             return previous
@@ -450,15 +455,42 @@ def _joint_split_seed(
         plan = reduced
     is_rolling_req = full.rolling_next_dispatch_sec is not None
     primary_variant = seed % 3 + 1
+    # The first repair may change both the number of allocations and their sizes.
+    if is_rolling_req and not existing and holdouts:
+        max_volume = max((volume_cm3(v) for v in full.vehicles), default=0.0)
+        if any(o.id in holdouts and sum(map(volume_cm3, o.items)) > max_volume for o in full.orders):
+            fallback = None
+            for extra in (primary_variant != 2, primary_variant == 2):
+                now = time.perf_counter()
+                if now >= deadline or (should_stop and should_stop()):
+                    break
+                partition = balanced_split_seed(full, holdouts, deadline, extra_part=extra)
+                if partition is None:
+                    continue
+                if fallback is None:
+                    fallback = partition
+                trial = repair_split_legs(partition, plan, now + (deadline - now) * 0.65, should_stop)
+                if trial is not None:
+                    checked = _rolling_plan(partition, trial)
+                    if checked is not None and not checked.unassigned_orders and _is_plan_complete_for_request(full, checked):
+                        return partition, checked
+            if fallback is not None and primary_variant != 3:
+                return _pending_split_seed(fallback, plan.model_copy())
+    # Dynamic insertion may spend its entire budget on the frozen Savings routes.
+    # Leave time to partition unplaced orders before ALNS starts moving stops.
+    insertion_deadline = deadline
+    if is_rolling_req:
+        remaining_sec = max(0.0, deadline - time.perf_counter())
+        insertion_deadline -= min(4.0, remaining_sec * 0.3)
     repaired, expanded, summary = assign_residual_orders_dynamically(
         full, plan, holdout_order_ids=holdouts, allow_non_oversized_unassigned=not is_rolling_req,
-        rolling=is_rolling_req, deadline=deadline,
+        rolling=is_rolling_req, deadline=insertion_deadline,
         partition_variant=primary_variant, should_stop=should_stop,
     )
     if (
         (not summary.split_order_ids or summary.rolled_back_order_ids)
         and primary_variant != 0
-        and time.perf_counter() + 2.5 < deadline
+        and time.perf_counter() + 2.5 < insertion_deadline
         and not (should_stop and should_stop())
     ):
         if summary.split_order_ids and summary.rolled_back_order_ids:
@@ -469,7 +501,7 @@ def _joint_split_seed(
             retry_plan = plan
         retry_repaired, retry_expanded, retry_summary = assign_residual_orders_dynamically(
             full, retry_plan, holdout_order_ids=retry_holdouts, allow_non_oversized_unassigned=not is_rolling_req,
-            rolling=is_rolling_req, deadline=deadline,
+            rolling=is_rolling_req, deadline=insertion_deadline,
             partition_variant=0, should_stop=should_stop,
         )
         if retry_summary.split_order_ids and (
@@ -495,7 +527,7 @@ def _joint_split_seed(
         o.id for o in expanded.orders
         if (o.source_order_id or o.id) in rolled_sources and "::split:" not in o.id
     }
-    if remaining and (not is_rolling_req or time.perf_counter() < deadline):
+    if remaining and not (should_stop and should_stop()) and (not is_rolling_req or time.perf_counter() < deadline):
         presplit_deadline = (
             min(deadline, time.perf_counter() + 4.0)
             if is_rolling_req
@@ -508,6 +540,18 @@ def _joint_split_seed(
             deadline=presplit_deadline,
         )
         expanded = presplit.request
+    if previous is not None and is_rolling_req:
+        checked = _rolling_plan(expanded, repaired)
+        if (checked is None or checked.unassigned_orders or not _is_plan_complete_for_request(full, checked)
+                or _rolling_key(checked) >= _rolling_key(previous[1])):
+            return previous
+        return expanded, checked
+    return _pending_split_seed(expanded, repaired)
+
+
+def _pending_split_seed(
+    expanded: FleetOptimizationRequest, repaired: FleetOptimizationResponse,
+) -> Tuple[FleetOptimizationRequest, FleetOptimizationResponse]:
     placed_ids = {
         (s.allocation_id or s.order_id)
         for r in repaired.routes
@@ -571,6 +615,7 @@ def _solve_hybrid_worker_bundle(
         )
         raw_backup_request = request
         joint_start = None
+        joint_full = None
         if joint_holdouts and initial_plan is not None:
             now = time.perf_counter()
             is_rolling_req = objective_request.rolling_next_dispatch_sec is not None
@@ -585,6 +630,7 @@ def _solve_hybrid_worker_bundle(
                 stop_event_proxy.is_set if stop_event_proxy is not None else None,
             )
             if joint is not None:
+                joint_full = objective_request
                 request, initial_plan = joint
                 objective_request = request
                 joint_start = initial_plan
@@ -828,6 +874,40 @@ def _solve_hybrid_worker_bundle(
                     driver_by_id=req_drv_map,
                 )
 
+        if (joint_full is not None and joint_start is not None and joint_holdouts
+                and joint_full.rolling_next_dispatch_sec is not None
+                and not joint_start.unassigned_orders and not stopped_already
+                and _is_plan_complete_for_request(joint_full, joint_start)):
+            checked = _rolling_plan(request, joint_start)
+            if checked is not None and not checked.unassigned_orders:
+                # Preserve the entire first repair before releasing a split group.
+                # The alternative has its own allocation map and must be audited
+                # against that map before the native ALNS can use it.
+                joint_start = initial_plan = checked
+                if live_cb is not None and save_verified_plan_backup(
+                    raw_backup_request, strategy_key=f"hybrid-seed-{seed}-first-repair",
+                    strategy_label=f"ALNS {seed}", plan=checked,
+                ) is not None:
+                    live_cb({
+                        "verified": True, "phase": "ALNS", "unassigned_count": 0,
+                        "served_source_count": len(raw_source_ids), "active_routes": len(checked.routes),
+                        "est_sel_score": _rolling_key(checked)[1], "est_cost_vnd": checked.total_cost_vnd,
+                        "cost_with_lateness": plan_cost_with_lateness(checked),
+                    })
+                now = time.perf_counter()
+                retry_end = now + min(4.0, max(0.0, (worker_deadline - now) * 0.25) if worker_deadline else 4.0)
+                if retry_end > now + 0.5 and not (stop_event_proxy and stop_event_proxy.is_set()):
+                    alternative = _joint_split_seed(
+                        joint_full, checked, joint_holdouts, 2 * seed + 1, retry_end,
+                        stop_event_proxy.is_set if stop_event_proxy is not None else None,
+                    )
+                    if alternative is not None and alternative[1] is not checked:
+                        candidate_request, candidate = alternative
+                        if (_is_plan_complete_for_request(joint_full, candidate)
+                                and _rolling_key(candidate) < _rolling_key(checked)):
+                            request = solver_request = objective_request = candidate_request
+                            joint_start = initial_plan = candidate
+                            expected_items = {o.id: {item.id for item in o.items} for o in request.orders}
         hybrid = PackingAwareHybridALNSOptimizer(
             solver_request,
             time_budget_seconds=(rem_budget if worker_deadline is not None else None),
@@ -1432,6 +1512,64 @@ def _rolling_key(plan: FleetOptimizationResponse) -> Tuple[int, ...]:
     seconds, drivers = departure_work(plan) or (0, 0)
     return (len(plan.unassigned_orders), obj.selection_score_vnd if obj else plan.total_cost_vnd,
             -seconds, -drivers)
+
+
+def _rematch_drivers(request: FleetOptimizationRequest, plan: FleetOptimizationResponse,
+                     stats: Dict[str, Any]) -> FleetOptimizationResponse:
+    """Keep the audited timetable and cargo intact, including when CP-SAT found no merge."""
+    stats.update(driver_status="ineligible", driver_saving_vnd=0, driver_changes=0,
+                 driver_before_vnd=plan.total_cost_vnd)
+    if (not request.drivers or plan.transfer_handoffs or not plan.routes
+            or any(r.cost is None for r in plan.routes)):
+        return plan
+    trial = plan.model_copy(deep=True)
+    try:
+        DriverMatcher(request).assign_drivers_to_routes(trial.routes)
+    except ValueError as exc:
+        stats.update(driver_status="infeasible", driver_reason=str(exc))
+        return plan
+    changes = sum(a.driver_id != b.driver_id for a, b in zip(plan.routes, trial.routes))
+    stats.update(driver_status="unchanged", driver_attempted_changes=changes)
+    if not changes:
+        return plan
+    trial.total_cost_vnd = sum(r.cost.total_cost_vnd for r in trial.routes if r.cost)
+    if request.rolling_next_dispatch_sec is not None:
+        checked = _rolling_plan(request, trial)
+    else:
+        rest, weekly = resolve_rest_policy_limits(request.policy.driving_rest_policy)
+        checked = trial if _is_plan_complete_for_request(
+            request, trial, max_routes_per_day=request.policy.max_routes_per_day,
+            vehicle_by_id={v.id: v for v in request.vehicles},
+            driver_by_id={d.id: d for d in request.drivers},
+            min_inter_trip_rest_sec=rest, max_weekly_driving_sec=weekly,
+        ) else None
+        if checked is not None:
+            apply_planning_objective(build_expanded_request_for_plan(request, checked), checked)
+    if checked is None:
+        stats["driver_status"] = "invalid"
+        return plan
+    if checked.total_cost_vnd >= plan.total_cost_vnd or _rolling_key(checked) >= _rolling_key(plan):
+        stats["driver_status"] = "no_improvement"
+        return plan
+    stats.update(driver_status="accepted", driver_changes=changes,
+                 driver_saving_vnd=plan.total_cost_vnd - checked.total_cost_vnd)
+    return checked
+
+
+def _post_search_note(info: Dict[str, Any]) -> str:
+    cp = (f"CP-SAT chạy {info['cp_calls']} lần, giảm chi phí vận hành "
+          f"{info['cp_with_matching_saving_vnd']} đ (đã gồm ghép tài xế)"
+          if info.get("cp_calls") else "CP-SAT không chạy")
+    status = {
+        "accepted": "đã áp dụng", "unchanged": "giữ nguyên tài xế",
+        "infeasible": "không ghép được", "invalid": "không qua kiểm tra",
+        "no_improvement": "không cải thiện", "deadline": "hết thời gian",
+        "ineligible": "không đủ điều kiện",
+    }.get(info.get("driver_status"), "chưa chạy")
+    polish = (f" Tinh chỉnh sau ghép giảm {info['polish_saving_vnd']} đ."
+              if "polish_saving_vnd" in info else "")
+    return (f"{cp}.{polish} Phân công lại độc lập ({status}), đổi {info.get('driver_changes', 0)} tuyến, "
+            f"giảm thêm {info.get('driver_saving_vnd', 0)} đ.")
 
 
 def _plan_days(plan: FleetOptimizationResponse) -> int:
@@ -2439,6 +2577,9 @@ class MultiStartFleetOptimizer:
         }
         objective_request_dict = self.objective_request.model_dump()
         joint_payload = self.raw_pruned_request.model_dump() if self.holdout_order_ids and not self.all_orders_held_out else None
+        # Savings excludes oversized orders. Count original orders at the handoff,
+        # including those whose allocations have yet to be inserted.
+        staged_total_orders = len({o.source_order_id or o.id for o in self.raw_pruned_request.orders})
         evaluated_runs: List[Tuple[SearchStrategy, FleetOptimizationResponse, int]] = []
         rolling_checked_by_sig: Dict[Tuple, Tuple[SearchStrategy, FleetOptimizationResponse]] = {}
 
@@ -2533,6 +2674,9 @@ class MultiStartFleetOptimizer:
                     strat_key, f"{strat_label} · Tối ưu cùng đơn tách",
                     DEFAULT_SEARCH_STRATEGY.first_solution_strategy, DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic,
                 )
+                if not is_rolling:
+                    # Checkpoints can still carry the score of the reduced construction request.
+                    apply_planning_objective(build_expanded_request_for_plan(self.raw_pruned_request, checked), checked)
                 remember_rolling_plan(strategy, checked, split=True)
                 if is_rolling:
                     for alt in alt_dicts:
@@ -2650,7 +2794,7 @@ class MultiStartFleetOptimizer:
             rem_safety = (safety_deadline - time.perf_counter()) if safety_deadline is not None else 300.0
             if rem_safety < 2.2:
                 return
-            use_split_pool = is_rolling and bool(joint_plans)
+            use_split_pool = bool(joint_plans)
             cross_request = self.objective_request
             cross_expected = expected_items
             rolling_request = self.request
@@ -2676,7 +2820,8 @@ class MultiStartFleetOptimizer:
                     plan for _, plan in rolling_pool.values()
                     if {order.order_id for order in plan.unassigned_orders} == deferred_ids
                 ]
-                extra_routes = [] if use_split_pool else list(extra_routes_by_key.values())
+                # Audited routes are filtered by exact allocation and package set in the CP pool.
+                extra_routes = list(extra_routes_by_key.values())
                 alns_stubs = [] if use_split_pool else list(alns_stubs_by_key.values())
                 can_recombine = bool(complete_plans) and (len(complete_plans) >= 2 or extra_routes or alns_stubs)
                 if not use_split_pool and not can_recombine:
@@ -2699,15 +2844,26 @@ class MultiStartFleetOptimizer:
                 ]
                 extra_routes = list(extra_routes_by_key.values())
                 alns_stubs = list(alns_stubs_by_key.values())
-                if not complete_runs or (len(complete_runs) < 2 and not extra_routes and not alns_stubs):
+                if use_split_pool:
+                    # The construction pool omits held-out orders. Compare full ALNS plans instead.
+                    complete_runs = [(s, p, p.planning_objective.selection_score_vnd)
+                                     for s, p in joint_plans.values()]
+                    alns_stubs = []
+                if not complete_runs or (not use_split_pool and len(complete_runs) < 2 and not extra_routes and not alns_stubs):
                     return
                 best_pre_run = min(complete_runs, key=lambda run: _candidate_selection_key(run, compare_horizons))
                 pre_strategy, pre_plan, pre_score = best_pre_run
+                if use_split_pool:
+                    cross_request = build_expanded_request_for_plan(self.raw_pruned_request, pre_plan)
+                    cross_expected = {o.id: {i.id for i in o.items} for o in cross_request.orders}
                 best_existing_key = _candidate_selection_key(best_pre_run, compare_horizons)
                 complete_plans = [r[1] for r in complete_runs]
 
-            monitor.set_phase("CROSS_SEED_RECOMBINATION")
-            self._emit_progress(monitor.state.to_payload())
+            def show_cp_phase() -> None:
+                if monitor.state.phase != "CROSS_SEED_RECOMBINATION":
+                    monitor.set_phase("CROSS_SEED_RECOMBINATION")
+                    self._emit_progress(monitor.state.to_payload())
+
             cross_started = time.perf_counter()
             pass2a_cap = conv_policy.cross_seed_budget_seconds
             pass2a_rem = (
@@ -2715,6 +2871,8 @@ class MultiStartFleetOptimizer:
                 if safety_deadline is not None
                 else pass2a_cap
             )
+            audit_stats: Dict[str, int] = {}
+            pool_stats: Dict[str, int] = {}
             pass2a_res = (
                 solve_cross_seed_set_partitioning(
                     cross_request,
@@ -2724,8 +2882,11 @@ class MultiStartFleetOptimizer:
                     extra_routes=extra_routes,
                     time_limit_sec=pass2a_rem,
                     should_stop=self._is_cancelled,
+                    allow_single_plan=use_split_pool,
+                    stats=audit_stats,
+                    on_solve=show_cp_phase,
                 )
-                if (len(complete_plans) >= 2 or extra_routes) and pass2a_rem >= 0.8 and not self._is_cancelled()
+                if (use_split_pool or len(complete_plans) >= 2 or extra_routes) and pass2a_rem >= 0.8 and not self._is_cancelled()
                 else None
             )
             pass2b_res = None
@@ -2763,6 +2924,8 @@ class MultiStartFleetOptimizer:
                         time_limit_sec=pass2b_rem,
                         max_audit_retries=2 if is_rolling else 3,
                         should_stop=self._is_cancelled,
+                        stats=pool_stats,
+                        on_solve=show_cp_phase,
                     )
 
             merged_winner: Optional[FleetOptimizationResponse] = None
@@ -2772,6 +2935,8 @@ class MultiStartFleetOptimizer:
             improved_vs_pre = False
             telemetry: Dict[str, Any] = {
                 "pre_merge_strategy": pre_strategy.label,
+                "source_orders": len({o.source_order_id or o.id for o in cross_request.orders if o.id in cross_expected}),
+                "cp_calls": audit_stats.get("cp_calls", 0) + pool_stats.get("cp_calls", 0),
                 "pre_merge_score": int(pre_score),
                 "pre_merge_operating_cost": int(pre_plan.total_cost_vnd),
                 "pre_merge_routes": len(pre_plan.routes),
@@ -2811,9 +2976,9 @@ class MultiStartFleetOptimizer:
                 else:
                     if not is_fully_served(
                         c_plan,
-                        all_order_ids,
+                        set(cross_expected),
                         max_routes_per_day=self.request.policy.max_routes_per_day,
-                        expected_items=expected_items,
+                        expected_items=cross_expected,
                         vehicle_by_id=self_veh_map,
                         min_inter_trip_rest_sec=self_rest_gap,
                         max_weekly_driving_sec=self_max_weekly,
@@ -2845,6 +3010,10 @@ class MultiStartFleetOptimizer:
                     telemetry["accepted"] = True
                     telemetry["winning_pass"] = winning_pass
 
+            accepted_cost = merged_winner.total_cost_vnd if improved_vs_pre else pre_plan.total_cost_vnd
+            telemetry["cp_with_matching_saving_vnd"] = pre_plan.total_cost_vnd - accepted_cost
+            matching = pool_stats if winning_pass == "pass2b_alns_pool" else audit_stats
+            telemetry["cp_internal_matching_saving_vnd"] = matching.get("matching_saving_vnd", 0) if improved_vs_pre else 0
             if merged_winner is not None or use_split_pool:
                 # A split incumbent can be polished even when no compatible cross-seed merge exists.
                 rem_polish = (
@@ -2874,7 +3043,7 @@ class MultiStartFleetOptimizer:
                         if 1 <= m_span < len(distinct_p_days):
                             allowed_days = set(distinct_p_days[:m_span])
                             p_slots = [i for i, v in enumerate(self.request.vehicles) if v.service_day_index in allowed_days]
-                            narrowed_p = request_with_vehicle_slots(self.request, p_slots)
+                            narrowed_p = request_with_vehicle_slots(polish_req, p_slots)
                             if narrowed_p is not None:
                                 polish_req = narrowed_p
                     try:
@@ -2907,18 +3076,16 @@ class MultiStartFleetOptimizer:
                                     remember_rolling_plan(p_strat, valid_p, split=use_split_pool)
                                     polish_reference_key = min(pre_key, best_merge_key) if best_merge_key is not None else pre_key
                                     if _rolling_key(valid_p) < polish_reference_key:
-                                        cross_seed_applied = cross_seed_applied or merged_winner is not None
-                                        telemetry["accepted"] = True
-                                        telemetry["winning_pass"] = "post_merge_polish"
+                                        telemetry["polish_saving_vnd"] = accepted_cost - valid_p.total_cost_vnd
                             else:
                                 p_chosen, p_obj, _ = _collect_worker_audited_plans(
-                                    polish_raw, self.objective_request, expected_items,
+                                    polish_raw, cross_request, cross_expected,
                                     self.request.policy.max_routes_per_day, compare_horizons,
                                 )
                                 if is_fully_served(
-                                    p_chosen, all_order_ids,
+                                    p_chosen, set(cross_expected),
                                     max_routes_per_day=self.request.policy.max_routes_per_day,
-                                    expected_items=expected_items,
+                                    expected_items=cross_expected,
                                     vehicle_by_id=self_veh_map,
                                     min_inter_trip_rest_sec=self_rest_gap,
                                     max_weekly_driving_sec=self_max_weekly,
@@ -2928,16 +3095,16 @@ class MultiStartFleetOptimizer:
                                         SearchStrategy("packing-aware-post-merge-polish", "Packing-aware Post-Merge Hybrid Polish", DEFAULT_SEARCH_STRATEGY.first_solution_strategy, DEFAULT_SEARCH_STRATEGY.local_search_metaheuristic),
                                         p_chosen, p_obj.selection_score_vnd,
                                     )
-                                    if _candidate_selection_key(p_cand, compare_horizons) < min(best_existing_key, best_merge_key):
+                                    reference = min(best_existing_key, best_merge_key) if best_merge_key else best_existing_key
+                                    if _candidate_selection_key(p_cand, compare_horizons) < reference:
                                         evaluated_runs.append(p_cand)
-                                        cross_seed_applied = True
-                                        telemetry["accepted"] = True
-                                        telemetry["winning_pass"] = "post_merge_polish"
-                    except Exception:
-                        pass
+                                        telemetry["polish_saving_vnd"] = accepted_cost - p_chosen.total_cost_vnd
+                    except Exception as exc:
+                        telemetry["polish_error"] = type(exc).__name__
 
             telemetry["elapsed_sec"] = round(time.perf_counter() - cross_started, 4)
             last_cross_telemetry = telemetry
+            self.last_cross_seed_telemetry = telemetry
 
             if (
                 not self._is_stop_requested()
@@ -3052,7 +3219,6 @@ class MultiStartFleetOptimizer:
                     continue
                 tier_key = (missing_req, un_cnt) if is_rolling else (un_cnt, extra_tr)
                 previous_low = monitor.state.lowest_operating_cost_vnd
-                staged_total_orders = len(self.request.orders)
                 effective_phase = phase_str
                 if not constructing and phase_str == "ALNS" and served_cnt < staged_total_orders:
                     rolling_grace_elapsed = (
@@ -3061,7 +3227,7 @@ class MultiStartFleetOptimizer:
                         and (time.perf_counter() - job_started_at - handoff_at)
                         >= min(25.0, max(8.0, conv_policy.patience_seconds * 0.35))
                     )
-                    if not rolling_grace_elapsed:
+                    if joint_payload or not rolling_grace_elapsed:
                         effective_phase = "CONSTRUCTION_HANDOFF"
                 imp, _sig = monitor.observe_live_best(
                     tier_key=tier_key,
@@ -3259,14 +3425,14 @@ class MultiStartFleetOptimizer:
                             has_v_now, t_k, s_v, tie_now, op_now, srv_now, cand_now, verified_plan = _current_verified_summary()
                             if has_v_now and t_k is not None and s_v is not None and verified_plan is not None:
                                 bundle_phase = "P1_CONSTRUCT" if constructing else "ALNS"
-                                if not constructing and srv_now < len(self.request.orders):
+                                if not constructing and srv_now < staged_total_orders:
                                     rolling_grace = (
                                         is_rolling
                                         and handoff_at is not None
                                         and (now_perf - job_started_at - handoff_at)
                                         >= min(25.0, max(8.0, conv_policy.patience_seconds * 0.35))
                                     )
-                                    if not rolling_grace:
+                                    if joint_payload or not rolling_grace:
                                         bundle_phase = "CONSTRUCTION_HANDOFF"
                                 bundle_imp, _ = monitor.observe_live_best(
                                     tier_key=t_k,
@@ -3338,7 +3504,7 @@ class MultiStartFleetOptimizer:
                                 constructing = False
                                 phase_last_improved_at = now_perf
                                 monitor.last_significant_at = now_perf
-                                if monitor.first_complete_at is not None and monitor.state.served_count >= len(self.request.orders):
+                                if monitor.first_complete_at is not None and monitor.state.served_count >= staged_total_orders:
                                     alns_entered_at = now_perf
                                     monitor.state.patience_sec = conv_policy.patience_seconds
                                     monitor.state.stagnant_sec = 0.0
@@ -3365,9 +3531,10 @@ class MultiStartFleetOptimizer:
                                 and (now_perf - job_started_at - handoff_at)
                                 >= min(6.0, max(1.5, conv_policy.patience_seconds * 0.08))
                             )
+                            completing_split = bool(joint_payload and monitor.state.served_count < staged_total_orders)
                             alns_ready = first_verified_at is not None and (
-                                monitor.state.served_count >= len(self.request.orders)
-                                or rolling_grace_ready
+                                monitor.state.served_count >= staged_total_orders
+                                or (rolling_grace_ready and not completing_split)
                             )
                             if alns_ready:
                                 if alns_entered_at is None:
@@ -3386,6 +3553,11 @@ class MultiStartFleetOptimizer:
                                 monitor.state.patience_sec = 0.0
                                 monitor.state.stagnant_sec = 0.0
                                 monitor.set_phase("CONSTRUCTION_HANDOFF")
+                                # Bound unsuccessful repairs even in convergence mode.
+                                # A partial seed never starts the cost-improvement phase.
+                                if (completing_split and not safety_expired and not first_cap_expired
+                                        and now_perf - phase_last_improved_at >= conv_policy.patience_seconds):
+                                    tick_action = "STOP_CONVERGED"
                             else:
                                 idle = 0.0
                                 monitor.last_significant_at = now_perf
@@ -3394,7 +3566,8 @@ class MultiStartFleetOptimizer:
                                 monitor.set_phase("FINDING_FIRST_SOLUTION")
                             if not safety_expired and not first_cap_expired and alns_ready and idle >= conv_policy.patience_seconds:
                                 tick_action = "STOP_CONVERGED"
-                            elif not safety_expired and not first_cap_expired and not self._is_stop_requested():
+                            elif (tick_action == "CONTINUE" and not safety_expired and not first_cap_expired
+                                  and not self._is_stop_requested()):
                                 if parallel_alns:
                                     while len(pending) < parallel_workers:
                                         pending.add(submit_worker("hybrid", next_seed))
@@ -3712,6 +3885,14 @@ class MultiStartFleetOptimizer:
                 else range(min(len(entries), max_candidates))
             )
             candidates: List[FleetOptimizationCandidate] = []
+            if indexes and not self._is_cancelled():
+                stats = last_cross_telemetry if last_cross_telemetry is not None else {"cp_calls": 0}
+                self.last_cross_seed_telemetry = stats
+                strategy, incumbent = entries[indexes[0]]
+                if safety_deadline is None or time.perf_counter() < safety_deadline:
+                    entries[indexes[0]] = (strategy, _rematch_drivers(final_base_req, incumbent, stats))
+                else:
+                    stats["driver_status"] = "deadline"
             for rank, index in enumerate(indexes, start=1):
                 strategy, plan = entries[index]
                 expanded_plan_req = build_expanded_request_for_plan(final_base_req, plan)
@@ -3739,6 +3920,8 @@ class MultiStartFleetOptimizer:
             )
             self._emit_progress(conv_payload)
             batch_diags = [conv_note]
+            if self.last_cross_seed_telemetry:
+                batch_diags.append(_post_search_note(self.last_cross_seed_telemetry))
             if cross_seed_applied:
                 batch_diags.append("Tổ hợp chéo đa seed: CP-SAT đã ghép các tuyến 3D hợp lệ từ các nhánh tìm kiếm độc lập để cải thiện nghiệm.")
             if exhaustive_fallback_diagnostic:
@@ -3771,6 +3954,18 @@ class MultiStartFleetOptimizer:
             driver_by_id=self_drv_map,
             base_request=final_base_req if (getattr(self, "holdout_order_ids", None) or any("::split:" in (st.allocation_id or "") for _, p, _ in evaluated_runs for r in p.routes for st in r.stops)) else None,
         )
+        if candidates and not self._is_cancelled():
+            stats = last_cross_telemetry if last_cross_telemetry is not None else {"cp_calls": 0}
+            self.last_cross_seed_telemetry = stats
+            if safety_deadline is None or time.perf_counter() < safety_deadline:
+                chosen = candidates[0]
+                matched = _rematch_drivers(final_base_req, chosen.result, stats)
+                if matched is not chosen.result:
+                    candidates[0] = chosen.model_copy(update={
+                        "result": matched, "solver_objective": matched.planning_objective.selection_score_vnd,
+                    })
+            else:
+                stats["driver_status"] = "deadline"
         if (
             getattr(self, "_include_benchmarks", True)
             and candidates
@@ -3797,7 +3992,7 @@ class MultiStartFleetOptimizer:
             win_obj = win_plan.planning_objective
             monitor.state.best_score = int(win_obj.selection_score_vnd) if win_obj else int(win_plan.total_cost_vnd)
             monitor.record_operating_cost(
-                len(all_order_ids) - len(win_plan.unassigned_orders),
+                len({o.source_order_id or o.id for o in final_base_req.orders}) - len(win_plan.unassigned_orders),
                 int(win_plan.total_cost_vnd), leader=True,
             )
             monitor.state.active_routes = len(win_plan.routes)
@@ -3807,6 +4002,8 @@ class MultiStartFleetOptimizer:
         )
         self._emit_progress(conv_payload)
         batch_diags = [conv_note]
+        if self.last_cross_seed_telemetry:
+            batch_diags.append(_post_search_note(self.last_cross_seed_telemetry))
         if cross_seed_applied:
             batch_diags.append("Tổ hợp chéo đa seed: CP-SAT đã ghép các tuyến 3D hợp lệ từ các nhánh tìm kiếm độc lập để cải thiện nghiệm.")
         if exhaustive_fallback_diagnostic:

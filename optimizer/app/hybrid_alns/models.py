@@ -124,6 +124,7 @@ class FleetVehicle:
     available_end_sec: int = 30 * 86400
     return_to_depot: bool = True
     vehicle_type: Optional[str] = None
+    required_license_category: Optional[str] = None
     model: Optional[str] = None
     temperature_mode: str = "DRY"
     allows_hazmat: bool = False

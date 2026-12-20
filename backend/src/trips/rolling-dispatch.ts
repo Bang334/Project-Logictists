@@ -14,7 +14,13 @@ type Point = {
   allows_hazmat?: boolean;
 };
 type Crew = Parameters<typeof isDriverCompatibleWithVehicleSlot>[0];
-type Vehicle = Crew['vehicle'] & {
+type Dimensions = { length_cm?: number; width_cm?: number; height_cm?: number };
+
+function volumeCm3({ length_cm, width_cm, height_cm }: Dimensions): number {
+  return length_cm && width_cm && height_cm ? length_cm * width_cm * height_cm : 0;
+}
+
+type Vehicle = Crew['vehicle'] & Dimensions & {
   id?: string;
   source_vehicle_id?: string;
   temperature_mode?: OptimizerTemperatureMode;
@@ -31,7 +37,7 @@ type Driver = Crew['driver'] & {
   allows_overnight?: boolean;
   initial_weekly_driving_sec?: number;
 };
-type OrderItem = {
+type OrderItem = Dimensions & {
   weight_kg: number;
   is_hazmat?: boolean;
   required_temperature?: OptimizerCargoTemperature | null;
@@ -470,6 +476,7 @@ export function sizeRollingDispatch(
       const roadDirectSec = lookupRoadDurationSec(options.roadMatrix, pKey, dKey);
       const directSec = roadDirectSec ?? Math.ceil(tripKm * SECONDS_PER_STRAIGHT_LINE_KM);
       const partWeightKg = part.items?.reduce((sum, item) => sum + item.weight_kg, 0) ?? 0;
+      const partVolume = part.items?.reduce((sum, item) => sum + volumeCm3(item), 0) ?? 0;
       const handlingSec = part.pickup_service_time_sec + part.delivery_service_time_sec;
       let bestPartWorkSec = Infinity;
       const compatibleVehicles = uniqueMatchedVehicles.filter(({ vehicle }) =>
@@ -488,7 +495,10 @@ export function sizeRollingDispatch(
               (returnsToDepot ? distanceKm(part.delivery_location, vehicle.depot) : 0);
             loopSec = loopKm * SECONDS_PER_STRAIGHT_LINE_KM;
           }
-          const loads = Math.max(1, Math.ceil(partWeightKg / vehicle.payload_limit_kg));
+          // Lower bound only. The solver still checks actual 3D packing and unloading.
+          const capacity = volumeCm3(vehicle);
+          const loads = Math.max(1, Math.ceil(partWeightKg / vehicle.payload_limit_kg),
+            capacity > 0 ? Math.ceil(partVolume / capacity) : 1);
           bestPartWorkSec = Math.min(bestPartWorkSec, Math.max(60, loopSec * loads + handlingSec));
         }
       }

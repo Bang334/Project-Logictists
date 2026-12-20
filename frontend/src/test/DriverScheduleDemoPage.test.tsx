@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { tripsApi } from '../api/client';
+import { mapboxApi, tripsApi } from '../api/client';
 import DriverScheduleDemoPage from '../pages/DriverScheduleDemoPage';
 import { demoCostLabels, parseScheduleDemoJob, type ScheduleDemoJob, type ScheduleDemoResult } from '../types/scheduleDemo';
 
@@ -16,8 +16,10 @@ vi.mock('../api/client', () => ({
   },
 }));
 vi.mock('../components/MapboxMap', () => ({
+  MAP_ROUTE_COLORS: ['#2563eb', '#059669'],
   default: ({ markers, routeGeometry }: { markers?: unknown[]; routeGeometry?: unknown }) => (
-    <div data-testid="mock-mapbox-map" data-markers={markers?.length ?? 0} data-has-route={Boolean(routeGeometry)} />
+    <div data-testid="mock-mapbox-map" data-markers={markers?.length ?? 0}
+      data-has-route={Boolean(routeGeometry)} data-geometry={JSON.stringify(routeGeometry)} />
   ),
 }));
 
@@ -497,7 +499,7 @@ it('displays warehouse transfers, multi-vehicle splits, and cross-day trip reass
           locked: false,
           onboard_count: 0,
           stops: [
-            { stop_type: 'PICKUP', order_id: 'ord-xfer', location_name: 'Kho Nội Bài', at_sec: 30000, finished_sec: 31200, package_count: 2 },
+            { stop_type: 'PICKUP', order_id: 'ord-xfer', location_name: 'Kho Nội Bài', at_sec: 30000, finished_sec: 31200, package_count: 2, longitude: 105.80, latitude: 21.21 },
             { stop_type: 'DELIVERY', transfer_role: 'HANDOFF_OUT', order_id: 'ord-xfer', location_name: 'Kho Trung Chuyển Hải Dương', at_sec: 39000, finished_sec: 39600, package_count: 2 },
             { stop_type: 'PICKUP', order_id: 'ord-split', location_name: 'Kho Liên Chiểu', at_sec: 42000, finished_sec: 43200, package_count: 2 },
             { stop_type: 'DELIVERY', order_id: 'ord-split', location_name: 'Kho Đà Nẵng', at_sec: 48000, finished_sec: 49200, package_count: 2 },
@@ -516,7 +518,7 @@ it('displays warehouse transfers, multi-vehicle splits, and cross-day trip reass
           onboard_count: 0,
           stops: [
             { stop_type: 'PICKUP', transfer_role: 'HANDOFF_IN', order_id: 'ord-xfer', location_name: 'Kho Trung Chuyển Hải Dương', at_sec: 46800, finished_sec: 47400, package_count: 2 },
-            { stop_type: 'DELIVERY', order_id: 'ord-xfer', location_name: 'Kho Hải Phòng', at_sec: 57600, finished_sec: 58800, package_count: 2 },
+            { stop_type: 'DELIVERY', order_id: 'ord-xfer', location_name: 'Kho Hải Phòng', at_sec: 57600, finished_sec: 58800, package_count: 2, longitude: 106.68, latitude: 20.85 },
             { stop_type: 'PICKUP', order_id: 'ord-split', location_name: 'Kho Liên Chiểu', at_sec: 59000, finished_sec: 60000, package_count: 2 },
             { stop_type: 'DELIVERY', order_id: 'ord-split', location_name: 'Kho Đà Nẵng', at_sec: 64000, finished_sec: 65200, package_count: 2 },
           ],
@@ -608,17 +610,36 @@ it('displays warehouse transfers, multi-vehicle splits, and cross-day trip reass
   expect(within(timeline).queryByText('Lê Quốc Cường')).toBeNull();
   fireEvent.click(within(tlFilterGroup).getByRole('button', { name: /Tất cả \(3\)/ }));
 
-  // Focusing DH-XFER-01 filters the timeline down to the two involved drivers (An & Bình) and hides Cường
   const xferItem = within(xferPanel).getByText('DH-XFER-01').closest('li');
   if (!xferItem) throw new Error('Missing transfer list item');
-  fireEvent.click(within(xferItem).getByRole('button', { name: /Xem trên sơ đồ/ }));
+  vi.mocked(mapboxApi.getDrivingRouteThrough).mockImplementation(async (points) => ({
+    coordinates: [points[0], [106.20, 21.0], points[points.length - 1]],
+    distanceMeters: 71_000,
+    durationSeconds: 4_200,
+  }));
+  fireEvent.click(within(xferItem).getByRole('button', { name: /Xem trên bản đồ/ }));
+  const transferMap = within(await screen.findByRole('dialog', { name: /Bản đồ trung chuyển/ }));
+  expect(transferMap.getByText('Nguyễn Văn An · 29C-111.11')).toBeInTheDocument();
+  expect(transferMap.getByText('Trần Văn Bình · 15C-222.22')).toBeInTheDocument();
+  expect(transferMap.getByText(/Ngày 1.*13:00/)).toBeInTheDocument();
+  expect(transferMap.getByTestId('mock-mapbox-map')).toHaveAttribute('data-markers', '3');
+  expect(mapboxApi.getDrivingRouteThrough).toHaveBeenCalledWith([[105.80, 21.21], [106.3146, 20.9373]], expect.any(AbortSignal));
+  expect(mapboxApi.getDrivingRouteThrough).toHaveBeenCalledWith([[106.3146, 20.9373], [106.68, 20.85]], expect.any(AbortSignal));
+  await waitFor(() => {
+    const geometry = JSON.parse(transferMap.getByTestId('mock-mapbox-map').getAttribute('data-geometry') ?? '{}');
+    expect(geometry.features.map((feature: { properties: { routeIndex: number } }) => feature.properties.routeIndex))
+      .toEqual([0, 1]);
+  });
+  fireEvent.click(transferMap.getByText('Chặng 2', { exact: true }));
+  expect(transferMap.getByTestId('mock-mapbox-map')).toHaveAttribute('data-markers', '2');
+  fireEvent.click(transferMap.getByRole('button', { name: 'Đánh dấu trên lịch' }));
 
   expect(within(timeline).getByText(/Chặng 1: Nguyễn Văn An/)).toBeInTheDocument();
   expect(within(timeline).getByText(/Chặng 2: Trần Văn Bình/)).toBeInTheDocument();
   expect(within(timeline).getByText('Nguyễn Văn An')).toBeInTheDocument();
   expect(within(timeline).getByText('Trần Văn Bình')).toBeInTheDocument();
   expect(within(timeline).queryByText('Lê Quốc Cường')).toBeNull();
-  fireEvent.click(within(xferItem).getByRole('button', { name: /Bỏ đánh dấu/ }));
+  fireEvent.click(within(timeline).getByRole('button', { name: /Hiện lại tất cả/ }));
   expect(within(timeline).getByText('Lê Quốc Cường')).toBeInTheDocument();
 
   // Advance to Day 2 so DH-MOVE-01 is reassigned from Cường to An

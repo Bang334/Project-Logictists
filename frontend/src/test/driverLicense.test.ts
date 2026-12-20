@@ -48,4 +48,11 @@ describe('driverLicense (Luật 2024 hiệu lực 01/01/2025 + tương thích b�
     const values = DRIVER_LICENSE_SELECT_OPTIONS.flatMap((g) => g.options.map((o) => o.value));
     expect(values).toEqual(['B', 'C1', 'C', 'CE', 'B2', 'FC']);
   });
+
+  it('describes the new classes using gross design mass and preserves inherited classes', () => {
+    for (const category of ['B', 'C1', 'C']) {
+      expect(getDriverLicenseMeta(category).scopeText).toContain('khối lượng toàn bộ thiết kế');
+    }
+    expect(getDriverLicenseMeta('C').scopeText).toContain('gồm hạng B và C1');
+  });
 });

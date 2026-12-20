@@ -32,6 +32,7 @@ from .planning_objective import (
     plan_objective_first_key,
 )
 from .request_preprocessor import (
+    _quick_single_tier_shelf_fits,
     build_split_order_parts,
     cargo_fits_vehicle_spec,
     expand_request_for_split_orders,
@@ -656,6 +657,82 @@ def _part_delivery_arrival(route: OptimizedRoute, alloc_id: str) -> int:
     return int(route.end_time_sec)
 
 
+def repair_split_legs(
+    request: FleetOptimizationRequest, seed: FleetOptimizationResponse, deadline: float,
+    should_stop: Optional[Callable[[], bool]],
+) -> Optional[FleetOptimizationResponse]:
+    """Try short pickup/delivery insertions, preferring empty cargo legs."""
+    slots = {v.id: i for i, v in enumerate(request.vehicles)}
+    if any(r.route_id not in slots for r in seed.routes):
+        return None
+    routes = {slots[r.route_id]: r for r in seed.routes}
+    positions = {o.id: i for i, o in enumerate(request.orders)}
+    placed = {s.allocation_id or s.order_id for r in seed.routes for s in r.stops}
+    if not placed.issubset(positions):
+        return None
+    engine = ALNSFleetOptimizer(request, should_split_orders=False)
+    missing = [o for o in request.orders if o.id not in placed]
+    eligible = {
+        o.id: [i for i in routes if is_order_compatible_with_vehicle_and_warehouses(o, request.vehicles[i])
+               and o.total_weight_kg <= request.vehicles[i].payload_limit_kg + _EPS
+               and _quick_single_tier_shelf_fits(o.items, request.vehicles[i], request.demo_stacking)]
+        for o in missing
+    }
+    weights = {o.id: o.total_weight_kg for o in request.orders}
+    volumes = {o.id: sum(map(_volume, o.items)) for o in request.orders}
+    for order in sorted(missing, key=lambda o: (len(eligible[o.id]), -volumes[o.id])):
+        if time.perf_counter() >= deadline or (should_stop and should_stop()):
+            return None
+        pickup, delivery = _make_probe_stops(order, order.items)
+        p_node = len(slots) + 2 * positions[order.id]
+        options = []
+        for vi in eligible[order.id]:
+            stops = routes[vi].stops
+            if any(s.order_id == (order.source_order_id or order.id) for s in stops):
+                continue
+            vehicle = request.vehicles[vi]
+            weight = volume = 0.0
+            for pos in range(len(stops) + 1):
+                if pos:
+                    stop = stops[pos - 1]
+                    oid = stop.allocation_id or stop.order_id
+                    sign = 1 if stop.stop_type == "PICKUP" else -1
+                    weight += sign * weights[oid]
+                    volume += sign * volumes[oid]
+                if (weight + weights[order.id] <= vehicle.payload_limit_kg + _EPS
+                        and volume + volumes[order.id] <= _capacity(vehicle) + _EPS):
+                    detour = _insertion_detour_meters(request, vi, stops, pos, pos + 1,
+                                                      p_node, p_node + 1, positions)
+                    options.append((volume > _EPS, detour, vi, pos))
+        for _, _, vi, pos in sorted(options):
+            left = deadline - time.perf_counter()
+            if left <= 0 or (should_stop and should_stop()):
+                return None
+            stops = routes[vi].stops
+            trial = engine.audit_pool_route_stub(
+                vi, [*stops[:pos], pickup, delivery, *stops[pos:]], max_time_seconds=min(left, 0.8),
+            )
+            if trial is not None:
+                routes[vi] = trial
+                break
+        else:
+            return None
+    if time.perf_counter() >= deadline or (should_stop and should_stop()):
+        return None
+    try:
+        assigned = DriverMatcher(request).assign_drivers_to_routes([
+            r.model_copy(update={"cost": r.cost.model_copy() if r.cost else None}) for r in routes.values()
+        ])
+    except ValueError:
+        return None
+    return FleetOptimizationResponse(
+        job_id=request.job_id, status="SUCCESS", routes=assigned,
+        total_distance_km=sum(r.total_distance_km for r in assigned),
+        total_duration_minutes=sum(r.total_duration_minutes for r in assigned),
+        total_cost_vnd=sum(r.cost.total_cost_vnd for r in assigned if r.cost),
+    )
+
+
 def remove_split_source(
     expanded: FleetOptimizationRequest, incumbent: FleetOptimizationResponse, source: str,
     deadline: float,
@@ -779,10 +856,15 @@ def assign_residual_orders_dynamically(
             continue
         candidates.append((origin_idx, order))
 
+    # Vary the first claim on free space across seeds. Weight alone leaves bulky,
+    # light orders until the largest trucks are already occupied.
+    volume_first = rolling and partition_variant in (1, 3)
     candidates.sort(
         key=lambda pair: (
             0 if (pair[1].source_order_id or pair[1].id) in required_sources else 1,
             0 if pair[1].id in holdout_set else 1,
+            -sum(it.length_cm * it.width_cm * it.height_cm for it in pair[1].items)
+            if volume_first and pair[1].id in holdout_set else 0,
             int(pair[1].ordered_at_sec),
             int(pair[1].delivery_window_end_sec),
             -sum(it.weight_kg for it in pair[1].items),

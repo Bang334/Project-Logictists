@@ -93,7 +93,6 @@ import {
 import {
   deriveSearchBudgetSeconds,
   EffectiveSettings,
-  STACKING_OWNER_MODE_LABELS,
 } from '../types/settings';
 import { useAuth } from '../context/AuthContext';
 import { canOpenTab } from '../utils/navigationAccess';
@@ -293,7 +292,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     [branches, selectedBranchId],
   );
   const planningTimezone = selectedBranch?.timezone || (companyWide ? branches[0]?.timezone : undefined) || 'Asia/Ho_Chi_Minh';
-  const requestedStartTime = customStartTime ?? planningClock(dayjs(), planningTimezone).add(1, 'day').startOf('day').hour(8);
+  const requestedStartTime = customStartTime ?? planningClock(dayjs(), planningTimezone).add(1, 'day').startOf('day').hour(6);
   const planningStartAt = planningInstant(requestedStartTime, planningTimezone);
 
   const restoreRequestIdRef = useRef<number>(0);
@@ -1417,14 +1416,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
         }
       }
 
+      const routeStopLabels = buildRouteStopLabels(route.stops);
       stopMarkers.push(
         ...route.stops.map((stop, index) => {
           // For the selected route, the pin and the cargo change use the same road waypoint.
           const roadCoordinate = route === currentActiveRoute ? stopCoordinatesOnRoute[index] : undefined;
           const [longitude, latitude] = roadCoordinate ?? [stop.longitude, stop.latitude];
           const split = splitStopLookup.get(`${getRouteKey(route)}:${index}`);
-          const stopLabel = split ? `T${split.part.partIndex}/${split.part.partTotal}`
-            : route === currentActiveRoute ? selectedStopLabels[index] : undefined;
+          const stopLabel = routeStopLabels[index];
           const offsetMetres = roadCoordinate
             ? Math.round(calculateDistanceKm(stop.latitude, stop.longitude, latitude, longitude) * 1000)
             : 0;
@@ -1449,7 +1448,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     });
 
     return [...depotMarkers.values(), ...stopMarkers];
-  }, [activeRoutesForMap, currentActiveRoute, result, resolveDepot, selectedStopLabels, splitStopLookup, stopCoordinatesOnRoute]);
+  }, [activeRoutesForMap, currentActiveRoute, result, resolveDepot, splitStopLookup, stopCoordinatesOnRoute]);
 
   const routeGeometry = useMemo(
     () => ({
@@ -2028,7 +2027,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   <div>
                     <span style={{ color: '#475569' }}>Lương & thù lao tài xế:</span>
                     <div style={{ fontSize: 11, color: '#94a3b8' }}>
-                      Lương phụ (chuyến/km): {currency.format(route.cost?.driver_trip_pay_vnd || 0)} · Lương cứng: {currency.format(route.cost?.driver_fixed_salary_allocation_vnd || 0)}
+                      Lương chuyến/km: {currency.format((route.cost?.driver_trip_pay_vnd ?? 0) - (route.cost?.overtime_pay_vnd ?? 0))}
+                      {!!route.cost?.overtime_pay_vnd && <> · Tăng ca: {currency.format(route.cost.overtime_pay_vnd)}</>}
+                      {' · '}Lương cứng: {currency.format(route.cost?.driver_fixed_salary_allocation_vnd || 0)}
                     </div>
                   </div>
                   <strong style={{ color: '#1e293b' }}>
@@ -2903,20 +2904,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                       render: (val, r) => {
                         const vType = (r.vehicleType || r.model || '').toLowerCase();
                         const isTractor = ['container', 'đầu kéo', 'sơ mi', 'rơ moóc'].some((kw) => vType.includes(kw));
-                        const reqLabel = isTractor
-                          ? 'Yêu cầu CE'
-                          : r.payloadCapacityKg <= 3500
-                            ? 'Yêu cầu B+'
-                            : r.payloadCapacityKg <= 7500
-                              ? 'Yêu cầu C1+'
-                              : 'Yêu cầu C+';
-                        const reqColor = isTractor
-                          ? 'magenta'
-                          : r.payloadCapacityKg <= 3500
-                            ? 'green'
-                            : r.payloadCapacityKg <= 7500
-                              ? 'gold'
-                              : 'orange';
+                        const required = r.vehicleTypeRecord.requiredLicenseCategory ?? (isTractor ? 'CE' : null);
+                        const reqLabel = required ? `Yêu cầu ${required}` : 'Chưa khai báo hạng GPLX';
+                        const reqColor = required ? getDriverLicenseMeta(required).color : 'default';
                         return (
                           <div>
                             <strong style={{ color: '#166534', fontSize: 13 }}>{val?.toLocaleString()} kg</strong>
@@ -3261,6 +3251,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     );
   }
 
+  const openSettings = onNavigate && canOpenTab(user, 'settings', can, branchId)
+    ? () => onNavigate('settings')
+    : undefined;
+
   return (
     <main className="dispatch-page" aria-labelledby="automatic-dispatch-title">
       <div className="dispatch-page-header dispatch-toolbar-card">
@@ -3281,6 +3275,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   value={requestedStartTime}
                   presets={[
                     { label: 'Bây giờ', value: () => planningClock(dayjs(), planningTimezone) },
+                    {
+                      label: '06:00 hôm nay',
+                      value: () => planningClock(dayjs(), planningTimezone).startOf('day').hour(6),
+                    },
+                    {
+                      label: '06:00 ngày mai',
+                      value: () => planningClock(dayjs(), planningTimezone).add(1, 'day').startOf('day').hour(6),
+                    },
                     {
                       label: '08:00 hôm nay',
                       value: () => planningClock(dayjs(), planningTimezone).startOf('day').hour(8),
@@ -3473,34 +3475,26 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
         />
       )}
 
-      {effectiveSettings && !starting && (
+      {effectiveSettings && !starting && (!effectiveSettings.stacking.enabled || openSettings) && (
         <Card size="small" style={{ marginBottom: 16, background: '#f8fafc', borderRadius: 10 }}>
           <div className="dispatch-effective-policy-row">
-            <Space wrap size={[6, 6]} className="dispatch-effective-policy-tags">
-              <Text strong style={{ fontSize: 13 }}>
-                Cấu hình hiệu lực:
-              </Text>
-              <Tooltip
-                title={
-                  effectiveSettings.stacking.enabled
-                    ? `Xếp chồng: Bật · ${STACKING_OWNER_MODE_LABELS[effectiveSettings.stacking.ownerMode]} · Tối đa ${effectiveSettings.stacking.maxTiers} tầng · Tải đè ≤ ${effectiveSettings.stacking.maxTopLoadPercent}%`
-                  : 'Xếp chồng: Tắt (chỉ xếp 1 lớp)'
-                }
-              >
-                <Tag color={effectiveSettings.stacking.enabled ? 'green' : 'default'}>
-                  {effectiveSettings.stacking.enabled
-                    ? `Xếp chồng tối đa ${effectiveSettings.stacking.maxTiers} tầng`
-                    : 'Xếp chồng: Tắt (1 lớp)'}
-                </Tag>
-              </Tooltip>
-            </Space>
-            {onNavigate && canOpenTab(user, 'settings', can, branchId) && (
+            {!effectiveSettings.stacking.enabled && (
+              <Space wrap size={[6, 6]} className="dispatch-effective-policy-tags">
+                <Text strong style={{ fontSize: 13 }}>
+                  Cấu hình hiệu lực:
+                </Text>
+                <Tooltip title="Xếp chồng: Tắt (chỉ xếp 1 lớp)">
+                  <Tag>Xếp chồng: Tắt (1 lớp)</Tag>
+                </Tooltip>
+              </Space>
+            )}
+            {openSettings && (
               <Button
                 size="small"
                 type="link"
                 icon={<SettingOutlined />}
-                style={{ flexShrink: 0, paddingInline: 4 }}
-                onClick={() => onNavigate('settings')}
+                style={{ flexShrink: 0, paddingInline: 4, marginInlineStart: 'auto' }}
+                onClick={openSettings}
               >
                 Mở Cấu hình chung
               </Button>
@@ -4014,9 +4008,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
 
                     {splitOrders.filter(order => order.parts.some(p => p.routeKey === getRouteKey(selectedRouteInfo) || p.pickupRouteKey === getRouteKey(selectedRouteInfo))).map(order => (
                       <div className="split-map-strip" key={order.orderId}>
-                        <strong>Đơn tách {order.orderNumber}</strong>
+                        <strong title={`Đơn tách ${order.orderNumber}`}>Đơn tách {order.orderNumber}</strong>
                         {order.parts.map(p => (
                           <button key={p.key} type="button" aria-pressed={p.routeKey === getRouteKey(selectedRouteInfo)}
+                            title={`Phần ${p.partIndex}/${p.partTotal} · ${p.packageCount} kiện · ${p.plateNumber}`}
                             onClick={() => selectMapRoute(p.routeKey, p.deliveryStopIndex + 1)}>
                             Phần {p.partIndex}/{p.partTotal} · {p.packageCount} kiện · {p.plateNumber}
                           </button>
@@ -4049,7 +4044,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                               className={`journey-node ${split ? "journey-split" : ""} ${stop.stop_type === 'PICKUP' ? 'journey-node-pickup' : 'journey-node-delivery'} ${activeStepIndex === stop.sequence ? 'journey-node-active' : ''}`}
                               onClick={() => selectMapRoute(getRouteKey(selectedRouteInfo), stop.sequence)}
                             >
-                              {split ? `T${split.part.partIndex}/${split.part.partTotal}` : selectedStopLabels[index]}
+                              {selectedStopLabels[index]}
                             </button>
                           </Tooltip>
                         </React.Fragment>
@@ -4130,6 +4125,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 isSimulating={showSimulation && canSimulate}
                 simulationPlayback={{ playing: mapPlaying, onToggle: toggleMapPlayback }}
                 pairedWithMap={mapLayoutMode === 'HALF'}
+                showPackageDetails={false}
               /> : <Card title="Sơ đồ xếp dỡ thùng xe" className="card-elevation">
                 <Empty description="Chọn một tuyến xe trên bản đồ để xem hàng trên xe." />
               </Card>}

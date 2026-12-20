@@ -778,22 +778,6 @@ export const Cargo3DVisualizer: React.FC<Cargo3DVisualizerProps> = ({
           })()}
         </div>
 
-        <div
-          style={{
-            position: 'absolute',
-            bottom: 8,
-            right: 10,
-            backgroundColor: 'rgba(15, 23, 42, 0.85)',
-            border: '1px solid #334155',
-            borderRadius: 6,
-            padding: '4px 10px',
-            fontSize: 11,
-            color: '#94a3b8',
-            pointerEvents: 'none',
-          }}
-        >
-          Kéo chuột xoay 3D · Cuộn để thu phóng · Click kiện ở mọi tầng để xem đường dỡ
-        </div>
       </div>
     </div>
   );

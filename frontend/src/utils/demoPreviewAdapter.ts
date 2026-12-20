@@ -41,6 +41,7 @@ interface RawDemoVehicle {
   plate_number?: string;
   model?: string;
   vehicle_type?: string;
+  required_license_category?: string;
   length_cm: number;
   width_cm: number;
   height_cm: number;
@@ -147,6 +148,7 @@ export function mapDemoDatasetToPreDispatchResources(
       id: vehicleTypeId,
       code: vehicleTypeId,
       name: vehicleTypeName,
+      requiredLicenseCategory: v.required_license_category,
       payloadCapacityKg,
       volumeCapacityM3,
       lengthCm,

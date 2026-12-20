@@ -2247,7 +2247,8 @@ body {
 
 .split-map-strip {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
   align-items: center;
   gap: 6px;
   padding: 8px 12px;
@@ -2255,7 +2256,20 @@ body {
   color: #542399;
   font-size: 13px;
 }
+.split-map-strip strong {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .split-map-strip button {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   background: white;
   color: inherit;
   border: 1px solid #bea6f5;

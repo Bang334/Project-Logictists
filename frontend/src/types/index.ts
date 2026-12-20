@@ -428,6 +428,7 @@ export interface RouteCostBreakdownUI {
   vehicle_fixed_cost_vnd: number;
   driver_fixed_salary_allocation_vnd: number;
   driver_trip_pay_vnd: number;
+  overtime_pay_vnd?: number;
   total_cost_vnd: number;
   toll_cost_vnd?: number;
   overnight_allowance_vnd?: number;

@@ -849,6 +849,42 @@ def test_multiple_pending_rolling_orders_complete_before_alns_iteration_one(monk
     assert result.solution_audited and result.is_spatial_valid and result.is_temporally_valid
 
 
+def test_first_alns_iteration_completes_two_volume_overflows_at_112_sources():
+    from app.hybrid_alns.greedy_insertion import solve_greedy
+    from app.hybrid_alns.solver import HybridALNSSolver
+    from app.request_preprocessor import balanced_split_seed, find_oversized_splittable_order_ids
+
+    req = _independent_request(num_orders=112, num_vehicles=8, items_per_order=[1] * 110 + [10, 9],
+                               vehicle_dims=[(820, 235, 230, 8000)] * 8)
+    for n, order in enumerate(req.orders[:110]):
+        order.allowed_source_vehicle_ids = [req.vehicles[n % 6].id]
+    for order, start in zip(req.orders[-2:], (124, 134)):
+        order.allowed_source_vehicle_ids = [v.id for v in req.vehicles[-2:]]
+        for n, item in enumerate(order.items):
+            item.length_cm = start + n
+            item.width_cm = 190 + n % 4 if start == 124 else 194 + n % 5
+            item.height_cm = 192 + n % 5 if start == 124 else 188 + 3 * (n % 4)
+    held, _ = find_oversized_splittable_order_ids(req)
+    assert held == {o.id for o in req.orders[-2:]}
+    expanded = balanced_split_seed(req, held, time.perf_counter() + 5)
+    assert expanded is not None
+    vehicles, drivers, orders, policy, dist, dur, nodes = convert_request_to_hybrid(expanded)
+    warm = solve_greedy(vehicles, drivers, orders[:110], policy, dist, dur, nodes)
+    assert not warm.unassigned_orders
+    warm.unassigned_orders = [o.id for o in orders[110:]]
+    assert len(warm.unassigned_orders) == 4
+    solver = HybridALNSSolver(
+        vehicles, drivers, orders, policy, dist, dur, nodes, time_limit_sec=60,
+        max_iterations=1, initial_solution=warm, has_verified_plan=True, is_rolling=True,
+    )
+    result = solver.solve()
+    assert not result.unassigned_orders
+    assert result.solution_audited and result.is_spatial_valid and result.is_temporally_valid
+    expected = sorted(i.id for o in req.orders for i in o.items)
+    assert sorted(i for r in result.routes for s in r.stops for i in s.items_loaded) == expected
+    assert sorted(i for r in result.routes for s in r.stops for i in s.items_unloaded) == expected
+
+
 def test_complete_pending_orders_ruins_blockers_when_direct_insert_fails(monkeypatch):
     from app.hybrid_alns.solver import HybridALNSSolver
     from app.hybrid_alns.greedy_insertion import solve_greedy
@@ -964,6 +1000,60 @@ def _make_single_order_stub_route(req, order_idx: int = 0):
     )
 
 
+def test_rolling_split_repair_keeps_every_package_when_repartitioning():
+    from app.multi_start import _joint_split_seed, _is_plan_complete_for_request
+    from app.residual_order_split import partition_phase1_request
+
+    req = _independent_request(num_orders=5, num_vehicles=3, items_per_order=[1, 1, 1, 6, 6])
+    req.rolling_next_dispatch_sec = 86400
+    for order, vehicle in zip(req.orders[:3], req.vehicles):
+        order.allowed_source_vehicle_ids = [vehicle.id]
+    for order in req.orders[3:]:
+        for item in order.items:
+            item.length_cm, item.width_cm, item.height_cm = 185, 205, 195
+    held = {o.id for o in req.orders[3:]}
+    base, _ = partition_phase1_request(req, held)
+    warm = PackingAwareHybridALNSOptimizer(
+        base, construction_only=True, include_benchmarks=False, should_split_orders=False,
+        time_budget_seconds=5,
+    ).solve()
+    assert len(warm.routes) == 3
+    first = _joint_split_seed(req, warm, held, 3, time.perf_counter() + 6, None)
+    assert first is not None and _is_plan_complete_for_request(req, first[1])
+    assert len(first[0].orders) == 9
+    before = first[1].model_dump()
+    next_move = _joint_split_seed(req, first[1], held, 7, time.perf_counter() + 6, None)
+    assert next_move is not None and _is_plan_complete_for_request(req, next_move[1])
+    assert sorted(len(o.items) for o in next_move[0].orders if o.split_group_id) == [2, 2, 2, 3, 3]
+    assert next_move[1].planning_objective.selection_score_vnd < first[1].planning_objective.selection_score_vnd
+    assert first[1].model_dump() == before
+    expired = _joint_split_seed(req, first[1], held, 7, time.perf_counter() - 1, None)
+    assert expired is not None and expired[1] is first[1]
+
+
+def test_volume_seed_keeps_every_unplaced_package_pending_at_savings_handoff():
+    from app.multi_start import _joint_split_seed
+
+    req = _independent_request(num_orders=3, num_vehicles=2, items_per_order=[1, 2, 2])
+    req.rolling_next_dispatch_sec = 86400
+    for order in req.orders[1:]:
+        for item in order.items:
+            item.length_cm, item.width_cm, item.height_cm = 400, 200, 200
+    warm = FleetOptimizationResponse(
+        job_id=req.job_id, status="SUCCESS", routes=[_make_single_order_stub_route(req)]
+    )
+    prepared = _joint_split_seed(req, warm, {o.id for o in req.orders[1:]}, 0, time.perf_counter() + 8, None)
+    assert prepared is not None
+    expanded, pending = prepared
+    assert warm.status == "SUCCESS" and not warm.unassigned_orders
+    assert pending.status == "PARTIAL"
+    ids = {u.order_id for u in pending.unassigned_orders}
+    assert len(ids) == 4
+    assert sorted(i.id for o in expanded.orders if o.id in ids for i in o.items) == sorted(
+        i.id for o in req.orders[1:] for i in o.items
+    )
+
+
 def test_joint_split_seed_rolling_skips_deferred_orders_and_respects_deadline(monkeypatch):
     from types import SimpleNamespace
     from app import multi_start as ms_mod
@@ -998,8 +1088,10 @@ def test_joint_split_seed_rolling_skips_deferred_orders_and_respects_deadline(mo
     )
     recorded_allow: list[bool] = []
     presplit_calls: list[dict] = []
+    insertion_deadlines = []
 
     def fake_assign(full, cur_plan, *, holdout_order_ids, allow_non_oversized_unassigned, **_kw):
+        insertion_deadlines.append(_kw["deadline"])
         recorded_allow.append(allow_non_oversized_unassigned)
         return (
             cur_plan,
@@ -1036,6 +1128,23 @@ def test_joint_split_seed_rolling_skips_deferred_orders_and_respects_deadline(mo
     assert len(presplit_calls) == 1
     assert presplit_calls[0]["force"] == {orders[1].id}
     assert orders[2].id not in presplit_calls[0]["force"]
+
+    # Simulate insertion consuming its entire allowance. Even then the rolling
+    # worker must still have time to hand split parts to ALNS.
+    with monkeypatch.context() as clock:
+        now = [100.0]
+        clock.setattr(ms_mod.time, "perf_counter", lambda: now[0])
+
+        def exhaust_insert_budget(*args, **kwargs):
+            now[0] = kwargs["deadline"]
+            return fake_assign(*args, **kwargs)
+
+        clock.setattr(ms_mod, "assign_residual_orders_dynamically", exhaust_insert_budget)
+        presplit_calls.clear()
+        ms_mod._joint_split_seed(rolling_req, plan, {orders[1].id}, 1, 110.0, None)
+        assert len(presplit_calls) == 1
+        assert insertion_deadlines[-1] < presplit_calls[0]["deadline"] <= 110.0
+        assert presplit_calls[0]["target"] == {orders[1].id}
 
     presplit_calls.clear()
     out_expired = ms_mod._joint_split_seed(

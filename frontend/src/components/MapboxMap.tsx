@@ -166,7 +166,6 @@ function updateSharedStopPin(pin: HTMLElement, visits: MapMarker[], completed: n
   pin.dataset.stopType = visit.type;
   pin.dataset.complete = String(!next);
 }
-const STOP_FOCUS_ZOOM = 13;
 const SIMULATION_BASE_ZOOM = 14;
 
 const MapboxMap: React.FC<MapboxMapProps> = ({
@@ -234,7 +233,6 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
   const lastTimestampRef = useRef<number | null>(null);
   const lastProgressUpdateRef = useRef<number>(0);
   const hasFramedRouteRef = useRef(false);
-  const hasManualZoomRef = useRef(false);
   const simulationIdentity = `${vehiclePlate}:${driverName}`;
   const previousSimulationIdentityRef = useRef(simulationIdentity);
 
@@ -335,10 +333,6 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
 
     mapRef.current = map;
     hasFramedRouteRef.current = false;
-    hasManualZoomRef.current = false;
-    const rememberManualZoom = (event: maplibregl.MapEventType['zoomstart']) => {
-      if ('originalEvent' in event && event.originalEvent) hasManualZoomRef.current = true;
-    };
     const handleZoneEnter = () => {
       const canvas = map.getCanvas?.();
       if (canvas) canvas.style.cursor = 'pointer';
@@ -399,7 +393,6 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
     if (map.isStyleLoaded()) {
       handleMapLoad();
     }
-    map.on('zoomstart', rememberManualZoom);
     map.on('mouseenter', 'restricted-zones-fill', handleZoneEnter);
     map.on('mouseleave', 'restricted-zones-fill', handleZoneLeave);
     map.on('click', 'restricted-zones-fill', handleZoneClick);
@@ -415,7 +408,6 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
       map.off('error', handleMapError);
       map.off('style.load', handleMapLoad);
       map.off('load', handleMapLoad);
-      map.off('zoomstart', rememberManualZoom);
       map.off('mouseenter', 'restricted-zones-fill', handleZoneEnter);
       map.off('mouseleave', 'restricted-zones-fill', handleZoneLeave);
       map.off('click', 'restricted-zones-fill', handleZoneClick);
@@ -1043,7 +1035,6 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
     truckMarkerRef.current?.setLngLat(center);
     map.easeTo({
       center,
-      ...(hasManualZoomRef.current ? {} : { zoom: STOP_FOCUS_ZOOM }),
       duration: prefersReducedMotion ? 0 : 450,
     });
   }, [simulationFocus, routeProfile, interactive, prefersReducedMotion, updateTruckPosition]);

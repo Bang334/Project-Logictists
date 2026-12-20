@@ -103,6 +103,7 @@ export type OptimizerFleetVehicle = {
   width_cm: number;
   height_cm: number;
   payload_limit_kg: number;
+  required_license_category?: string | null;
   temperature_mode?: OptimizerTemperatureMode;
   allows_hazmat?: boolean;
   has_tail_lift?: boolean;

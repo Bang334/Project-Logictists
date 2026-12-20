@@ -598,6 +598,7 @@ export function canDriverDriveVehicle(
   licenseClass: string,
   payloadLimitKg: number,
   vehicleType = '',
+  requiredLicenseCategory?: string | null,
 ): boolean {
   const lic = (licenseClass || 'C').trim().toUpperCase();
   const normalizedType = vehicleType.toLowerCase();
@@ -609,7 +610,15 @@ export function canDriverDriveVehicle(
     return lic === 'CE' || lic === 'FC';
   }
   if (lic === 'CE' || lic === 'FC' || lic === 'C') {
+    if (requiredLicenseCategory) {
+      return (lic === 'C' ? ['B', 'C1', 'C'] : ['B', 'C1', 'C', 'CE'])
+        .includes(requiredLicenseCategory.trim().toUpperCase());
+    }
     return true;
+  }
+  if (requiredLicenseCategory) {
+    const categories = lic === 'C1' ? ['B', 'C1'] : lic === 'B' || lic === 'B2' ? ['B'] : [];
+    return categories.includes(requiredLicenseCategory.trim().toUpperCase());
   }
   if (lic === 'C1') {
     return payloadLimitKg <= 7500;
@@ -632,6 +641,7 @@ export function isDriverCompatibleWithVehicleSlot(params: {
     crew_branch_id?: string | null;
     payload_limit_kg: number;
     vehicle_type?: string | null;
+    required_license_category?: string | null;
     model?: string | null;
     depot: {
       source_location_id?: string | null;
@@ -650,6 +660,7 @@ export function isDriverCompatibleWithVehicleSlot(params: {
       driver.license_class,
       vehicle.payload_limit_kg,
       vehicle.vehicle_type || vehicle.model || '',
+      vehicle.required_license_category,
     )
   ) {
     return false;

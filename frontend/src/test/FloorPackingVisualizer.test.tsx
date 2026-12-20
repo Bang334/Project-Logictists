@@ -285,9 +285,14 @@ it('hides duplicate route selector when paired with map and places 3D canvas abo
       selectedStepIndex={1}
       vehicleDimensions={{ lengthCm: 630, widthCm: 220, heightCm: 210 }}
       pairedWithMap={true}
+      showPackageDetails={false}
     />,
   );
   expect(screen.queryAllByLabelText('Chọn tuyến xe xem sơ đồ xếp dỡ')).toHaveLength(0);
+  expect(screen.queryByText(/Thông tin kiện hàng trên xe/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Kéo chuột xoay 3D/)).not.toBeInTheDocument();
+  expect(screen.getByText(/Lọc đơn trên xe/)).toBeInTheDocument();
+  expect(screen.getByText('Còn 2 kiện trên xe')).toBeInTheDocument();
 
   const canvasEl = screen.getByTestId('cargo-3d-visualizer');
   const balanceEl = screen.getByTestId('floor-weight-balance-bar');

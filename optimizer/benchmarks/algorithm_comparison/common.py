@@ -149,6 +149,7 @@ def convert_request_to_hybrid(
                 available_start_sec=vehicle.available_start_sec,
                 available_end_sec=vehicle.available_end_sec,
                 vehicle_type=vehicle.vehicle_type,
+                required_license_category=vehicle.required_license_category,
                 model=vehicle.model,
                 temperature_mode=vehicle.temperature_mode,
                 has_tail_lift=bool(vehicle.has_tail_lift),

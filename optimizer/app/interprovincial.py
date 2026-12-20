@@ -88,11 +88,15 @@ def is_driver_compatible_with_vehicle(
         return False
     vehicle_type = getattr(vehicle, "vehicle_type", None) or getattr(vehicle, "model", None) or ""
     checker = can_driver_drive_vehicle if license_checker is None else license_checker
-    if not checker(
+    license_args = (
         getattr(driver, "license_class", "C"),
         float(getattr(vehicle, "payload_limit_kg", 0.0)),
         vehicle_type,
-    ):
+    )
+    required_category = getattr(vehicle, "required_license_category", None)
+    compatible = (checker(*license_args, required_license_category=required_category)
+                  if required_category else checker(*license_args))
+    if not compatible:
         return False
 
     depot = getattr(vehicle, "depot", None)
@@ -359,9 +363,9 @@ def align_arrival_with_warehouse_hours(
             if svc > 0 and (w_end - w_start) >= svc:
                 if cand + svc <= day_base + w_end + 1e-6:
                     return cand
-            elif cand < day_base + w_end - 1e-6:
+            elif svc == 0 and cand < day_base + w_end - 1e-6:
                 return cand
-    return t
+    return math.inf
 
 
 def _coerce_location_point(
@@ -661,6 +665,32 @@ class DriverRestState:
     # Counters for continuous/daily rest are independent of the calendar week.
     week_index: Optional[int] = None
     week_driving_sec: int = 0
+    work_day: Optional[int] = None
+    work_sec: int = 0
+    overtime_by_day: Optional[dict[int, int]] = None
+
+    def work_limit(self, policy: Any, day: int) -> int:
+        extra = (self.overtime_by_day or {}).get(day, 0)
+        return policy.max_daily_work_sec + min(extra, policy.max_overtime_minutes * 60)
+
+    def begin_work_day(self, now: int) -> None:
+        day = now // 86400
+        if day != self.work_day:
+            self.work_sec = self.daily_driving_sec if self.work_day is None else 0
+            self.work_day = day
+
+
+def earliest_work_service(arrival: float, duration: int, state: DriverRestState, policy: Any) -> float:
+    limit = getattr(policy, "max_daily_work_sec", None)
+    if not limit or not is_rest_policy_enabled(policy):
+        return arrival
+    day = int(arrival) // 86400
+    limit = state.work_limit(policy, day)
+    if duration > limit:
+        return math.inf
+    if day == state.work_day and state.work_sec + duration > limit:
+        return float((day + 1) * 86400)
+    return arrival
 
 
 def is_rest_policy_enabled(rest_policy: Any) -> bool:
@@ -731,6 +761,25 @@ def _night_window_wake_or_until(
     return None, (day_start + 86400 + start_tod) - t_sec
 
 
+def align_service_after_night_rest(
+    arrival_sec: float, service_sec: int, rest_policy: Any,
+) -> float:
+    """Keep the entire handling operation outside the mandatory sleep window."""
+    bounds = _night_rest_window_bounds(rest_policy) if is_rest_policy_enabled(rest_policy) else None
+    if bounds is None:
+        return arrival_sec
+    night_span = (bounds[1] - bounds[0]) % 86400
+    if service_sec > 86400 - night_span:
+        return math.inf
+    start = math.ceil(arrival_sec)
+    wake, until_night = _night_window_wake_or_until(start, *bounds)
+    if wake is not None:
+        return float(wake)
+    if service_sec > until_night:
+        return float(start + until_night + night_span)
+    return arrival_sec
+
+
 def simulate_driving_leg(
     depart_sec: float,
     transit_sec: float,
@@ -765,6 +814,7 @@ def simulate_driving_leg(
     max_daily = int(rest_policy.max_daily_driving_sec)
     daily_rest = int(rest_policy.daily_rest_duration_sec)
     night_bounds = _night_rest_window_bounds(rest_policy)
+    work_limit = getattr(rest_policy, "max_daily_work_sec", None)
 
     current_t = int(round(depart_sec))
     remaining = drive_sec
@@ -804,6 +854,21 @@ def simulate_driving_leg(
         return rest_end
 
     while remaining > 0:
+        if work_limit:
+            new_state.begin_work_day(current_t)
+            work_limit = new_state.work_limit(rest_policy, current_t // 86400)
+            if new_state.work_sec >= work_limit:
+                midnight = (current_t // 86400 + 1) * 86400
+                wake = _night_window_wake_or_until(midnight, *night_bounds)[0] if night_bounds else None
+                end = max(current_t + daily_rest, wake or midnight)
+                breaks.append(RestBreakRecord(
+                    leg_after_sequence=leg_after_sequence, reason="DAILY_LIMIT",
+                    start_time_sec=current_t, end_time_sec=end, duration_sec=end - current_t,
+                ))
+                total_rest_sec += end - current_t
+                current_t = end
+                new_state.daily_driving_sec = new_state.continuous_driving_sec = 0
+                continue
         if night_bounds is not None:
             wake_now, until_night = _night_window_wake_or_until(
                 current_t, night_bounds[0], night_bounds[1]
@@ -837,6 +902,9 @@ def simulate_driving_leg(
         avail_cont = max_cont - new_state.continuous_driving_sec
         avail_daily = max_daily - new_state.daily_driving_sec
         step = min(remaining, avail_cont, avail_daily, until_night)
+        if work_limit:
+            step = min(step, work_limit - new_state.work_sec, 86400 - current_t % 86400)
+            new_state.work_sec += step
         if step <= 0:
             break
         if max_weekly is not None:
@@ -887,9 +955,13 @@ def apply_driver_rest_credit(
     stop_wait_sec: int,
     service_sec: int,
     rest_policy: Any,
+    *, service_start: Optional[int] = None,
 ) -> None:
     if not is_rest_policy_enabled(rest_policy):
         return
+    if service_start is not None and getattr(rest_policy, "max_daily_work_sec", None):
+        state.begin_work_day(service_start)
+        state.work_sec += service_sec
     allowance = service_sec if getattr(rest_policy, "rest_allowance_during_service", True) else 0
     rest_credit = max(0, stop_wait_sec) + max(0, allowance)
     daily_rest = int(rest_policy.daily_rest_duration_sec)
@@ -910,14 +982,26 @@ def extract_wait_daily_rest_breaks(
     """Split daily/overnight sleep periods out of an idle wait before a stop."""
     if not is_rest_policy_enabled(rest_policy) or wait_end_sec <= wait_start_sec:
         return []
+    night_bounds = _night_rest_window_bounds(rest_policy)
+    if night_bounds is not None:
+        # Even a short idle segment inside fixed sleep hours is sleep, not warehouse wait.
+        # Its duration alone does not grant a full daily-rest credit.
+        night_span = (night_bounds[1] - night_bounds[0]) % 86400
+        breaks: List[RestBreakRecord] = []
+        for day in range(wait_start_sec // 86400 - 1, wait_end_sec // 86400 + 1):
+            start = max(wait_start_sec, day * 86400 + night_bounds[0])
+            end = min(wait_end_sec, day * 86400 + night_bounds[0] + night_span)
+            if end > start:
+                breaks.append(RestBreakRecord(
+                    leg_after_sequence=leg_after_sequence, reason="DAILY_LIMIT",
+                    start_time_sec=start, end_time_sec=end, duration_sec=end - start,
+                ))
+        return breaks
     daily_rest = int(getattr(rest_policy, "daily_rest_duration_sec", 0) or 0)
     if daily_rest <= 0 or wait_end_sec - wait_start_sec < daily_rest:
         return []
 
-    night_bounds = _night_rest_window_bounds(rest_policy)
-    ref_start_tod, ref_end_tod = (
-        night_bounds if night_bounds is not None else (22 * 3600, 6 * 3600)
-    )
+    ref_start_tod, ref_end_tod = 22 * 3600, 6 * 3600
     night_span = (ref_end_tod - ref_start_tod) % 86400 or 86400
 
     first_day = (wait_start_sec // 86400) - 1
@@ -935,29 +1019,6 @@ def extract_wait_daily_rest_breaks(
     breaks: List[RestBreakRecord] = []
     cursor = wait_start_sec
     while wait_end_sec - cursor >= daily_rest:
-        if night_bounds is not None:
-            full_night = next(
-                (
-                    (ns, ne)
-                    for ns, ne in night_windows
-                    if cursor <= ns and ne <= wait_end_sec and (ne - ns) >= daily_rest
-                ),
-                None,
-            )
-            if full_night is not None:
-                ns, ne = full_night
-                breaks.append(
-                    RestBreakRecord(
-                        leg_after_sequence=leg_after_sequence,
-                        reason="DAILY_LIMIT",
-                        start_time_sec=ns,
-                        end_time_sec=ne,
-                        duration_sec=ne - ns,
-                    )
-                )
-                cursor = ne
-                continue
-
         max_start = wait_end_sec - daily_rest
         candidates = [cursor, max_start]
         for ns, ne in night_windows:
@@ -1486,33 +1547,26 @@ def schedule_route_timeline(
                 if stop.stop_type == "PICKUP"
                 else order.delivery_curfew_windows
             )
-            final_arrival = max(arr_after_drive, float(window_start))
-            if curfews and op_windows:
-                for _ in range(16):
-                    after_curfew = advance_past_curfews(
-                        final_arrival,
-                        service_duration,
-                        float(vehicle.payload_limit_kg),
-                        curfews,
+            final_arrival = earliest_work_service(max(arr_after_drive, float(window_start)),
+                                                  service_duration, state, rest_policy)
+            latest_arrival = min(window_end, vehicle.available_end_sec)
+            # Each rule can push service into another rule's closed window.
+            # Iterate monotonically until all agree, or the real planning horizon ends.
+            while final_arrival <= latest_arrival:
+                aligned = align_service_after_night_rest(final_arrival, service_duration, rest_policy)
+                if not math.isfinite(aligned):
+                    final_arrival = aligned
+                    break
+                if curfews:
+                    aligned = advance_past_curfews(
+                        aligned, service_duration, float(vehicle.payload_limit_kg), curfews,
                     )
-                    after_hours = align_arrival_with_warehouse_hours(
-                        after_curfew, service_duration, op_windows
-                    )
-                    if abs(after_hours - final_arrival) <= 1e-6:
-                        break
-                    final_arrival = after_hours
-            elif curfews:
-                final_arrival = advance_past_curfews(
-                    final_arrival,
-                    service_duration,
-                    float(vehicle.payload_limit_kg),
-                    curfews,
-                )
-            elif op_windows:
-                final_arrival = align_arrival_with_warehouse_hours(
-                    final_arrival, service_duration, op_windows
-                )
-            if final_arrival > window_end + 0.01 or final_arrival > vehicle.available_end_sec:
+                if op_windows:
+                    aligned = align_arrival_with_warehouse_hours(aligned, service_duration, op_windows)
+                if aligned == final_arrival:
+                    break
+                final_arrival = aligned
+            if not math.isfinite(final_arrival) or final_arrival > window_end + 0.01 or final_arrival > vehicle.available_end_sec:
                 return ScheduledTimelineResult(
                     False,
                     f"{stop.stop_type} đơn {order.order_number} vượt khung giờ hoặc ca xe",
@@ -1543,7 +1597,7 @@ def schedule_route_timeline(
             all_breaks.extend(wait_breaks)
             if sequence == 1:
                 first_leg_enroute_rest_sec = enroute_rest_sec
-            apply_driver_rest_credit(state, stop_wait_only, service_duration, rest_policy)
+            apply_driver_rest_credit(state, stop_wait_only, service_duration, rest_policy, service_start=arrival)
 
             scheduled.append(
                 _copy_scheduled_stop_with_times(

@@ -4560,6 +4560,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         else vehicle.available_end_sec
                     ),
                     vehicle_type=vehicle.vehicle_type,
+                    required_license_category=vehicle.required_license_category,
                     model=vehicle.model,
                     temperature_mode=getattr(vehicle, "temperature_mode", "DRY"),
                     allows_hazmat=bool(getattr(vehicle, "allows_hazmat", False)),

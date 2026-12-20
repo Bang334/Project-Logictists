@@ -591,6 +591,7 @@ export function ShiftPlaybackPair({
               canSimulate ? { playing: mapPlaying, onToggle: toggleMapPlayback } : undefined
             }
             pairedWithMap={mapLayoutMode === 'HALF'}
+            showPackageDetails={false}
           />
         ) : (
           <Card title="Sơ đồ xếp dỡ thùng xe" style={{ width: '100%' }}>

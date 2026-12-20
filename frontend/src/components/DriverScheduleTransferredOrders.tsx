@@ -6,6 +6,7 @@ import {
   BankOutlined,
   EnvironmentOutlined,
   EyeOutlined,
+  GlobalOutlined,
   NodeIndexOutlined,
   SwapOutlined,
 } from '@ant-design/icons';
@@ -14,6 +15,8 @@ import type {
   TransferredOrderEntry,
   TransferredOrdersSummary,
 } from '../utils/scheduleDemoTransfers';
+import type { ScheduleDemoPlan } from '../types/scheduleDemo';
+import DriverScheduleTransferMap from './DriverScheduleTransferMap';
 import {
   clockTime,
   dayNumber,
@@ -30,6 +33,7 @@ type FilterTab = 'ALL' | MultiTripOrderKind;
 
 export interface DriverScheduleTransferredOrdersProps {
   summary: TransferredOrdersSummary;
+  plan: ScheduleDemoPlan;
   dayLabel: string;
   focusedOrderId: string | null;
   onFocusOrder: (orderId: string | null) => void;
@@ -68,6 +72,7 @@ function matchesQuery(entry: TransferredOrderEntry, query: string): boolean {
 
 function DriverScheduleTransferredOrders({
   summary,
+  plan,
   dayLabel,
   focusedOrderId,
   onFocusOrder,
@@ -78,6 +83,10 @@ function DriverScheduleTransferredOrders({
   const [internalWarehouseId, setInternalWarehouseId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [mappedTransfer, setMappedTransfer] = useState<{
+    entry: Extract<TransferredOrderEntry, { kind: 'TRANSFER' }>;
+    plan: ScheduleDemoPlan;
+  } | null>(null);
 
   const activeWarehouseId = selectedWarehouseId !== undefined ? selectedWarehouseId : internalWarehouseId;
   const setWarehouseFilter = (warehouseId: string | null) => {
@@ -375,14 +384,18 @@ function DriverScheduleTransferredOrders({
                   )}
 
                   <div className="demo-xfers__actions">
-                    <Button
+                    {entry.kind === 'TRANSFER' ? (
+                      <Button size="small" icon={<GlobalOutlined />} onClick={() => setMappedTransfer({ entry, plan })}>
+                        Xem trên bản đồ
+                      </Button>
+                    ) : <Button
                       size="small"
                       type={isFocused ? 'primary' : 'default'}
                       icon={<EyeOutlined />}
                       onClick={() => onFocusOrder(isFocused ? null : entry.orderId)}
                     >
                       {isFocused ? 'Bỏ đánh dấu' : 'Xem trên sơ đồ'}
-                    </Button>
+                    </Button>}
                   </div>
                 </li>
               );
@@ -405,6 +418,17 @@ function DriverScheduleTransferredOrders({
             </div>
           )}
         </>
+      )}
+      {mappedTransfer && (
+        <DriverScheduleTransferMap
+          entry={mappedTransfer.entry}
+          plan={mappedTransfer.plan}
+          onClose={() => setMappedTransfer(null)}
+          onFocusOrder={() => {
+            onFocusOrder(mappedTransfer.entry.orderId);
+            setMappedTransfer(null);
+          }}
+        />
       )}
     </section>
   );
