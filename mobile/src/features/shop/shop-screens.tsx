@@ -1,3 +1,4 @@
+import { LookupChoice } from "./create-order/lookup-choice";
 import { LoadingSurface, ReadWarning } from "../../shared/components/ReadState";
 import { CredentialsForm } from "./credentials-form";
 import { useCallback, useState } from "react";
@@ -213,6 +214,7 @@ export function ShopAccountScreen() {
       {member.shop.contact ? <Text style={styles.meta}>Liên hệ Shop · {member.shop.contact}</Text> : null}
       {!member.shop.code && !repository.live && <Text style={styles.meta}>Phạm vi · Chỉ dữ liệu mẫu của {member.shop.id}</Text>}
     </ShopCard>
+    {(repository.lookupFor || repository.addressProvider) && <LookupChoice user={member.userId} shop={member.shop.id} account />}
     {repository.changeShopPassword && <ShopButton label="Đổi mật khẩu" onPress={() => setChanging(true)} />}
     <ShopButton label="Đăng xuất" onPress={logout} />
   </ShopPage>;
