@@ -608,7 +608,7 @@ describe("Shop freight · transport replay", () => {
   });
 });
 
-it.each([true, false])("FRT11 Wizard shares confirmed pins only after opt-in %s", async consent => {
+it.each([true, false])("FRT11 new order defaults to sharing confirmed pins and respects choice %s", async consent => {
   const { repo, session, draft, command, current } = await setup();
   const { sender, buyer, lines } = draft;
   jest.spyOn(repo, "createDraft").mockReturnValue({ ...repo.createDraft(session), sender, buyer, lines });
@@ -621,11 +621,15 @@ it.each([true, false])("FRT11 Wizard shares confirmed pins only after opt-in %s"
   };
   await tap("sender");
   await tap("buyer");
+  const share = screen.getByLabelText("Gửi địa chỉ và tọa độ");
+  expect(share.props.value).toBe(true);
+  if (!consent) fireEvent(share, "valueChange", false);
   await tap("Tiếp tục");
   await tap("Xác nhận cặp kho và tiếp tục");
   await tap("Tiếp tục");
-  if (consent) await tap(/Đồng ý gửi hai địa chỉ/);
-  await tap("Gửi yêu cầu vận chuyển");
+  expect(screen.queryByText(/gửi hai địa chỉ/i)).toBeNull();
+  expect(command).not.toHaveBeenCalled();
+  await tap(consent ? "Gửi đơn kèm địa chỉ và tọa độ" : "Gửi yêu cầu vận chuyển");
   expect(JSON.parse(command.mock.calls[0][1].body).requestedAddresses).toEqual(consent ? {
     sender: { address: sender.address, latitude: 10, longitude: 106 },
     recipient: { address: buyer.address, latitude: 11, longitude: 106 },

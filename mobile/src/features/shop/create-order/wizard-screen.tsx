@@ -1,6 +1,6 @@
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { useMemo, useContext, useCallback, useEffect, useRef, useState } from "react";
-import { Alert, BackHandler, Keyboard, TextInput, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { Alert, BackHandler, Keyboard, TextInput, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Switch, Text, useWindowDimensions, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { ScreenMessage } from "../../../shared/components/ScreenMessage";
 import { driverTheme } from "../../../shared/theme/driver-theme";
@@ -45,11 +45,11 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
     try { return repository.submissionCheck?.(session).read(); }
     catch { return "unavailable" as const; }
   });
-  const [share, setShare] = useState(false);
+  const [share, setShare] = useState(() => !draft.editing);
   const [pins, setPins] = useState<Pins>({});
   function onPin(side: Side, point?: Place) {
     if (draft.editing && !draft.editing.replaceAddresses) return;
-    setShare(false);
+    if (draft.editing) setShare(false);
     setPins(current => ({ ...current, [side]: point }));
     setDraft(current => ({ ...current, selection: undefined }));
   }
@@ -78,7 +78,7 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
   const beginAgain = useCallback(() => {
     try {
       setDraft(repository.createDraft(session));
-      setShare(false);
+      setShare(true);
       setPins({});
       setStep("ADDRESS");
       setReturnToReview(false);
@@ -310,6 +310,10 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
             if (draft[side].address !== address.address) onPin(side);
             setDraft(previous => ({ ...previous, [side]: address }));
           }} />}
+        {step === "ADDRESS" && !draft.editing && requestedAddresses && <View style={local.sharing}>
+          <Text style={[styles.body, local.sharingLabel]}>Gửi địa chỉ và tọa độ để tìm kho thay thế khi kho đầy</Text>
+          <Switch accessibilityLabel="Gửi địa chỉ và tọa độ" value={share} onValueChange={setShare} disabled={locked} />
+        </View>}
         {step === "HUBS" && <HubStep pins={pins} onPin={onPin}
           lookup={repository.geocode && (address => repository.geocode!(session, address))}
           draft={draft} manifest={manifest} usable={hubValid && !catalogLoading} catalog={catalog} loading={catalogLoading}
@@ -338,8 +342,8 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
           }} />}
         {step === "REVIEW" && replacing && !requestedAddresses &&
           <Text style={styles.body}>Quay lại sửa địa chỉ để xác nhận cả hai ghim hoặc giữ địa chỉ đã lưu.</Text>}
-        {step === "REVIEW" && requestedAddresses && <ShopButton disabled={locked}
-          label={share ? "Đã đồng ý chia sẻ hai vị trí · Bỏ chọn" : "Đồng ý gửi hai địa chỉ và tọa độ để tìm kho thay thế khi đầy"}
+        {step === "REVIEW" && replacing && requestedAddresses && <ShopButton disabled={locked}
+          label={share ? "Đã chọn gửi hai địa chỉ và tọa độ để tìm kho thay thế khi đầy · Bỏ chọn" : "Đồng ý gửi hai địa chỉ và tọa độ để tìm kho thay thế khi đầy"}
           onPress={() => setShare(value => !value)} />}
         {step === "REVIEW" && <ReviewStep catalog={catalog} draft={draft} manifest={manifest} locked={locked} onEdit={edit} />}
       </>}
@@ -349,7 +353,8 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
         {step === "HUBS" && repository.live ? null : step !== "REVIEW" ? <ShopButton label="Tiếp tục" onPress={next} disabled={step === "HUBS" && (!hubValid || catalogLoading)} primary />
           : failed === "HUB_PAIR_STALE" ? <ShopButton label="Chọn lại cặp Hub" onPress={() => edit("HUBS")} primary />
           : <ShopButton label={submission.state === "SUBMITTING" ? "Đang gửi…" : submission.state === "SENT_UNCERTAIN"
-            ? "Kiểm tra lại cùng mã gửi" : initial ? "Gửi lại yêu cầu" : "Gửi yêu cầu vận chuyển"}
+            ? "Kiểm tra lại cùng mã gửi" : initial ? "Gửi lại yêu cầu"
+              : share && requestedAddresses ? "Gửi đơn kèm địa chỉ và tọa độ" : "Gửi yêu cầu vận chuyển"}
             onPress={() => void send(submission.state === "SENT_UNCERTAIN")}
             disabled={submission.state === "SUBMITTING" || (!!replacing && (!share || !requestedAddresses))} primary />}
       </>}
@@ -385,6 +390,8 @@ function Receipt({ receipt, live, onRestart, onOpenOrder }: {
 const local = StyleSheet.create({
   stepper: { flexDirection: "row", backgroundColor: "#F2F3FF", borderRadius: driverTheme.radius.control, padding: 8, gap: 4 },
   stepperWrapped: { flexWrap: "wrap", justifyContent: "space-between", rowGap: 8 },
+  sharing: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 48 },
+  sharingLabel: { flex: 1 },
   stepItem: { flex: 1, minWidth: 0, alignItems: "center", gap: 4 },
   stepItemWrapped: { flex: 0, width: "48%", flexDirection: "row", gap: 8, paddingHorizontal: 4 },
   stepDot: { minWidth: 24, minHeight: 24, paddingHorizontal: 4, alignItems: "center", justifyContent: "center",
