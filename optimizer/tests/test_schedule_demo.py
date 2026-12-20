@@ -717,8 +717,8 @@ def test_daily_transfer_keeps_locked_pickups_on_the_original_vehicle(pickup_lock
 
 
 @pytest.mark.parametrize('stacking', [False, True])
-@pytest.mark.parametrize('stop_before_gain', [False, True])
-def test_daily_stop_uses_joint_active_schedule_in_step_two(monkeypatch, stacking, stop_before_gain):
+@pytest.mark.parametrize(('stop_before_gain', 'repair_delay'), [(False, 0), (True, 0), (False, 2)])
+def test_daily_stop_uses_joint_active_schedule_in_step_two(monkeypatch, stacking, stop_before_gain, repair_delay):
     base = comparison_request()
     orders = [base.orders[0].model_copy(update={
         'id': oid, 'source_order_id': None, 'split_group_id': None,
@@ -767,6 +767,19 @@ def test_daily_stop_uses_joint_active_schedule_in_step_two(monkeypatch, stacking
     assert client.post(stop_url, json={'owner_id': 'u'}).status_code == 409
     assert client.post(stop_url, json={'owner_id': 'other'}).status_code == 404
 
+    if repair_delay:
+        # A valid insertion can outlast the old 1.5s neighbourhood limit.
+        insert = schedule_demo._optimize_active_onboard_routes
+        elapsed = 0
+
+        def delayed_insert(*args, **kwargs):
+            nonlocal elapsed
+            elapsed = repair_delay
+            return insert(*args, **kwargs)
+
+        monkeypatch.setattr(schedule_demo, 'monotonic', lambda: monotonic() + elapsed)
+        monkeypatch.setattr(schedule_demo, '_optimize_active_onboard_routes', delayed_insert)
+
     def progress(payload):
         telemetry.append(payload)
         if payload.get('phase') == 'ALNS' and payload.get('served_count') == (1 if stop_before_gain else 2):
@@ -791,6 +804,8 @@ def test_daily_stop_uses_joint_active_schedule_in_step_two(monkeypatch, stacking
     assert old_route.stops[0] == route.stops[0]
     assert telemetry[-1]['candidate_count'] == 2
     assert telemetry[-1]['served_count'] == (1 if stop_before_gain else 2)
+    if not stop_before_gain:
+        assert next(event['cycle'] for event in telemetry if event['served_count'] == 2) == 1
     assert telemetry[-1]['best_score'] is not None
     schedule_demo.verify_manifest(result.routes, orders[:2] if stop_before_gain else orders)
     assert not schedule_demo._daily_resource_conflicts(base, result.routes)
@@ -2304,6 +2319,24 @@ def test_replan_daily_switches_cleanly_to_baseline_when_joint_pass_finds_no_plan
     assert 'released' in schedule_demo.planned_order_ids([result.routes[0]])
     assert {'wait-1', 'wait-2'}.issubset(schedule_demo.planned_order_ids(result.routes))
     schedule_demo.verify_manifest(result.routes, orders)
+
+
+def test_first_daily_repair_discards_incomplete_pre_split_group(monkeypatch):
+    request = comparison_request()
+    replay = schedule_demo.Replay(request, {}, 'test', 'split')
+    orders = {order.id: order for order in request.orders}
+    attempted = []
+
+    def partial_insert(_replay, routes, day, pending, *args, **kwargs):
+        attempted.extend(order.id for order in pending)
+        return routes, {pending[0].id}
+
+    monkeypatch.setattr(schedule_demo, '_optimize_active_onboard_routes', partial_insert)
+    routes, added = schedule_demo._seed_active_freight(
+        replay, (), 2, request.orders, orders, {}, {}, monotonic() + 5, lambda: False,
+    )
+    assert attempted == list(orders)
+    assert not routes and not added
 
 
 @pytest.mark.parametrize(('budget', 'reason', 'expected_cycles'), [

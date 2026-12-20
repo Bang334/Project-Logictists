@@ -1651,7 +1651,7 @@ def _optimize_active_onboard_routes(
             if order_d.id in absorbed_new_ids:
                 continue
             source = departure_options.get(order_d.id)
-            if destroy_ids is None and is_new_departure and (source is None or source[1] is not None):
+            if not seed_departures and destroy_ids is None and is_new_departure and (source is None or source[1] is not None):
                 continue  # Only use a new departure as the receiver of a transfer from a running trip.
             donor = None
             donor_cost = None
@@ -1736,7 +1736,7 @@ def _optimize_active_onboard_routes(
                 # An independent pickup/delivery after the last unload cannot
                 # change earlier placements. Reuse the verified packing prefix.
                 append_empty = seed_departures and cand_suf[:-2] == current_suffix_specs and not (
-                    best_suffix_placements[-1] if best_suffix_placements else route.stops[-1].placed_items
+                    best_suffix_placements[-1] if best_suffix_placements else route.stops and route.stops[-1].placed_items
                 )
                 ok_3d, placements_3d = _validate_suffix_with_frozen_onboard(
                     vehicle, original.demo_stacking, {} if append_empty else frozen_nodes,
@@ -3120,6 +3120,18 @@ def _seed_active_freight(
         if now >= split_end or interrupted():
             break
         try_split(order, now + (split_end - now) / (len(oversized) - i))
+    # Pre-split orders are already physical parts. Commit the group together.
+    groups: dict[str, list[OrderPair]] = {}
+    for order in backlog:
+        if order.split_group_id:
+            groups.setdefault(order.split_group_id, []).append(order)
+    for group in groups.values():
+        if interrupted() or monotonic() >= deadline:
+            break
+        updated, added = insert(routes, group, deadline)
+        if all(order.id in added for order in group):
+            routes = updated
+            seeded.update(added)
     remaining = [o for o in backlog if loads[o.id] == 1 and not o.split_group_id]
     if remaining and not interrupted():
         routes, added = insert(routes, remaining, start + budget * 0.68)
@@ -3299,7 +3311,24 @@ def _daily_fleet_alns(
         else:
             pending = sorted(removed) + rng.sample(missing, min(len(missing), 4))
         oversized = not removed and bool(oversized_ids.intersection(pending))
-        if oversized:
+        if iteration == 0 and missing:
+            # Cover the whole backlog before exchanging orders for cost savings.
+            # Retry the residual on the updated routes while coverage improves.
+            candidate = trial
+            inserted: set[str] = set()
+            # Leave part of the remaining time for checking the complete plan.
+            repair_deadline = deadline - min(1.0, max(0.0, deadline - monotonic()) * 0.1)
+            while pending and not interrupted() and monotonic() < repair_deadline:
+                updated, added = _seed_active_freight(
+                    replay, tuple(candidate), day, [orders[oid] for oid in pending], orders, indexes, items,
+                    repair_deadline, interrupted,
+                )
+                if not added.intersection(pending):
+                    break
+                candidate = updated
+                inserted.update(added)
+                pending = [oid for oid in pending if oid not in inserted]
+        elif oversized:
             # Keep split allocations tentative until the last package has a
             # validated ride. An intact-order insertion cannot repair this case.
             candidate, inserted = _seed_active_freight(
@@ -4274,7 +4303,7 @@ def replan_snapshot_key(
         spec = DB_SNAPSHOT_DATASETS.get(replay.dataset_id)
         snapshot_key.append(
             'complete-release-batch-v2' if request.day == 2 and spec is not None and spec.plan_release_batches and not codes
-            else 'daily-fleet-alns-v17'
+            else 'daily-fleet-alns-v18'
         )
     return uuid5(NAMESPACE_URL, json.dumps(snapshot_key)), settings
 
