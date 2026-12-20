@@ -1496,6 +1496,10 @@ def _optimize_active_onboard_routes(
                     receiving_departure_ids.add(id(replacement))
         departure_options = {}
 
+    # Compare the same pickup/delivery across vehicles before committing it.
+    # Every candidate sees the same unchanged fleet, including locked cargo.
+    rank_receivers = len(new_orders_list) == 1 and (seed_departures or destroy_ids is not None)
+    winner: tuple[tuple[float, ...], int, ReplayRoute] | None = None
     receivers = [i for i, route in enumerate(updated_routes)
                  if not _has_transfer_stop(route)
                  and (id(route) in receiving_departure_ids or route.start_time_sec < checkpoint < route.end_time_sec)]
@@ -1742,7 +1746,7 @@ def _optimize_active_onboard_routes(
                 ok_3d, placements_3d = _validate_suffix_with_frozen_onboard(
                     vehicle, original.demo_stacking, {} if append_empty else frozen_nodes,
                     cand_suf[-2:] if append_empty else cand_suf, items_by_id,
-                    deadline=min(route_deadline, monotonic() + (0.025 if seed_departures else 0.5)),
+                    deadline=min(route_deadline, monotonic() + (0.025 if seed_departures and not append_empty else 0.5)),
                     cost_policy=original.policy,
                     preferred_placements=preferred_placements,
                 )
@@ -1763,9 +1767,15 @@ def _optimize_active_onboard_routes(
                 if conflicts(scheduled_route(sim, placements_3d), donor_index, replacement):
                     continue
                 best_insertion = (score, cand_suf, sim, placements_3d)
-                if seed_departures:
-                    break
             if best_insertion is not None:
+                if rank_receivers:
+                    score, _, simulation, layout = best_insertion
+                    # Compare extra time, not absolute finish times of different shifts.
+                    # On a tie retain the receiver order (alternate trucks before donor).
+                    rank = (score[0], score[1], simulation.route_end_sec - route.end_time_sec)
+                    if winner is None or rank < winner[0]:
+                        winner = rank, r_idx, scheduled_route(simulation, layout)
+                    continue
                 score, current_suffix_specs, best_sim, best_suffix_placements = best_insertion
                 current_dist_m = best_sim.total_distance_meters
                 if daily:
@@ -1835,6 +1845,10 @@ def _optimize_active_onboard_routes(
         if route_changed and best_sim is not None and best_suffix_placements is not None:
             updated_routes[r_idx] = scheduled_route(best_sim, best_suffix_placements)
 
+    if winner is not None:
+        _, receiver, selected = winner
+        updated_routes[receiver] = selected
+        absorbed_new_ids.add(new_orders_list[0].id)
     return [current for index, route in enumerate(updated_routes)
             if (current := changed_departures.get(index, route)) is not None], absorbed_new_ids
 
@@ -3135,8 +3149,20 @@ def _seed_active_freight(
             seeded.update(added)
     remaining = [o for o in backlog if loads[o.id] == 1 and not o.split_group_id]
     if remaining and not interrupted():
-        routes, added = insert(routes, remaining, start + budget * 0.68)
-        seeded.update(added)
+        # Try constrained orders first, leaving time for the residual split pass.
+        active_slots = {route.route_id for route in routes if route.end_time_sec >= (day - 1) * DAY}
+        remaining.sort(key=lambda o: (
+            sum(is_order_compatible_with_vehicle_and_warehouses(o, v)
+                for v in replay.request.vehicles if v.id in active_slots),
+            -o.total_weight_kg, o.id,
+        ))
+        regular_end = start + budget * 0.68
+        for i, order in enumerate(remaining):
+            now = monotonic()
+            if interrupted() or now >= regular_end:
+                break
+            routes, added = insert(routes, [order], now + (regular_end - now) / (len(remaining) - i))
+            seeded.update(added)
     # Prefer intact loads. Footprint ranks work, never decides 3D feasibility.
     residual = [o for o in remaining if o.id not in seeded and len(o.items) > 1]
     residual.sort(key=lambda o: -sum(it.length_cm * it.width_cm for it in o.items))
@@ -3171,6 +3197,60 @@ def _editable_daily_orders(routes: tuple[ReplayRoute, ...], checkpoint: int,
     return result
 
 
+def _advance_daily_departures(
+    replay: Replay, routes: tuple[ReplayRoute, ...], day: int, orders: dict[str, OrderPair],
+    indexes: dict[str, int], deadline: float, interrupted: Callable[[], bool],
+) -> tuple[ReplayRoute, ...]:
+    """Reprice earlier departures without changing the stop sequence or packing."""
+    base = replay.request
+    starts, ends = replay.window(day)
+    slots = {v.id: (i, v) for i, v in enumerate(base.vehicles)}
+    drivers = {(d.source_driver_id or d.id, d.service_day_index): d for d in base.drivers}
+    gap, _ = resolve_rest_policy_limits(base.policy.driving_rest_policy)
+    best_cost = None
+    for pos, route in enumerate(routes):
+        if (route.service_day_index != day - 1 or route.start_time_sec <= starts
+                or not route.stops or _has_transfer_stop(route) or route.route_id not in slots):
+            continue
+        i, vehicle = slots[route.route_id]
+        driver = drivers.get((route.driver_id, day - 1))
+        if driver is None:
+            continue
+        earliest = max(starts, vehicle.available_start_sec)
+        for prior in routes:
+            if prior.start_time_sec >= route.start_time_sec:
+                continue
+            if prior.driver_id == route.driver_id:
+                earliest = max(earliest, prior.end_time_sec + gap)
+            if prior.vehicle_id == route.vehicle_id:
+                earliest = max(earliest, prior.end_time_sec)
+        if earliest >= min(route.start_time_sec, ends):
+            continue
+        if interrupted() or monotonic() >= deadline:
+            break
+        if best_cost is None:
+            best_cost = _demo_recorded_plan_cost(replay, routes, orders, indexes, deadline)
+            if best_cost is None:
+                break
+        specs = [(s.stop_type, s.order_id, s.items_loaded, s.items_unloaded) for s in route.stops]
+        sim = _simulate_full_route(
+            base, vehicle, i, specs, orders, indexes, earliest,
+            initial_weekly_driving_sec=driver.initial_weekly_driving_sec,
+            overtime_by_day=_overtime_seconds(route.timeline, base.policy.driving_rest_policy),
+        )
+        if not sim.feasible:
+            continue
+        updated = _project_timeline(route.model_copy(update={'start_time_sec': earliest}),
+                                    sim, [], [s.placed_items for s in route.stops])
+        trial = routes[:pos] + (updated,) + routes[pos + 1:]
+        if _daily_resource_conflicts(base, trial):
+            continue
+        price = _demo_recorded_plan_cost(replay, trial, orders, indexes, deadline)
+        if price is not None and price < best_cost:
+            routes, best_cost = trial, price
+    return routes
+
+
 def _daily_fleet_alns(
     replay: Replay, routes: tuple[ReplayRoute, ...], day: int, pool: set[str],
     orders: dict[str, OrderPair], indexes: dict[str, int], items: dict[str, CargoItem],
@@ -3187,6 +3267,7 @@ def _daily_fleet_alns(
     starts, ends = replay.window(day)
     rng = Random(day)
     weights = [1.0, 1.0, 1.0, 2.0]
+    routes = _advance_daily_departures(replay, routes, day, orders, indexes, deadline, interrupted)
     best = current = routes
     served = planned_order_ids(routes)
     # Transfer routes never participate, so their manifest is invariant.
@@ -3246,7 +3327,8 @@ def _daily_fleet_alns(
         if not movable and not missing:
             _emit_progress(iteration, 'NO_MOVES')
             break
-        operator = 3 if iteration == 0 else rng.choices(range(4), weights)[0]
+        # Alternate targeted cross-vehicle relocations with larger neighbourhoods.
+        operator = 3 if iteration % 3 == 0 else rng.choices(range(4), weights)[0]
         removed: set[str] = set()
         if movable and (iteration or not missing):
             anchor = rng.choice(movable)
@@ -3269,7 +3351,7 @@ def _daily_fleet_alns(
                                    for s in (left, stop, right))
                         savings[stop.order_id] += matrix[a][b] + matrix[b][c] - matrix[a][c]
                 ranked = sorted(movable, key=lambda oid: -savings[oid])
-                related = [ranked[iteration % len(ranked)]]
+                related = [ranked[(iteration // 3) % len(ranked)]]
             removed = set(rng.sample(related, min(len(related), rng.randint(1, 4))))
         trial = list(current)
         if available is not None:
@@ -3356,6 +3438,7 @@ def _daily_fleet_alns(
         if not served <= proposed or _daily_resource_conflicts(replay.request, proposal):
             continue
         verify_manifest(proposal, [orders[oid] for oid in proposed], handoffs=handoffs)
+        proposal = _advance_daily_departures(replay, proposal, day, orders, indexes, deadline, interrupted)
         cost = _demo_recorded_plan_cost(replay, proposal, orders, indexes, deadline)
         gain = len(proposed) > len(served)
         if cost is not None and (gain or best_cost is None or cost < best_cost):
@@ -4304,7 +4387,7 @@ def replan_snapshot_key(
         spec = DB_SNAPSHOT_DATASETS.get(replay.dataset_id)
         snapshot_key.append(
             'complete-release-batch-v2' if request.day == 2 and spec is not None and spec.plan_release_batches and not codes
-            else 'daily-fleet-alns-v18'
+            else 'daily-fleet-alns-v19'
         )
     return uuid5(NAMESPACE_URL, json.dumps(snapshot_key)), settings
 

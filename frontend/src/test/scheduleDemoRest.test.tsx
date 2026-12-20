@@ -260,13 +260,19 @@ describe('Demo rest visibility end-to-end', () => {
 
     expect(screen.getByText('Nghỉ giữa chặng')).toBeInTheDocument();
     expect(screen.getByText('Nghỉ ngày / qua đêm')).toBeInTheDocument();
-    expect(screen.getByText('Nghỉ giữa 2 chuyến')).toBeInTheDocument();
+    expect(screen.getByText('Nghỉ tối thiểu giữa chuyến')).toBeInTheDocument();
     expect(screen.getByText('Nghỉ đêm (1)')).toBeInTheDocument();
-    expect(screen.getByLabelText('Nghỉ giữa 2 chuyến 2 giờ')).toBeInTheDocument();
+    expect(screen.getByLabelText('Nghỉ tối thiểu 1 giờ')).toBeInTheDocument();
+    const wait = screen.getByLabelText('Chờ điều phối 1 giờ');
+    fireEvent.mouseEnter(wait);
+    expect(screen.getByText('Tổng thời gian')).toBeInTheDocument();
+    expect(screen.getByText('2 giờ')).toBeInTheDocument();
+    fireEvent.mouseLeave(wait);
 
     fireEvent.click(screen.getByRole('button', { name: /Nguyễn Văn Nghỉ/ }));
 
-    expect(screen.getByText(/Nghỉ giữa 2 chuyến:/)).toBeInTheDocument();
+    expect(screen.getByText('Giữa hai chuyến')).toBeInTheDocument();
+    expect(screen.getByText('Chờ điều phối 1 giờ')).toBeInTheDocument();
     expect(screen.getAllByText('Nghỉ qua đêm bắt buộc').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('Nghỉ giữa chặng (lái liên tục)')).toBeInTheDocument();
     expect(screen.getByText(/Tiếp tục qua 00:00 sang Ngày 2/)).toBeInTheDocument();

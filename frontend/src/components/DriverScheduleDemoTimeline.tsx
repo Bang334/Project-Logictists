@@ -463,20 +463,21 @@ function InterTripRestHoverContent({
   return (
     <div className="demo-tl-popover demo-tl-popover--single">
       <div className="demo-tl-popover__head">
-        <span className="demo-tl-stop-pill is-daily-rest">Nghỉ giữa chuyến</span>
-        <strong>Nghỉ chuyển tiếp giữa 2 chuyến</strong>
+        <strong>Thời gian giữa hai chuyến</strong>
       </div>
       <dl className="demo-tl-popover__facts">
         <dt>Thời gian</dt>
         <dd>{formatStopWindow(interval.startSec, interval.endSec)}</dd>
-        <dt>Tổng nghỉ</dt>
+        <dt>Tổng thời gian</dt>
         <dd>{formatSharedDuration(interval.durationSec)}</dd>
         {minInterTripRestSec > 0 && (
           <>
-            <dt>Tối thiểu</dt>
-            <dd>Yêu cầu ≥ {formatSharedDuration(minInterTripRestSec)} trước chuyến kế tiếp</dd>
+            <dt>Nghỉ tối thiểu</dt>
+            <dd>{formatSharedDuration(minInterTripRestSec)}</dd>
           </>
         )}
+        <dt>Chờ điều phối</dt>
+        <dd>{formatSharedDuration(interval.durationSec - minInterTripRestSec)}</dd>
         <dt>Phiên bản</dt>
         <dd>{versionLabel}</dd>
       </dl>
@@ -616,25 +617,31 @@ function TimelineTrack({
 
   return (
     <div className={`demo-tl-track is-${variant}`}>
-      {interTripRests.map(interval => {
-        const clippedStart = Math.max(axisStart, interval.startSec);
-        const clippedEnd = Math.min(axisEnd, interval.endSec);
+      {interTripRests.flatMap(interval => {
+        const boundary = interval.startSec + minInterTripRestSec;
+        return [
+          { interval, start: interval.startSec, end: boundary, waiting: false },
+          { interval, start: boundary, end: interval.endSec, waiting: true },
+        ];
+      }).map(({ interval, start, end, waiting }) => {
+        const clippedStart = Math.max(axisStart, start);
+        const clippedEnd = Math.min(axisEnd, end);
         const gapLeft = ((clippedStart - axisStart) / totalSpan) * 100;
         const gapWidth = Math.min(100 - gapLeft, ((clippedEnd - clippedStart) / totalSpan) * 100);
         if (gapWidth <= 0) return null;
         return (
           <span
-            key={interval.id}
-            className="demo-tl-intertrip-rest"
+            key={`${interval.id}-${waiting ? 'wait' : 'rest'}`}
+            className={`demo-tl-intertrip-rest${waiting ? ' is-dispatch-wait' : ''}`}
             style={{ left: `${gapLeft}%`, width: `${gapWidth}%` }}
-            aria-label={`Nghỉ giữa 2 chuyến ${formatSharedDuration(interval.durationSec)}`}
+            aria-label={`${waiting ? 'Chờ điều phối' : 'Nghỉ tối thiểu'} ${formatSharedDuration(end - start)}`}
             onMouseEnter={event => {
               event.stopPropagation();
               onHoverInterTripRest(event, interval, minInterTripRestSec, versionLabel);
             }}
             onMouseLeave={onLeaveHover}
           >
-            {gapWidth >= 5 ? `Nghỉ ${formatDuration(interval.durationSec)}` : ''}
+            {gapWidth >= 5 ? `${waiting ? 'Chờ' : 'Nghỉ'} ${formatDuration(end - start)}` : ''}
           </span>
         );
       })}
@@ -920,12 +927,15 @@ function DriverItineraryColumn({
                 {showInterTripBanner && prevShift && (
                   <div className="demo-tl-intertrip-banner" style={{ marginBottom: 10 }}>
                     <span>
-                      <strong>Nghỉ giữa 2 chuyến:</strong>{' '}
+                      <strong>Giữa hai chuyến</strong>{' '}
                       {formatStopWindow(prevShift.end_sec, shift.start_sec)}
                     </span>
                     <Tag color="geekblue" style={{ margin: 0 }}>
-                      {formatSharedDuration(interTripGapSec)} (tối thiểu {formatSharedDuration(minInterTripRestSec)})
+                      Nghỉ tối thiểu {formatSharedDuration(minInterTripRestSec)}
                     </Tag>
+                    {interTripGapSec > minInterTripRestSec && (
+                      <Tag color="gold">Chờ điều phối {formatSharedDuration(interTripGapSec - minInterTripRestSec)}</Tag>
+                    )}
                   </div>
                 )}
                 <div className="demo-tl-detail-shift">
@@ -1619,7 +1629,10 @@ function DriverScheduleDemoTimeline({
         <li><span className="demo-tl-swatch is-continuous-rest" />Nghỉ giữa chặng</li>
         <li><span className="demo-tl-swatch is-daily-rest" />Nghỉ ngày / qua đêm</li>
         {activeMinInterTripRestSec > 0 && (
-          <li><span className="demo-tl-swatch is-intertrip-rest" />Nghỉ giữa 2 chuyến</li>
+          <>
+            <li><span className="demo-tl-swatch is-intertrip-rest" />Nghỉ tối thiểu giữa chuyến</li>
+            <li><span className="demo-tl-swatch is-dispatch-wait" />Chờ điều phối</li>
+          </>
         )}
         {(activeHandoffs.length > 0 || (primaryPlan.handoffs?.length ?? 0) > 0) && (
           <>

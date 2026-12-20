@@ -2341,6 +2341,59 @@ def test_replan_daily_switches_cleanly_to_baseline_when_joint_pass_finds_no_plan
     schedule_demo.verify_manifest(result.routes, orders)
 
 
+@pytest.mark.parametrize('reverse', [False, True])
+def test_daily_repair_selects_lower_marginal_cost_across_compatible_trucks(reverse):
+    base = comparison_request()
+    vehicles = [base.vehicles[0].model_copy(update={
+        'id': name, 'service_day_index': 1, 'fixed_operating_cost_vnd': price,
+    }) for name, price in [('expensive', 900000), ('cheap', 100000)]]
+    drivers = [base.drivers[0].model_copy(update={'id': v.id, 'service_day_index': 1}) for v in vehicles]
+    order = base.orders[0].model_copy(update={'source_order_id': None, 'split_group_id': None})
+    request = base.model_copy(update={'vehicles': vehicles, 'drivers': drivers, 'orders': [order]})
+    replay = schedule_demo.Replay(request, {}, 'test', 'rank')
+    start = replay.window(2)[0]
+    slots = tuple(ReplayRoute(
+        route_id=v.id, vehicle_id=v.id, driver_id=v.id, start_time_sec=start,
+        end_time_sec=start, total_driving_sec=0, stops=[],
+    ) for v in vehicles)
+    result, added = schedule_demo._seed_active_freight(
+        replay, slots[::-1] if reverse else slots, 2, [order], {order.id: order}, {order.id: 2},
+        {item.id: item for item in order.items}, monotonic() + 5, lambda: False,
+    )
+    assert added == {order.id}
+    assert [route.vehicle_id for route in result if route.stops] == ['cheap']
+    schedule_demo.verify_manifest(tuple(result), [order])
+
+
+@pytest.mark.parametrize('cheaper', [True, False])
+def test_advance_only_unlocked_departure_when_fleet_cost_falls(monkeypatch, cheaper):
+    base = comparison_request()
+    vehicle = base.vehicles[0].model_copy(update={'service_day_index': 1, 'available_start_sec': DAY + 32400})
+    driver = base.drivers[0].model_copy(update={'service_day_index': 1})
+    order = base.orders[0].model_copy(update={'source_order_id': None, 'split_group_id': None})
+    request = base.model_copy(update={'vehicles': [vehicle], 'drivers': [driver], 'orders': [order]})
+    replay = schedule_demo.Replay(request, {}, 'test', 'departure')
+    start = DAY + 16 * 3600
+    slot = ReplayRoute(route_id=vehicle.id, vehicle_id=vehicle.id, driver_id=driver.id,
+                       start_time_sec=start, end_time_sec=start, total_driving_sec=0, stops=[])
+    orders, indexes = {order.id: order}, {order.id: 1}
+    routes, added = schedule_demo._seed_active_freight(
+        replay, (slot,), 2, [order], orders, indexes,
+        {item.id: item for item in order.items}, monotonic() + 5, lambda: False,
+    )
+    assert added == {order.id}
+    monkeypatch.setattr(schedule_demo, '_demo_recorded_plan_cost',
+                        lambda _, plan, *args: plan[0].start_time_sec if cheaper else 1)
+    result = schedule_demo._advance_daily_departures(
+        replay, tuple(routes), 2, orders, indexes, monotonic() + 5, lambda: False,
+    )
+    assert result[0].start_time_sec == (vehicle.available_start_sec if cheaper else start)
+    assert [s.placed_items for s in result[0].stops] == [s.placed_items for s in routes[0].stops]
+    assert schedule_demo._advance_daily_departures(
+        replay, tuple(routes), 3, orders, indexes, monotonic() + 5, lambda: False,
+    ) == tuple(routes)
+
+
 def test_first_daily_repair_discards_incomplete_pre_split_group(monkeypatch):
     request = comparison_request()
     replay = schedule_demo.Replay(request, {}, 'test', 'split')
