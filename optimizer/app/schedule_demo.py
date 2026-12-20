@@ -1303,6 +1303,7 @@ def refine_driver_overtime(base: FleetOptimizationRequest, plan: FleetOptimizati
             stop.departure_time_sec = timed.departure_time_sec
             stop.waiting_time_sec = timed.waiting_time_sec
             stop.travel_time_sec = timed.travel_time_sec
+            stop.service_time_sec = timed.service_time_sec
         updated.total_cost_vnd += cost.total_cost_vnd - route.cost.total_cost_vnd
         route.cost = cost
     apply_planning_objective(base, updated)

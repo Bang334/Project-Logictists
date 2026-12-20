@@ -2031,6 +2031,26 @@ def test_overnight_wait_splits_into_wait_and_daily_sleep_across_timeline_and_anc
     assert [seg.type for seg in tl2] == ['DRIVE', 'SERVICE', 'DRIVE', 'WAIT', 'REST_DAILY', 'WAIT', 'SERVICE']
 
 
+def test_reschedule_two_allocations_on_same_truck_handles_each_package_once():
+    base = comparison_request()
+    order = base.orders[0]
+    handling = dict(handling_sec_per_package=30, handling_sec_per_ton=100, docking_time_sec=60)
+    order = order.model_copy(update={
+        'items': [order.items[0], order.items[0].model_copy(update={'id': 'heavy', 'weight_kg': 200})],
+        'pickup_location': order.pickup_location.model_copy(update=handling),
+        'delivery_location': order.delivery_location.model_copy(update=handling),
+    })
+    light = order.items[0].id
+    specs = [('PICKUP', order.id, [light], []), ('PICKUP', order.id, ['heavy'], []),
+             ('DELIVERY', order.id, [], ['heavy']), ('DELIVERY', order.id, [], [light])]
+    sim = schedule_demo._simulate_full_route(base, base.vehicles[0], 0, specs,
+                                             {order.id: order}, {order.id: 1}, 21600)
+    assert sim.feasible
+    # Dock once per warehouse, then handle only the packages of the current allocation.
+    assert [s.service_time_sec for s in sim.scheduled_stops] == [108, 67, 133, 54]
+    assert [s.departure_time_sec - s.arrival_time_sec for s in sim.scheduled_stops] == [108, 67, 133, 54]
+
+
 @pytest.mark.parametrize('allowance, service_minutes, expected_pay', [
     (0, 30, 0), (10_000, 30, 0), (350_000, 30, 45_000),
     (350_000, 120, 180_000), (350_000, 121, 0),

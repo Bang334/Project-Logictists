@@ -1101,13 +1101,15 @@ def stop_effective_service_seconds(
     order: Any,
     stop_type: str,
     previous_location_key: Optional[str],
+    *,
+    handled_items: Optional[Sequence[Any]] = None,
 ) -> Tuple[int, str]:
     """Compute base + weight/package dynamic handling + coalesced warehouse docking."""
     loc = _stop_location_object(order, stop_type)
     per_ton = getattr(loc, "handling_sec_per_ton", 0) or 0
     per_pkg = getattr(loc, "handling_sec_per_package", 0) or 0
     if per_ton > 0 or per_pkg > 0:
-        items = order.items
+        items = order.items if handled_items is None else handled_items
         total_tons = sum(it.weight_kg for it in items) / 1000.0
         dynamic_handling = max(0, round(per_ton * total_tons) + int(per_pkg) * len(items))
     else:
@@ -1537,8 +1539,17 @@ def schedule_route_timeline(
                 if stop.stop_type == "PICKUP"
                 else order.delivery_window_end_sec
             )
+            # After split allocations are merged under the source order ID, the
+            # route may visit the same warehouse once for each distinct load.
+            handled = stop.items_loaded if stop.stop_type == "PICKUP" else stop.items_unloaded
+            handled_items = None
+            if handled and len(handled) < len(order.items):
+                ids = set(handled)
+                handled_items = [item for item in order.items if item.id in ids]
+                if len(handled_items) != len(handled):
+                    return ScheduledTimelineResult(False, "Kiện tại điểm dừng không khớp đơn hàng")
             service_duration, previous_loc_key = stop_effective_service_seconds(
-                order, stop.stop_type, previous_loc_key
+                order, stop.stop_type, previous_loc_key, handled_items=handled_items
             )
             loc = _stop_location_object(order, stop.stop_type)
             op_windows = getattr(loc, "operating_windows", None)
