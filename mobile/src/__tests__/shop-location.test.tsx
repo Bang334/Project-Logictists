@@ -109,12 +109,10 @@ it("offers a retry and a way out when the map fails", () => {
   expect(close).toHaveBeenCalled();
 });
 
-it("explains an unreachable WH-PYE-01 without adding a route or auto-selecting one", () => {
+it("hides the unreachable WH-PYE-01 without adding a route or auto-selecting one", () => {
   expect(destinationGap(catalog, catalog.allowlist.pairs, { sender, buyer })?.destination.id).toBe("WH-PYE-01");
   render(<HubStep {...hub} pins={{ sender, buyer }} />);
-  expect(screen.getByText(/Hòa Hiệp.*Chưa có tuyến/)).toBeTruthy();
-  expect(screen.getAllByText(/Tổng khoảng cách địa lý/)).toHaveLength(1);
-  expect(screen.getAllByText(/Tổng khoảng cách địa lý/)[0].props.children.join("")).toMatch(/87,/);
+  expect(screen.queryByText(/Hòa Hiệp|Kho gần|chim bay|Vì sao chọn| km/)).toBeNull();
   expect(hub.onSelect).not.toHaveBeenCalled();
   fireEvent.press(screen.getByText("Xác nhận cặp kho và tiếp tục"));
   expect(hub.onSelect).toHaveBeenCalledWith(expect.objectContaining({ sourceId: "SGN", destinationId: "NTR" }));

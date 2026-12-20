@@ -1,5 +1,5 @@
 import { AddressLocation } from "./address-location";
-import { destinationGap, type PinProps, type Pins, type Side } from "./shop-location";
+import type { PinProps, Pins, Side } from "./shop-location";
 import { publicLandmark } from "./public-landmark";
 import { useState } from "react";
 import { PlacePicker, type Place, type Lookup } from "./place-picker";
@@ -85,7 +85,6 @@ export function HubStep(props: HubStepProps) {
 }
 
 function HubChoices({ draft, pins, onPin, manifest, lookup, usable, catalog, loading, onSelect, onEdit, onRetry }: HubStepProps) {
-  const [explain,setExplain] = useState(false);
   const [localPins, setLocal] = useState<Pins>({});
   const [manual,setManual] = useState(false);
   const [filter, setFilter] = useState("");
@@ -113,8 +112,6 @@ function HubChoices({ draft, pins, onPin, manifest, lookup, usable, catalog, loa
   }) : [];
   const best = retained ?? (result.status === "RANKED" && !manual ? result.recommended :
     pairs.length === 1 ? pairs[0] : matches.length === 1 ? matches[0] : undefined);
-  const receiving = (id: string) => catalog.catalog.hubs.find(h => h.id === id)?.receivingFull === false
-    ? "Đang tiếp nhận" : "Chưa rõ trạng thái";
   const visible: (Pair | RankedPair)[] = live ? best ? [best] : [] : pairs;
   return <>
     {canSearch && pairs.length > 0 && <>
@@ -152,44 +149,23 @@ function HubChoices({ draft, pins, onPin, manifest, lookup, usable, catalog, loa
       <ShopButton label="Sửa địa chỉ" onPress={onEdit} />
     </ShopCard>}
     {visible.map((pair, index) => {
-      const ranked = "accessMeters" in pair ? pair : undefined;
       const chosen = usable && pair.sourceId === draft.selection?.pair.sourceId && pair.destinationId === draft.selection?.pair.destinationId;
       const title = hubName(pair.sourceId, catalog) + " → " + hubName(pair.destinationId, catalog);
       return <ShopCard key={pair.sourceId + ":" + pair.destinationId}>
         {live && <>
           <Text style={styles.heading}>{retained ? "Cặp kho đã lưu" : (result.status === "RANKED" && !manual) || pairs.length === 1 ? "Phương án được đề xuất" : "Tuyến tìm thủ công"}</Text>
-          <Text style={styles.meta}>{draft.editing?.relay ? "Qua kho trung chuyển " + hubName(draft.editing.relay, catalog) : "Tuyến trực tiếp có hiệu lực"}</Text>
-          <Text style={styles.meta}>Gửi · {receiving(pair.sourceId)} · Nhận · {receiving(pair.destinationId)}</Text>
+          {draft.editing?.relay && <Text style={styles.meta}>Qua kho trung chuyển {hubName(draft.editing.relay, catalog)}</Text>}
         </>}
         {!live && result.status === "RANKED" && <Text style={styles.badge}>{index === 0 ? "Đề xuất" : "Phương án thay thế"}</Text>}
         <ShopRoute source={hubName(pair.sourceId, catalog)} destination={hubName(pair.destinationId, catalog)} />
-        {ranked && <>
-          <Text style={styles.meta}>Người gửi → kho nguồn · {nf.format(ranked.sourceMeters / 1000)} km</Text>
-          <Text style={styles.meta}>Kho đích → người nhận · {nf.format(ranked.destinationMeters / 1000)} km</Text>
-          <Text style={styles.body}>Khoảng cách đường chim bay · Tổng khoảng cách địa lý {nf.format(ranked.accessMeters / 1000)} km</Text>
-        </>}
         {live ? <ShopButton primary label="Xác nhận cặp kho và tiếp tục" onPress={() => onSelect(pair)} /> :
         <ShopButton label={chosen ? "Đã chọn" : "Chọn " + title} displayLabel={chosen ? "Đã chọn" : "Chọn tuyến"} onPress={() => onSelect(pair)} primary={chosen} disabled={chosen} />}
-          {live && !manual && ranked && <ShopButton label={explain ? "Ẩn giải thích" : "Vì sao chọn cặp kho này?"} onPress={() => setExplain(v => !v)} />}
-          {live && !manual && ranked && explain && <Text style={styles.meta}>Xếp theo tổng khoảng cách đường chim bay ở hai đầu trong các tuyến phù hợp. Không phải quãng đường xe chạy hoặc báo giá.</Text>}
       </ShopCard>;
     })}
-    {live && !manual && result.status !== "INVALID_CATALOG" && buyer && <NetworkNotice catalog={catalog} pairs={pairs} pins={{ sender, buyer }} />}
     {live && !retained && pairs.length > 1 && result.status === "RANKED" &&
       <ShopButton label={manual ? "Quay lại cặp kho đề xuất" : "Tìm tuyến khác"} onPress={() => {setFilter("");setManual(!manual);}} />}
     {live && (!draft.editing || draft.editing.replaceAddresses) && <ShopButton label="Chỉnh vị trí" onPress={onEdit} />}
   </>;
-}
-
-function NetworkNotice({ catalog, pairs, pins }: { catalog: HubCatalog; pairs: Pair[]; pins: Pins }) {
-  const gap = destinationGap(catalog, pairs, pins);
-  if (!gap) return null;
-  return <Text accessibilityRole="alert" style={styles.body}>
-    Kho gần người nhận nhất · {gap.destination.name} ({nf.format(gap.destination.meters / 1000)} km).
-    {gap.origin ? " Chưa có tuyến trực tiếp từ kho gần người gửi nhất (" + gap.origin.name + ") đến đây."
-      : " Chưa có tuyến trực tiếp phù hợp đến kho này."}
-    {pairs.length > 0 && " Hãy kiểm tra khoảng cách trước khi xác nhận."}
-  </Text>;
 }
 
 const fields = [
