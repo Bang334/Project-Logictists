@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import groupby
 from time import perf_counter
 from pydantic import Field
 
@@ -729,7 +730,8 @@ def _evaluate_transfer_core(
     _score(request, plan, legs, move.sender, move.receiver, warehouse, engine, hub_node, nodes)
     if perf_counter() >= deadline:
         return None, "deadline", True
-    if plan_objective_first_key(plan) >= target_base_key:
+    # A better penalty score alone does not pay for another warehouse handoff.
+    if plan.total_cost_vnd >= base.total_cost_vnd or plan_objective_first_key(plan) >= target_base_key:
         return None, "no_improvement", True
     return TransferTrial(
         plan.model_copy(deep=True), tuple(h for h in handoffs if h is not None), warehouse.fee_per_order_vnd * len(handoffs),
@@ -777,6 +779,7 @@ def search_transfers(
                 receivers.append((idx, slot, by_warehouse[key], nodes[order.id] + side, path[anchor + 1:], anchor))
                 visited.add(key)
     groups = defaultdict(list)
+    joint_drops = {}
     for sender, route in enumerate(base.routes):
         if perf_counter() >= deadline:
             return None, {"deadline": 1}
@@ -785,6 +788,20 @@ def search_transfers(
             continue
         sender_slot = path[0]
         sender_vehicle = request.vehicles[sender_slot]
+        # Dropping one order elsewhere does not remove a shared delivery stop.
+        # Estimate the detour once for the whole visit, then audit every leg below.
+        def delivery_key(stop: ScheduledStop) -> str | None:
+            if stop.stop_type == "DELIVERY" and _allocation(stop) in dry_ids:
+                return location_identity(orders[_allocation(stop)].delivery_location)
+            return None
+
+        visits = {}
+        for key, run in groupby(enumerate(route.stops, 1), lambda entry: delivery_key(entry[1])):
+            if key is None:
+                continue
+            visit = list(run)
+            if 2 <= len(visit) <= 4:
+                visits[visit[0][0]] = tuple(_allocation(s) for _, s in visit)
         for number, stop in enumerate(route.stops, start=1):
             order_id = _allocation(stop)
             if stop.stop_type != "DELIVERY" or order_id not in dry_ids:
@@ -820,6 +837,15 @@ def search_transfers(
                 # A small detour can still be worthwhile because of pay, late fees or overnight rest.
                 if extra_out <= matrix[origin][dest] and saving >= -.2 * matrix[origin][dest]:
                     groups[sender, receiver, hub.location.id, anchor].append((saving, order_id, hub))
+                visit_ids = visits.get(number)
+                if visit_ids:
+                    next_index = number + len(visit_ids)
+                    joint = matrix[before][dest] - matrix[before][hub_node] - extra_out
+                    if next_index < len(path):
+                        following = path[next_index]
+                        joint += matrix[dest][following] - matrix[hub_node][following]
+                    if joint > 0:
+                        joint_drops[sender, receiver, hub.location.id, anchor, visit_ids] = (joint, hub)
     route_item_count = {
         idx: sum(
             len(orders[_allocation(s)].items)
@@ -857,6 +883,14 @@ def search_transfers(
                 hub = group[0][2]
                 add_proposal(ranking, order_ids, hub, True)
                 add_proposal(ranking, order_ids, hub, False)
+    existing = {
+        (m.sender, m.receiver, m.warehouse.location.id, m.receiver_hub_stop, m.order_ids, m.unload_after_pickups)
+        for _, _, m in proposals
+    }
+    for (sender, receiver, hub_id, anchor, visit_ids), (saving, hub) in joint_drops.items():
+        for after_pickups in (True, False):
+            if (sender, receiver, hub_id, anchor, visit_ids, after_pickups) not in existing:
+                proposals.append((1, saving, TransferMove(sender, receiver, hub, visit_ids, after_pickups, anchor)))
     proposals.sort(key=lambda entry: (entry[0], -entry[1]))
     verdicts = Counter(considered=len(proposals))
     best = None

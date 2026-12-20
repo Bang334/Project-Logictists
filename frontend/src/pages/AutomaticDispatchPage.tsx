@@ -3367,7 +3367,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 }
                 onClick={() => void applyOptimization()}
               >
-                {isApplied
+                {applying ? 'Đang kiểm tra và lưu phương án…' : isApplied
                     ? (result?.active_trip_suffixes?.plans.length && !result.routes.length
                       ? 'Đã duyệt phương án sau điểm hiện tại'
                       : appliedCandidateNumber ? `Đã áp dụng phương án #${appliedCandidateNumber}` : 'Đã áp dụng phương án')
@@ -3388,31 +3388,18 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   onChange={event => setCostReason(event.target.value)} />
               </Modal>
               {isApplied && (
-                <>
-                  {Boolean(result?.routes.length) && canOpenTab(user, 'dispatch-publish', can, branchId) && <Button
-                    type="primary"
-                    icon={<ArrowRightOutlined />}
-                    style={{ background: '#059669', borderColor: '#059669' }}
-                    onClick={() => {
-                      if (onNavigate) onNavigate('dispatch-publish');
-                      else window.location.assign('/dispatch-publish');
-                    }}
-                  >
-                    Mở trang Phát hành chuyến
-                  </Button>}
-                  <Button
-                    icon={<ReloadOutlined />}
-                    onClick={clearOptimization}
-                    disabled={applying}
-                    style={{
-                      borderColor: '#10b981',
-                      color: '#059669',
-                      fontWeight: 600,
-                    }}
-                  >
-                    Bắt đầu đợt điều phối mới
-                  </Button>
-                </>
+                <Button
+                  icon={<ReloadOutlined />}
+                  onClick={clearOptimization}
+                  disabled={applying}
+                  style={{
+                    borderColor: '#10b981',
+                    color: '#059669',
+                    fontWeight: 600,
+                  }}
+                >
+                  Bắt đầu đợt điều phối mới
+                </Button>
               )}
               {!isApplied && isOptimizationValid && optimization && !starting && (
                 ['FAILED', 'TIMEOUT', 'CANCELLED', 'INFEASIBLE'].includes(optimization.status) ? (

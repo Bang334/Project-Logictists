@@ -89,8 +89,8 @@ export function buildTripScheduleTimeline(
     const arrival = stop?.arrival_time_sec ?? route.end_time_sec;
     const travel = (stop ? stop.travel_time_sec : route.return_travel_time_sec) ?? 0;
     const legBreaks = breaks.filter(rest => rest.leg_after_sequence === legAfterSequence);
-    const movementEnd = legStart + travel + legBreaks.reduce((sum, rest) => sum + rest.duration_sec, 0);
-    if (movementEnd > arrival || (stop && stop.departure_time_sec < arrival)) throw invalid();
+    const minimumArrival = legStart + travel + legBreaks.reduce((sum, rest) => sum + rest.duration_sec, 0);
+    if (travel < 0 || minimumArrival > arrival || (stop && stop.departure_time_sec < arrival)) throw invalid();
     const append = (type: OptimizerTimelineSegment['type'], start: number, end: number) => {
       if (end > start) expected.push({
         type, leg_after_sequence: legAfterSequence, stop_sequence: stop?.sequence ?? null,
@@ -98,16 +98,22 @@ export function buildTripScheduleTimeline(
       });
     };
     let cursor = legStart;
+    let remainingDrive = travel;
     for (const rest of legBreaks) {
-      if (rest.start_time_sec < cursor || rest.end_time_sec > movementEnd ||
+      if (rest.start_time_sec < cursor || rest.end_time_sec > arrival ||
           rest.duration_sec <= 0 || rest.end_time_sec - rest.start_time_sec !== rest.duration_sec) throw invalid();
-      append('DRIVE', cursor, rest.start_time_sec);
+      // Match schedule_segments in the optimizer. A warehouse wait may start before a rest.
+      const drive = Math.min(remainingDrive, rest.start_time_sec - cursor);
+      append('DRIVE', cursor, cursor + drive);
+      append('WAIT', cursor + drive, rest.start_time_sec);
+      remainingDrive -= drive;
       append(rest.reason === 'DAILY_LIMIT' ? 'REST_DAILY' : 'REST_CONTINUOUS', rest.start_time_sec, rest.end_time_sec);
       cursor = rest.end_time_sec;
       usedBreaks++;
     }
-    append('DRIVE', cursor, movementEnd);
-    append('WAIT', movementEnd, arrival);
+    if (cursor + remainingDrive > arrival) throw invalid();
+    append('DRIVE', cursor, cursor + remainingDrive);
+    append('WAIT', cursor + remainingDrive, arrival);
     if (stop) {
       append('SERVICE', arrival, stop.departure_time_sec);
       legStart = stop.departure_time_sec;

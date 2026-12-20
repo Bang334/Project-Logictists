@@ -1,5 +1,5 @@
 import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { DriverShift, Prisma } from '@prisma/client';
 import { MapboxService } from '../mapbox/mapbox.service';
 import { driverWithHubAccount } from '../auth/access';
 import { MANUAL_PLANNING_RADIUS_KM, manualPlanningDistanceKm } from './manual-planning-radius';
@@ -54,7 +54,12 @@ export async function driverArrivalEvidence(
 export async function assertDriverArrivalCurrent(db: Prisma.TransactionClient,
   evidence: Awaited<ReturnType<typeof driverArrivalEvidence>>, driverId?: string) {
   const shift = await db.driverShift.findUnique({ where: { id: evidence.shiftId } });
-  if (!shift || (driverId !== undefined && shift.driverId !== driverId) || shift.status !== 'ACTIVE' || shift.version !== evidence.shiftVersion ||
+  assertArrivalShift(shift, evidence, driverId);
+}
+
+export function assertArrivalShift(shift: DriverShift | null | undefined,
+  evidence: Awaited<ReturnType<typeof driverArrivalEvidence>>, driverId?: string) {
+  if (!shift || shift.id !== evidence.shiftId || (driverId !== undefined && shift.driverId !== driverId) || shift.status !== 'ACTIVE' || shift.version !== evidence.shiftVersion ||
       shift.readyAt?.toISOString() !== evidence.readyAt || shift.readyLatitude !== evidence.readyLatitude || shift.readyLongitude !== evidence.readyLongitude) {
     throw new ConflictException('Điểm hoặc thời gian sẵn sàng đã thay đổi; hãy lập lại phương án');
   }

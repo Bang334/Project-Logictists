@@ -128,6 +128,10 @@ export async function assertHubPlanningOrders(tx: Prisma.TransactionClient, ids:
   const now = new Date();
   const locationIds = [...new Set(hubs.flatMap(o => o.stops.flatMap(s => s.locationId ? [s.locationId] : [])))].sort();
   if (locationIds.length) await tx.$queryRaw(Prisma.sql`SELECT id FROM locations WHERE id IN (${Prisma.join(locationIds)}) ORDER BY id FOR SHARE`);
+  const checks: { source: string; destination: string; packageIds: string[] }[] = [];
+  const allocated = tripId ? await tx.package.findMany({ where: {
+    orderId: { in: ids }, allocations: { some: { tripId, releasedAt: null } },
+  } }) : null;
   for (const order of hubs) {
     if (order.hubEstimatedAmountVnd != null && !order.hubPaidAt) {
       throw new ConflictException({ code: 'HUB_WAREHOUSE_PAYMENT_REQUIRED', message: 'Kho chưa xác nhận thanh toán cho đơn liên kho.' });
@@ -149,23 +153,50 @@ export async function assertHubPlanningOrders(tx: Prisma.TransactionClient, ids:
     const destination = relayLeg === 'INBOUND' ? relay?.id : final;
     if (!source || !destination || source === destination || order.reviewStatus !== 'APPROVED' || !order.serviceConfirmedAt ||
       order.packageDataStatus === 'INTAKE_REVIEW' || order.hubCancelReason) throw new ConflictException('Đơn chưa đủ điều kiện vận chuyển liên kho hoặc đang chờ hủy.');
-    const routeWhere = { ...currentHubRouteWhere(now), sourceLocationId: source, destinationLocationId: destination };
-    const route = await tx.warehouseServiceRoute.findFirst({ where: routeWhere });
-    if (!route) throw new ConflictException('Tuyến phục vụ hoặc kho không còn hoạt động.');
-    await tx.$queryRaw`SELECT id FROM warehouse_service_routes WHERE id=${route.id} FOR SHARE`;
-    if (!await tx.warehouseServiceRoute.count({ where: { id: route.id, ...routeWhere } })) throw new ConflictException('Tuyến phục vụ đã thay đổi.');
-    const packages = tripId ? await tx.package.findMany({ where: { orderId: order.id, allocations: { some: { tripId, releasedAt: null } } } })
+    const packages = allocated ? allocated.filter(pkg => pkg.orderId === order.id)
       : relayLeg === 'OUTBOUND' || partialRecovery ? await tx.package.findMany({ where: {
         orderId: order.id, ...(partialRecovery ? recoveryPackageReady : relayPackageReady), currentLocationId: source,
       } })
       : order.packages;
     if (!packages.length || packages.some(p => p.status !== status || p.currentLocationId !== source || p.currentTripId)) throw new ConflictException('Kiện không còn sẵn sàng tại kho nguồn.');
-    const packageIds = packages.map(p => p.id);
-    const received = relayLeg === 'OUTBOUND'
-      ? await tx.package.count({ where: { id: { in: packageIds }, warehouseReceiptItems: { some: { ...relayIntake,
-        receipt: { ...relayIntake.receipt, locationId: source } } } } })
-      : await tx.warehouseReceiptItem.count({ where: { packageId: { in: packageIds }, result: 'RECEIVED', condition: 'GOOD',
-        receipt: { status: 'CONFIRMED', receiptType: 'FROM_SHIPPER', locationId: source } } });
-    if (received !== packages.length) throw new ConflictException('Thiếu xác nhận kiểm đếm thực tế tại kho lấy hàng của chặng.');
+    checks.push({ source, destination, packageIds: packages.map(pkg => pkg.id) });
   }
+
+  // Lock all candidate lanes in a stable order, then recheck the same rows under lock.
+  const lanes = [...new Map(checks.map(({ source, destination }) => [
+    JSON.stringify([source, destination]), { sourceLocationId: source, destinationLocationId: destination },
+  ])).values()];
+  const where = { AND: [currentHubRouteWhere(now), { OR: lanes }] };
+  const routes = await tx.warehouseServiceRoute.findMany({ where, select: { id: true } });
+  if (!routes.length) throw new ConflictException('Tuyến phục vụ hoặc kho không còn hoạt động.');
+  const routeIds = routes.map(route => route.id);
+  await tx.$queryRaw(Prisma.sql`SELECT id FROM warehouse_service_routes WHERE id IN (${Prisma.join(routeIds)}) ORDER BY id FOR SHARE`);
+  const active = await tx.warehouseServiceRoute.findMany({
+    where: { ...where, id: { in: routeIds } }, select: { sourceLocationId: true, destinationLocationId: true },
+  });
+  if (lanes.some(lane => !active.some(r => r.sourceLocationId === lane.sourceLocationId &&
+    r.destinationLocationId === lane.destinationLocationId))) throw new ConflictException('Tuyến phục vụ đã thay đổi.');
+
+  const missing = 'Thiếu xác nhận kiểm đếm thực tế tại kho lấy hàng của chặng.';
+  if (relayLeg === 'OUTBOUND') {
+    const { source, packageIds } = checks[0];
+    const received = await tx.package.count({ where: { id: { in: packageIds }, warehouseReceiptItems: { some: {
+      ...relayIntake, receipt: { ...relayIntake.receipt, locationId: source },
+    } } } });
+    if (received !== packageIds.length) throw new ConflictException(missing);
+    return;
+  }
+  const expected = new Map(checks.flatMap(({ source, packageIds }) => packageIds.map(id => [id, source] as const)));
+  const receipts = await tx.warehouseReceiptItem.findMany({
+    where: { packageId: { in: [...expected.keys()] }, result: 'RECEIVED', condition: 'GOOD',
+      receipt: { status: 'CONFIRMED', receiptType: 'FROM_SHIPPER' } },
+    select: { packageId: true, receipt: { select: { locationId: true } } },
+  });
+  const received = new Set<string>();
+  for (const row of receipts) {
+    if (expected.get(row.packageId) !== row.receipt.locationId) continue;
+    if (received.has(row.packageId)) throw new ConflictException(missing);
+    received.add(row.packageId);
+  }
+  if (received.size !== expected.size) throw new ConflictException(missing);
 }

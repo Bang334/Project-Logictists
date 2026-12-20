@@ -72,6 +72,29 @@ describe('Shop freight acceptance guards', () => {
     expect(tx.order.update).not.toHaveBeenCalled();
   });
 
+  it('checks all orders on the same lane in one batch and requires a receipt per package at its origin', async () => {
+    const { order, tx } = setup();
+    const rows = ['one', 'two'].map(id => ({ ...order, id, serviceConfirmedAt: new Date(),
+      packages: [{ id, status: 'READY', currentLocationId: 'source', currentTripId: null }] }));
+    const lane = { id: 'route', sourceLocationId: 'source', destinationLocationId: 'dest' };
+    const findMany = jest.fn().mockResolvedValue([lane]);
+    const receipts = rows.map(row => ({ packageId: row.id, receipt: { locationId: 'source' } }));
+    const read = jest.fn().mockResolvedValue(receipts);
+    const db = Object.assign(tx, { order: { findMany: async () => rows },
+      warehouseServiceRoute: { findMany }, warehouseReceiptItem: { findMany: read } });
+    const check = () => assertHubPlanningOrders(db as unknown as Prisma.TransactionClient, ['one', 'two'], 'READY');
+    await check();
+    expect(findMany).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(findMany.mock.calls[0][0].where.AND[0].OR).toContainEqual({ effectiveTo: null });
+    read.mockResolvedValueOnce([receipts[0], receipts[0]]);
+    await expect(check()).rejects.toThrow('kiểm đếm');
+    read.mockResolvedValueOnce([receipts[0], { packageId: 'two', receipt: { locationId: 'dest' } }]);
+    await expect(check()).rejects.toThrow('kiểm đếm');
+    findMany.mockResolvedValueOnce([lane]).mockResolvedValueOnce([]);
+    await expect(check()).rejects.toThrow('Tuyến phục vụ đã thay đổi');
+  });
+
   it.each([0, 120000])('blocks planning until payment for estimate %i', async hubEstimatedAmountVnd => {
     const { order, tx } = setup();
     Object.assign(tx.order, { findMany: async () => [{ ...order, status: 'CONFIRMED', hubEstimatedAmountVnd, hubPaidAt: null }] });

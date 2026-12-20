@@ -650,7 +650,8 @@ describe('Main-Flow 2-Leg Hub Transfer (Contract, Persistence & Mobile Handoff)'
     const createdStops: Array<Record<string, unknown>> = [];
     const createdAllocs: Array<Record<string, unknown>> = [];
     const createdTasks: Array<Record<string, unknown>> = [];
-    const createdSteps: Array<Record<string, unknown>> = [];
+    const createdSteps: Array<{ id: string }> = [];
+    const links: string[] = [];
     let seqId = 0;
 
     const vehiclesById = new Map([
@@ -708,13 +709,16 @@ describe('Main-Flow 2-Leg Hub Transfer (Contract, Persistence & Mobile Handoff)'
       tripEvent: { create: jest.fn().mockResolvedValue({}) },
       loadPlan: { create: jest.fn().mockResolvedValue({ id: 'lp-1' }) },
       loadPlanStep: {
-        create: jest.fn().mockImplementation(async ({ data }) => {
-          const row = { id: `lps-${++seqId}`, ...data };
-          createdSteps.push(row);
-          return row;
+        createMany: jest.fn(async ({ data }: { data: { id: string }[] }) => {
+          createdSteps.push(...data);
+          return { count: data.length };
         }),
       },
-      loadPlacement: { create: jest.fn().mockResolvedValue({}) },
+      $executeRaw: jest.fn(async ({ values }: { values: string[] }) => {
+        links.push(...values);
+        return values.length / 2;
+      }),
+      loadPlacement: { createMany: jest.fn().mockResolvedValue({}) },
     };
 
     const packageIdByCargoUnit = new Map([['pkg-1', 'pkg-1']]);
@@ -755,9 +759,11 @@ describe('Main-Flow 2-Leg Hub Transfer (Contract, Persistence & Mobile Handoff)'
     expect(hubDropTask?.orderStopId).toBeNull();
     expect(hubPickTask?.orderStopId).toBeNull();
     // Both Hub LoadPlanSteps matched their StopTask cleanly via tripStopId!
-    const connectedTaskIds = createdSteps.flatMap((step) =>
-      ((step.tasks as { connect?: Array<{ id: string }> })?.connect ?? []).map((c) => c.id),
-    );
+    expect(tx.loadPlanStep.createMany).toHaveBeenCalledTimes(2);
+    for (const stepId of links.filter((_, index) => index % 2 === 0)) {
+      expect(createdSteps.some(step => step.id === stepId)).toBe(true);
+    }
+    const connectedTaskIds = links.filter((_, index) => index % 2 === 1);
     expect(connectedTaskIds).toContain(hubDropTask?.id);
     expect(connectedTaskIds).toContain(hubPickTask?.id);
   });

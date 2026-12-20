@@ -103,6 +103,41 @@ def test_transfer_finds_cheaper_two_day_schedule_and_counts_only_customer_delive
     assert base.model_dump() == baseline
 
 
+def test_consecutive_deliveries_only_save_distance_when_transferred_together():
+    request, _, warehouse = _case()
+    a, b = request.orders
+    c = a.model_copy(update={
+        "id": "C", "order_number": "C",
+        "items": [a.items[0].model_copy(update={"id": "item-C", "order_id": "C"})],
+    })
+    # The hub is off the direct road. Moving just one delivery adds a 15 km detour.
+    nodes = [0, 1, 0, 2, 1, 2, 0, 2]
+    km = [[0, 20, 50], [20, 0, 45], [50, 45, 0]]
+    request = request.model_copy(update={
+        "orders": [a, b, c],
+        "distance_matrix_meters": [[km[x][y] * 1000 for y in nodes] for x in nodes],
+        "duration_matrix_seconds": [[km[x][y] * 60 for y in nodes] for x in nodes],
+    })
+    engine = ALNSFleetOptimizer(request, should_split_orders=False)
+    routes = [
+        engine.audit_pool_route_stub(0, [
+            _stop_for(a, "PICKUP"), _stop_for(c, "PICKUP"),
+            _stop_for(c, "DELIVERY"), _stop_for(a, "DELIVERY"),
+        ]),
+        engine.audit_pool_route_stub(1, [_stop_for(b, "PICKUP"), _stop_for(b, "DELIVERY")]),
+    ]
+    assert all(routes)
+    DriverMatcher(request).assign_drivers_to_routes(routes)
+    base = FleetOptimizationResponse(job_id=request.job_id, status="SUCCESS", routes=routes,
+                                     total_cost_vnd=sum(r.cost.total_cost_vnd for r in routes))
+    apply_planning_objective(request, base)
+    trial, reasons = search_transfers(request, base, [warehouse], perf_counter() + 4, 10)
+    assert trial is not None, reasons
+    assert {h.order_id for h in trial.handoffs} == {"A", "C"}
+    assert trial.transfer_fee_vnd == 2 * warehouse.fee_per_order_vnd
+    assert trial.plan.total_cost_vnd < base.total_cost_vnd
+
+
 def test_transfer_can_pick_up_at_warehouse_already_on_outbound_route():
     request, base, warehouse = _case(receiver_starts_at_hub=False)
 

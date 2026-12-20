@@ -371,6 +371,53 @@ def test_refine_plan_with_transfers_preserves_split_routes_and_syncs_total_cost(
     assert any(any(s.allocation_id == 'MOI-05::split:2' for s in r.stops) for r in refined.routes)
 
 
+def test_whole_order_can_transfer_while_split_packages_stay_on_their_routes():
+    from app.request_preprocessor import build_split_order_parts, expand_request_for_split_orders
+
+    base, _ = _build_two_day_transfer_problem()
+    a, b = base.orders[:2]
+    split = a.model_copy(update={
+        'id': 'S', 'order_number': 'S', 'delivery_location': b.pickup_location,
+        'items': [a.items[0].model_copy(update={'order_id': 'S', 'id': f's{i}'}) for i in (1, 2)],
+    })
+    req = base.model_copy(update={
+        'orders': [a, b, split],
+        **base.matrix_payload_for_nodes([0, 1, 2, 3, 4, 5, 6, 3, 5]),
+    })
+    first, second = build_split_order_parts(split, [(None, [item]) for item in split.items])
+    expanded = expand_request_for_split_orders(req, [a, b, first, second], [0, 1, 2, 2])
+    engine = ALNSFleetOptimizer(expanded, should_split_orders=False)
+    routes = [
+        engine.audit_pool_route_stub(i, [_stop_for(o, kind) for o in group for kind in ('PICKUP', 'DELIVERY')])
+        for i, group in enumerate(((first, a), (b,), (second,)))
+    ]
+    assert all(routes)
+    DriverMatcher(expanded).assign_drivers_to_routes(routes)
+    plan = FleetOptimizationResponse(job_id=req.job_id, status='SUCCESS', routes=routes,
+                                     total_cost_vnd=sum(r.cost.total_cost_vnd for r in routes))
+    apply_planning_objective(req, plan)
+    original = plan.model_dump()
+    result, events = refine_plan_with_transfers(req, plan, budget_seconds=5)
+    assert [h.order_id for h in events] == ['A']
+    assert result.total_cost_vnd < plan.total_cost_vnd
+    assert plan.model_dump() == original
+    assert [(r.vehicle_id, r.service_day_index, s.allocation_id, s.items_unloaded)
+            for r in result.routes for s in r.stops if s.order_id == 'S' and s.stop_type == 'DELIVERY'] == [
+        ('V0', 0, first.id, ['s1']), ('V0', 1, second.id, ['s2']),
+    ]
+    verify_manifest(tuple(map(project_route, result.routes)), req.orders, events)
+
+    # A duplicated physical package cannot be used to reconstruct two allocations.
+    invalid = plan.model_copy(deep=True)
+    invalid.routes[2].stops[0].items_loaded = ['s1']
+    invalid.routes[2].stops[1].items_unloaded = ['s1']
+    unchanged, invalid_events = refine_plan_with_transfers(req, invalid)
+    assert unchanged is invalid and not invalid_events
+
+    timed_out, expired_events = refine_plan_with_transfers(req, plan, budget_seconds=0)
+    assert timed_out is plan and not expired_events
+
+
 def test_moi_05_template_splits_across_multiple_vehicles():
     replay = load_replay()
     assert 'MOI-05' in replay.template_indexes

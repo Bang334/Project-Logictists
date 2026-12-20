@@ -27,6 +27,7 @@ from .models import (
 )
 from .multi_start import check_cross_day_resource_conflicts, is_fully_served
 from .planning_objective import _project_customer_stops_for_objective, apply_planning_objective, plan_objective_first_key
+from .residual_order_split import build_expanded_request_for_plan
 from .route_costing import (
     bind_request_grace_context,
     resolve_policy_average_daily_distance_km,
@@ -130,18 +131,6 @@ def build_demo_trial_warehouses(request: FleetOptimizationRequest) -> list[Trial
 _SECONDS_PER_DAY = 86_400
 
 
-def _is_split_route(route: OptimizedRoute) -> bool:
-    return any(
-        bool(
-            stop.allocation_id
-            and stop.order_id
-            and stop.allocation_id != stop.order_id
-            and '::transfer:' not in stop.allocation_id
-        )
-        for stop in route.stops
-    )
-
-
 def _copy_policy_with_resolved_grace(request: FleetOptimizationRequest):
     policy_copy = request.policy.model_copy()
     resolved_avg = resolve_policy_average_daily_distance_km(request.policy)
@@ -154,27 +143,17 @@ def _build_served_subproblem(
     request: FleetOptimizationRequest,
     routes: list[OptimizedRoute],
 ) -> tuple[FleetOptimizationRequest, FleetOptimizationResponse] | None:
-    clean_routes = [route for route in routes if not _is_split_route(route)]
-    if len(clean_routes) < 2:
+    if len(routes) < 2:
         return None
-    split_order_ids = {
-        stop.order_id
-        for route in routes
-        if _is_split_route(route)
-        for stop in route.stops
-        if stop.order_id
+    # Each fixed split allocation has its own cargo and matrix nodes. The transfer
+    # search can use its route, but never hands off a split_group_id.
+    served_ids = {
+        stop.allocation_id or stop.order_id
+        for route in routes for stop in route.stops
+        if stop.items_unloaded
     }
     order_index_by_id = {order.id: idx for idx, order in enumerate(request.orders)}
-    served_ids = {
-        stop.order_id
-        for route in clean_routes
-        for stop in route.stops
-        if stop.order_id
-        and stop.order_id in order_index_by_id
-        and stop.order_id not in split_order_ids
-        and stop.items_unloaded
-    }
-    if not served_ids:
+    if not served_ids or not served_ids.issubset(order_index_by_id):
         return None
     served_orders: list[OrderPair] = [order for order in request.orders if order.id in served_ids]
     old_vehicle_count = len(request.vehicles)
@@ -211,15 +190,15 @@ def _build_served_subproblem(
         calendar_work_minutes_by_day=request.calendar_work_minutes_by_day,
         **request.matrix_payload_for_nodes(matrix_nodes),
     )
-    total_cost = sum(route.cost.total_cost_vnd for route in clean_routes if route.cost is not None)
+    total_cost = sum(route.cost.total_cost_vnd for route in routes if route.cost is not None)
     sub_plan = FleetOptimizationResponse(
         job_id=request.job_id,
         status='SUCCESS',
-        routes=[route.model_copy(deep=True) for route in clean_routes],
+        routes=[route.model_copy(deep=True) for route in routes],
         unassigned_orders=[],
         total_cost_vnd=total_cost,
-        total_distance_km=round(sum(route.total_distance_km for route in clean_routes), 2),
-        total_duration_minutes=round(sum(route.total_duration_minutes for route in clean_routes), 1),
+        total_distance_km=round(sum(route.total_distance_km for route in routes), 2),
+        total_duration_minutes=round(sum(route.total_duration_minutes for route in routes), 1),
     )
     sub_plan.planning_objective = apply_planning_objective(sub_request, sub_plan)
     return sub_request, sub_plan
@@ -313,18 +292,20 @@ def refine_plan_with_transfers(
         return plan, ()
     warehouses_by_id = {w.location.id: w for w in warehouses}
 
+    if plan.transfer_handoffs:
+        return plan, ()
+    overall_deadline = perf_counter() + budget_seconds
     bind_request_grace_context(request)
-    full_subproblem = _build_served_subproblem(request, list(plan.routes))
+    expanded = build_expanded_request_for_plan(request, plan)
+    full_subproblem = _build_served_subproblem(expanded, list(plan.routes))
     if full_subproblem is None:
         return plan, ()
     served_req, baseline_served_plan = full_subproblem
     vehicle_by_id = {v.id: v for v in request.vehicles}
     driver_by_id = {d.id: d for d in request.drivers}
 
-    overall_deadline = perf_counter() + budget_seconds
     current_routes = [route.model_copy(deep=True) for route in plan.routes]
-    split_route_indices = {idx for idx, route in enumerate(current_routes) if _is_split_route(route)}
-    used_route_indices: set[int] = set(split_route_indices)
+    used_route_indices: set[int] = set()
     used_vehicles: set[str] = set()
     used_drivers: set[str] = set()
     collected_events: list[Handoff] = []
@@ -342,7 +323,7 @@ def refine_plan_with_transfers(
         if len(eligible_indices) < 2:
             break
         eligible_routes = [current_routes[idx] for idx in eligible_indices]
-        round_sub = _build_served_subproblem(served_req, eligible_routes)
+        round_sub = full_subproblem if not used_route_indices else _build_served_subproblem(served_req, eligible_routes)
         if round_sub is None:
             break
         round_req, round_plan = round_sub
@@ -402,8 +383,7 @@ def refine_plan_with_transfers(
             break
 
         rest_gap, weekly_limit = resolve_rest_policy_limits(served_req.policy.driving_rest_policy)
-        non_split_trial_routes = [route for route in trial_routes if not _is_split_route(route)]
-        combined_check = baseline_served_plan.model_copy(update={'routes': non_split_trial_routes, 'benchmarks': None})
+        combined_check = baseline_served_plan.model_copy(update={'routes': trial_routes, 'benchmarks': None})
         transfer_allocs = inbound_allocs | set(outbound_to_order)
         alloc_check_routes = [
             r.model_copy(update={
@@ -414,7 +394,7 @@ def refine_plan_with_transfers(
                     for s in r.stops
                 ]
             })
-            for r in non_split_trial_routes
+            for r in trial_routes
         ]
         if not is_fully_served(
             combined_check.model_copy(update={'routes': alloc_check_routes}),
@@ -443,17 +423,18 @@ def refine_plan_with_transfers(
                 break
 
         customer_projected = baseline_served_plan.model_copy(update={
-            'routes': _project_customer_stops_for_objective(non_split_trial_routes, inbound_allocs, outbound_to_order),
-            'total_cost_vnd': sum(r.cost.total_cost_vnd for r in non_split_trial_routes if r.cost is not None),
+            'routes': _project_customer_stops_for_objective(trial_routes, inbound_allocs, outbound_to_order),
+            'total_cost_vnd': sum(r.cost.total_cost_vnd for r in trial_routes if r.cost is not None),
         })
-        new_objective = apply_planning_objective(served_req, customer_projected)
+        new_objective = apply_planning_objective(request, customer_projected)
         scored_candidate = combined_check.model_copy(update={
             'total_cost_vnd': customer_projected.total_cost_vnd,
-            'total_distance_km': round(sum(r.total_distance_km for r in non_split_trial_routes), 2),
-            'total_duration_minutes': round(sum(r.total_duration_minutes for r in non_split_trial_routes), 1),
+            'total_distance_km': round(sum(r.total_distance_km for r in trial_routes), 2),
+            'total_duration_minutes': round(sum(r.total_duration_minutes for r in trial_routes), 1),
             'planning_objective': new_objective,
         })
-        if plan_objective_first_key(scored_candidate) >= plan_objective_first_key(baseline_served_plan):
+        if (scored_candidate.total_cost_vnd >= baseline_served_plan.total_cost_vnd
+                or plan_objective_first_key(scored_candidate) >= plan_objective_first_key(baseline_served_plan)):
             break
 
         # Verify customer final deliveries match original served packages 1-to-1
@@ -465,7 +446,7 @@ def refine_plan_with_transfers(
             for pid in s.items_unloaded
         )
         expected_customer = Counter(
-            (order.id, item.id) for order in served_req.orders for item in order.items
+            (order.source_order_id or order.id, item.id) for order in served_req.orders for item in order.items
         )
         if customer_delivered != expected_customer:
             break
@@ -518,7 +499,8 @@ def refine_plan_with_transfers(
         'total_cost_vnd': sum(r.cost.total_cost_vnd for r in plan.routes if r.cost is not None),
     })
     apply_planning_objective(request, baseline_projection)
-    if plan_objective_first_key(updated_plan) >= plan_objective_first_key(baseline_projection):
+    if (updated_plan.total_cost_vnd >= baseline_projection.total_cost_vnd
+            or plan_objective_first_key(updated_plan) >= plan_objective_first_key(baseline_projection)):
         return plan, ()
     return updated_plan, tuple(described)
 

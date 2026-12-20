@@ -408,7 +408,8 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                             cyc_states = [
                                 state.model_copy(update={"step_index": idx})
                                 for idx, state in enumerate(
-                                    route.spatial_validation.step_states[offset : offset + cyc_len]
+                                    route.spatial_validation.step_states[offset : offset + cyc_len],
+                                    start=1,
                                 )
                             ]
                             cyc_res = route.spatial_validation.model_copy(

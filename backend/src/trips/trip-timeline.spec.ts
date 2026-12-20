@@ -15,6 +15,23 @@ it('converts unused driving time into planned wait and protects scheduled rest',
 });
 
 describe('buildTripScheduleTimeline', () => {
+  it('keeps waiting before a daily rest separate from driving and rejects a rest past arrival', () => {
+    const route = {
+      start_time_sec: 0, end_time_sec: 500, return_travel_time_sec: 0,
+      stops: [{ sequence: 1, arrival_time_sec: 450, departure_time_sec: 500, travel_time_sec: 100 }],
+      rest_breaks: [{ leg_after_sequence: 0, reason: 'DAILY_LIMIT', start_time_sec: 250, end_time_sec: 350, duration_sec: 100 }],
+    } as Pick<OptimizedRouteResult, 'start_time_sec' | 'end_time_sec' | 'return_travel_time_sec' | 'stops' | 'rest_breaks'>;
+    const epoch = new Date(0);
+    const result = buildTripScheduleTimeline(route, epoch);
+    expect(result.timeline.map(s => [s.type, s.durationSec])).toEqual([
+      ['DRIVE', 100], ['WAIT', 150], ['REST_DAILY', 100], ['WAIT', 100], ['SERVICE', 50],
+    ]);
+    expect(readPublishedSchedule(result)).toEqual(result);
+    expect(() => buildTripScheduleTimeline({ ...route, rest_breaks: [
+      { ...route.rest_breaks![0], start_time_sec: 400, end_time_sec: 500 },
+    ] }, epoch)).toThrow();
+  });
+
   it('separates en-route rest from drive and stop wait and validates the optimizer projection', () => {
     const route = {
       start_time_sec: 0, end_time_sec: 500, return_travel_time_sec: 0,

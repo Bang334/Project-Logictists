@@ -39,8 +39,10 @@ export class OutboxService {
     );
   }
 
-  async enqueueMany(events: EnqueueOutboxEventParams[], tx: Prisma.TransactionClient): Promise<void> {
-    if (events.length) await tx.outboxEvent.createMany({ data: events.map(event => this.eventData(event)) });
+  async enqueueMany(events: EnqueueOutboxEventParams[], tx: Prisma.TransactionClient, createdAt?: Date): Promise<void> {
+    if (events.length) await tx.outboxEvent.createMany({
+      data: events.map(event => ({ ...this.eventData(event), ...(createdAt ? { createdAt } : {}) })),
+    });
   }
 
   private eventData(event: EnqueueOutboxEventParams): Prisma.OutboxEventCreateManyInput {

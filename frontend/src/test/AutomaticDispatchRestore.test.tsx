@@ -653,7 +653,7 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(getAutoDispatchState('branch-dad')).toBeNull();
   });
 
-  it('displays applied actions when an APPLIED job is restored without localStorage', async () => {
+  it('keeps reset available without a publish link when an APPLIED job is restored', async () => {
     const job = makeJob({ status: 'APPLIED' });
     const onNavigate = vi.fn();
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
@@ -663,8 +663,8 @@ describe('AutomaticDispatchPage reload restore', () => {
     await waitFor(() => {
       expect(screen.getByText('Đã áp dụng phương án')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText('Mở trang Phát hành chuyến'));
-    expect(onNavigate).toHaveBeenCalledWith('dispatch-publish');
+    expect(screen.queryByText('Mở trang Phát hành chuyến')).not.toBeInTheDocument();
+    expect(onNavigate).not.toHaveBeenCalledWith('dispatch-publish');
     const resetBtn = screen.getByText('Bắt đầu đợt điều phối mới');
     expect(resetBtn).toBeInTheDocument();
 

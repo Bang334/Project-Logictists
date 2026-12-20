@@ -9,6 +9,7 @@ import pytest
 from app.hybrid_alns_engine import PackingAwareHybridALNSOptimizer
 from app.models import FleetOptimizationRequest, SpatialValidationResult
 from app.planning_objective import plan_lexicographic_key
+from app.spatial_cache import scoped_spatial_cache
 from test_benchmark_contract import comparison_request
 
 
@@ -64,6 +65,23 @@ def test_polish_caps_candidate_audit_and_keeps_incumbent_at_deadline(monkeypatch
     assert len(budgets) == 1 and 0 < budgets[0] <= 0.28
     assert result is plan
     assert plan.model_dump() == before
+
+
+def test_warm_start_numbers_each_cached_empty_truck_cycle_from_one(monkeypatch):
+    engine, plan = make_audited_serial_plan()
+    engine.initial_plan = plan
+    engine._initial_plan_is_verified = True
+    seen = []
+    with scoped_spatial_cache() as cache:
+        original = cache.put
+
+        def capture(key, result, **kwargs):
+            seen.append([step.step_index for step in result.step_states])
+            return original(key, result, **kwargs)
+
+        monkeypatch.setattr(cache, "put", capture)
+        engine._warm_start_state()
+    assert seen == [[1, 2], [1, 2]]
 
 
 def test_failed_spatial_trial_keeps_verified_plan_without_salvage(monkeypatch):
