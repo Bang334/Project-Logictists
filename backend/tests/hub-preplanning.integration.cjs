@@ -4,6 +4,7 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { start, fixtures, configure, executeSql, roleMigration, password, PrismaClient } = require('./three-roles-app.cjs');
+const { assertHubPlanningOrders } = require('../dist/src/hub/hub-planning');
 
 test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 90000 }, async t => {
   configure();
@@ -210,6 +211,39 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       assert.equal(hasOrder((await inbound(warehouse)).items, incompleteOrder), false);
       assert.equal(hasOrder((await manualQueue(dispatcher)).items, incompleteOrder), false);
       assert.equal(hasOrder(await automaticQueue(dispatcher, branchId), incompleteOrder), false);
+    });
+    await t.test('customer can cancel a damaged intake while missing cargo still blocks a partial shipment', async () => {
+      const warehousePath = `/warehouses/${source.id}`;
+      const orderDetail = row => request(`${orderPath}/${row.id}`, actor, 200);
+      const current = await orderDetail(incompleteOrder);
+      const packages = await currentPackages(current);
+      const damaged = packages.find(pkg => pkg.status === 'DAMAGED');
+      const missing = packages.find(pkg => pkg.status === 'DRAFT');
+      const handoff = (await request(`${warehousePath}/inbound-orders?view=handoff`, warehouse, 200)).items.find(row => row.id === current.id);
+      assert.deepEqual(handoff.damageReview, { version: current.version, packages: [{ id: damaged.id, packageCode: damaged.packageCode }],
+        shippableCount: 1, missingCount: 1, amountVnd: null });
+      assert.equal(handoff.payment, undefined);
+      const decisionPath = `${orderPath}/${current.id}/intake/decision`;
+      await request(`${warehousePath}/inbound-orders/${current.id}/cancel`, warehouse, 400,
+        { version: current.version, reason: 'Obsolete operation', severelyDamagedPackageId: damaged.id });
+      assert.equal((await request(decisionPath, actor, 409, { version: current.version, decision: 'ACCEPT_REMAINING',
+        acceptedAmountVnd: 1000 })).code, 'HUB_INTAKE_MISSING_PACKAGES');
+      const key = randomUUID();
+      const input = { version: current.version, decision: 'CANCEL' };
+      const cancelled = await request(decisionPath, actor, 201, input, 'POST', key);
+      assert.deepEqual(await request(decisionPath, actor, 201, input, 'POST', key), cancelled);
+      assert.equal(cancelled.status, 'CANCELLED');
+      assert.equal(cancelled.hubPaidAt, null);
+      assert.equal(cancelled.hubIntakeReview.state, 'CANCELLED');
+      assert.match(cancelled.cancellation.reason, /hư hỏng/);
+      assert.deepEqual(cancelled.hubWarehouseReturn, { warehouseId: source.id, status: 'PENDING', pendingPackageCount: 2, returnedPackageCount: 0 });
+      assert.ok(!(await request(`${warehousePath}/intake-invoices`, warehouse, 200)).items.some(item => item.id === current.id));
+      for (const pkg of await currentPackages(current)) {
+        assert.equal(pkg.status, pkg.id === missing.id ? 'CANCELLED' : 'RETURN_HELD');
+        assert.equal(pkg.currentLocationId, pkg.id === missing.id ? null : source.id);
+      }
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, current), false);
+      assert.equal(hasOrder(await automaticQueue(dispatcher, branchId), current), false);
     });
     await t.test('READY appears at the correct planning boundary and tracking has warehouse evidence', async () => {
       for (const token of [dispatcher, otherDispatcher]) {
@@ -445,16 +479,17 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       const counted = await request(billedUrl, actor, 200);
       const handoffPath = '/warehouses/' + source.id + '/inbound-orders?' +
         new URLSearchParams({ view: 'handoff', orderNumber: billed.orderNumber.toLowerCase() });
-      const waitingForQuote = (await request(handoffPath, warehouse, 200)).items.find(item => item.id === billed.id);
-      assert.equal(waitingForQuote?.handoffStep, 'AWAITING_QUOTE');
-      assert.deepEqual(waitingForQuote?.packages, []);
-      assert.equal(waitingForQuote?.payment, undefined);
-      await request(handoffPath, outsideWarehouse, 404);
-      const intakeQuote = await request(billedUrl + '/intake/quote', dispatcher, 201, { version: counted.version, amountVnd: 100000 });
       const waitingForCustomer = (await request(handoffPath, warehouse, 200)).items.find(item => item.id === billed.id);
       assert.equal(waitingForCustomer?.handoffStep, 'AWAITING_CUSTOMER');
       assert.deepEqual(waitingForCustomer?.packages, []);
       assert.equal(waitingForCustomer?.payment, undefined);
+      await request(handoffPath, outsideWarehouse, 404);
+      await request(billedUrl + '/intake/quote', dispatcher, 409, { version: counted.version, amountVnd: 100000 });
+      await request(billedUrl + '/intake/decision', actor, 201, { version: counted.version, decision: 'SUPPLEMENT' });
+      const supplement = await receipt([measure(missing.id)]);
+      await request(receiptPath + '/' + supplement.id + '/confirm', warehouse, 201, { version: supplement.version });
+      const completedCount = await request(billedUrl, actor, 200);
+      const intakeQuote = await request(billedUrl + '/intake/quote', dispatcher, 201, { version: completedCount.version, amountVnd: 100000 });
       const accepted = await request(billedUrl + '/intake/decision', actor, 201, {
         version: intakeQuote.version, decision: 'ACCEPT', acceptedAmountVnd: 100000,
       });
@@ -485,6 +520,25 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       assert.ok((await request(billedUrl, actor, 200)).hubPaidAt);
     });
 
+    const createFreightReference = async () => {
+      const sample = await db.trip.create({ data: {
+        tripNumber: 'PRICE-QA-' + randomUUID().toUpperCase(), vehicleId: f.vehicles[0].id, managingBranchId: branchId,
+        status: 'COMPLETED', version: 2, approvedPlanVersion: 1, plannedStartTime: new Date('2026-12-10T01:00:00Z'),
+        plannedEndTime: new Date('2026-12-10T02:00:00Z'),
+        stops: { create: [source, destination].map((point, index) => ({
+          sequence: index + 1, stopType: index === 0 ? 'PICKUP' : 'DELIVERY', locationId: point.id,
+          address: point.address, latitude: point.latitude, longitude: point.longitude, status: 'COMPLETED',
+        })) },
+      } });
+      await db.tripCostEstimate.create({ data: { tripId: sample.id, planVersion: 1, source: 'OPTIMIZER', amountVnd: 30000, approvedAt: new Date(),
+        breakdown: { operating: { FUEL: 10000, VEHICLE: 10000, DRIVER: 8000, TOLL: 2000, OVERNIGHT: 0 }, modelAdjustments: { LATE_DELIVERY: 100000 } } } });
+      const route = await db.warehouseServiceRoute.findUniqueOrThrow({ where: { id: activeRoute.id } });
+      return { url: '/warehouses/service-routes/' + route.id + '/freight-tariff', definition: {
+        referenceTripNumber: sample.tripNumber, referenceLoadKg: 10, minimumVnd: 100,
+        volumetricKgPerM3: 250, expectedUpdatedAt: route.updatedAt.toISOString(),
+      } };
+    };
+
     await t.test('source discrepancies require an agreed price, capture supplements and preserve returns', async () => {
       const open = async () => confirm(await review(await submit(await create()), 'APPROVED'));
       const read = row => request(orderPath + '/' + row.id, actor, 200);
@@ -493,39 +547,80 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       const quote = (row, amountVnd, who = dispatcher, expected = 201) => request(orderPath + '/' + row.id + '/intake/quote', who, expected,
         { version: row.version, amountVnd });
       const confirmReceipt = draft => request(receiptPath + '/' + draft.id + '/confirm', warehouse, 201, { version: draft.version });
-      const createShort = async () => {
-        const first = await open();
-        const [received, missing] = await currentPackages(first);
-        await confirmReceipt(await receipt([measure(received.id), { packageId: missing.id, result: 'MISSING', discrepancyReason: 'Still with sender' }]));
-        return { order: await read(first), received, missing };
+      const startWithPackages = async (size, automatic = false) => {
+        const draft = await create({ ...details, items: [{ ...details.items[0], packages: Array(size).fill(details.items[0].packages[0]) }] });
+        const submitted = await submit(draft);
+        const url = orderPath + '/' + submitted.id;
+        const estimate = automatic
+          ? (await request(url + '/warehouse-quote', dispatcher, 201, { version: submitted.version })).amountVnd : undefined;
+        const approved = await request(url + '/review', dispatcher, 201,
+          { version: submitted.version, decision: 'APPROVED', expectedAutomaticAmountVnd: estimate });
+        return request(url + '/confirm-service', actor, 201, { ...confirmBody(approved), acceptedEstimatedAmountVnd: estimate });
       };
-      const short = await createShort();
-      assert.equal(short.order.hubIntakeReview.state, 'AWAITING_QUOTE');
-      await quote(short.order, 125000, otherDispatcher, 404);
-      await quote(short.order, 125000, actor, 403);
-      const quoted = await quote(short.order, 125000);
-      assert.equal(quoted.hubIntakeReview.amountVnd, 125000);
-      await decide(quoted, 'ACCEPT', 125001, 409);
-      assert.equal(hasOrder((await manualQueue(dispatcher)).items, quoted), false);
-      const accepted = await decide(quoted, 'ACCEPT', 125000);
-      assert.equal(accepted.totalPackages, 1);
-      assert.equal((await db.package.findUniqueOrThrow({ where: { id: short.missing.id } })).status, 'CANCELLED');
-      assert.equal(hasOrder((await manualQueue(dispatcher)).items, accepted), true);
-      const { assertHubPlanningOrders } = require('../dist/src/hub/hub-planning');
-      await db.$transaction(tx => assertHubPlanningOrders(tx, [accepted.id], 'READY'));
+      const pay = (row, amount) => request(`/warehouses/${source.id}/intake-bills/${row.id}/confirm-payment`,
+        warehouse, 201, { version: row.version, amountVnd: amount });
+      const first = await startWithPackages(5);
+      const pieces = await currentPackages(first);
+      const received = pieces.slice(0, 3), missing = pieces.slice(3);
+      const originalReceipt = await confirmReceipt(await receipt([
+        ...received.map(pkg => measure(pkg.id)),
+        ...missing.map(pkg => ({ packageId: pkg.id, result: 'MISSING', discrepancyReason: 'Still with sender' })),
+      ]));
+      const short = await read(first);
+      assert.equal(short.hubIntakeReview.state, 'AWAITING_CUSTOMER');
+      await quote(short, 125000, otherDispatcher, 404);
+      await quote(short, 125000, actor, 403);
+      await quote(short, 125000, dispatcher, 409);
+      assert.equal((await decide(short, 'ACCEPT', 125000, 409)).code, 'HUB_INTAKE_MISSING_PACKAGES');
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, short), false);
 
-      const supplement = await createShort();
-      const awaiting = await decide(await quote(supplement.order, 100000), 'SUPPLEMENT');
+      const awaiting = await decide(short, 'SUPPLEMENT');
       assert.equal(awaiting.hubIntakeReview.state, 'AWAITING_SUPPLEMENT');
-      assert.deepEqual((await inbound(warehouse)).items.find(row => row.id === awaiting.id).packages.map(pkg => pkg.id), [supplement.missing.id]);
-      await confirmReceipt(await receipt([measure(supplement.missing.id)]));
+      assert.deepEqual(new Set((await inbound(warehouse)).items.find(row => row.id === awaiting.id).packages.map(pkg => pkg.id)),
+        new Set(missing.map(pkg => pkg.id)));
+      await confirmReceipt(await receipt([measure(missing[0].id)]));
+      const partial = await read(first);
+      assert.equal(partial.hubIntakeReview.receivedCount, 4);
+      assert.equal(partial.hubIntakeReview.state, 'AWAITING_SUPPLEMENT');
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, partial), false);
+      await confirmReceipt(await receipt([measure(missing[1].id)]));
       const finalRequired = await read(awaiting);
       assert.equal(finalRequired.hubIntakeReview.state, 'AWAITING_FINAL_QUOTE');
       assert.equal(hasOrder((await manualQueue(dispatcher)).items, finalRequired), false);
       const final = await quote(finalRequired, 200000);
       assert.equal(final.hubIntakeReview.state, 'AWAITING_FINAL_CUSTOMER');
       const supplemented = await decide(final, 'ACCEPT', 200000);
+      assert.equal(supplemented.totalPackages, 5);
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, supplemented), false);
+      await pay(supplemented, 200000);
       assert.equal(hasOrder((await manualQueue(dispatcher)).items, supplemented), true);
+      assert.equal((await currentPackages(first)).length, 5);
+      assert.equal(originalReceipt.items.length, 5);
+
+      const cancelledShort = await startWithPackages(5);
+      const cancelPieces = await currentPackages(cancelledShort);
+      const oldReceipt = await confirmReceipt(await receipt([
+        ...cancelPieces.slice(0, 3).map(pkg => measure(pkg.id)),
+        ...cancelPieces.slice(3).map(pkg => ({ packageId: pkg.id, result: 'MISSING', discrepancyReason: 'Still with sender' })),
+      ]));
+      const cancellationUrl = orderPath + '/' + cancelledShort.id + '/intake/decision';
+      const cancelCommand = { version: (await read(cancelledShort)).version, decision: 'CANCEL' };
+      const cancelKey = randomUUID();
+      const [cancellation, replay] = await Promise.all([
+        request(cancellationUrl, actor, 201, cancelCommand, 'POST', cancelKey),
+        request(cancellationUrl, actor, 201, cancelCommand, 'POST', cancelKey),
+      ]);
+      assert.deepEqual(replay, cancellation);
+      assert.equal(cancellation.status, 'CANCELLED');
+      const oldPackages = await currentPackages(cancelledShort);
+      assert.equal(oldPackages.filter(pkg => pkg.status === 'RETURN_HELD').length, 3);
+      assert.equal(oldPackages.filter(pkg => pkg.status === 'CANCELLED').length, 2);
+      for (const pkg of oldPackages.filter(pkg => pkg.status === 'RETURN_HELD')) {
+        await request(`/warehouses/${source.id}/packages/${pkg.id}/intake-return`, warehouse, 201,
+          { version: pkg.version, reason: 'Khách nhận lại tại quầy để gửi đơn mới' });
+      }
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, cancelledShort), false);
+      assert.equal(await db.warehouseReceiptItem.count({ where: { receiptId: oldReceipt.id } }), 5);
 
       const createExcess = async () => {
         const excess = await open();
@@ -550,24 +645,89 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
 
       const excessAccepted = await decide(await quote(await createExcess(), 320000), 'ACCEPT', 320000);
       assert.equal(excessAccepted.totalPackages, 3);
+      await pay(excessAccepted, 320000);
       assert.equal(hasOrder((await manualQueue(dispatcher)).items, excessAccepted), true);
+
+      const { url, definition } = await createFreightReference();
+      await request(url, admin, 200, definition, 'PATCH');
+      const replacement = await startWithPackages(3, true);
+      assert.notEqual(replacement.orderNumber, cancelledShort.orderNumber);
+      await confirmReceipt(await receipt((await currentPackages(replacement)).map(pkg => measure(pkg.id))));
+      const replacementBill = await read(replacement);
+      assert.ok(replacementBill.hubFinalAmountVnd > 0);
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, replacement), false);
+      await pay(replacementBill, replacementBill.hubFinalAmountVnd);
+      assert.equal(hasOrder((await manualQueue(dispatcher)).items, replacement), true);
+    });
+    await t.test('warehouse or customer consent bills only sound cargo and preserves the damaged package at source', async () => {
+      const tariff = { kind: 'NETWORK_DISTANCE', routeId: activeRoute.id, policyVersion: 1, distanceMeters: 200000,
+        rateVndPerKg: 5000, minimumVnd: 0, volumetricKgPerM3: 100 };
+      const warehousePath = `/warehouses/${source.id}`;
+      const detail = row => request(`${orderPath}/${row.id}`, actor, 200);
+      for (const consentByWarehouse of [true, false]) {
+        // Use both a mixed line and two separate lines to cover partial and fully excluded order items.
+        const items = consentByWarehouse ? details.items : details.items[0].packages.map((pkg, i) => ({
+          ...details.items[0], description: 'Box ' + i, packages: [pkg],
+        }));
+        const approved = await review(await submit(await create({ ...details, items })), 'APPROVED');
+        const order = await request(`${orderPath}/${approved.id}/confirm-service`, actor, 201, {
+          ...confirmBody(approved), ...(approved.hubEstimatedAmountVnd == null ? {} : {
+            acceptedEstimatedAmountVnd: approved.hubEstimatedAmountVnd,
+          }),
+        });
+        await db.order.update({ where: { id: order.id }, data: { hubTariffSnapshot: [tariff] } });
+        const [good, damaged] = await currentPackages(order);
+        const draft = await receipt([measure(good.id), measure(damaged.id, {
+          condition: 'DAMAGED', measuredWeightG: '8000', discrepancyReason: 'Broken package and check-in weight difference',
+        })]);
+        const commandPath = `${warehousePath}/inbound-orders/${order.id}/accept-remaining`;
+        const customerPath = `${orderPath}/${order.id}/intake/decision`;
+        const bill = `${warehousePath}/intake-bills/${order.id}/confirm-payment`;
+        await request(commandPath, warehouse, 409, { version: order.version, acceptedAmountVnd: 5000 });
+        await request(`${receiptPath}/${draft.id}/confirm`, warehouse, 201, { version: draft.version });
+        const current = await detail(order);
+        assert.equal(current.hubIntakeReview.amountVnd, 5000);
+        assert.equal(current.hubIntakeReview.damage.shippableCount, 1);
+        assert.deepEqual(current.hubIntakeReview.damage.packageIds, [damaged.id]);
+        const input = { version: current.version, acceptedAmountVnd: 5000 };
+        await request(commandPath, outsideWarehouse, 404, input);
+        await request(commandPath, warehouse, 409, { ...input, acceptedAmountVnd: 45000 });
+        await request(bill, warehouse, 409, { version: current.version, amountVnd: 5000 });
+        const key = randomUUID();
+        if (consentByWarehouse) {
+          const accepted = await request(commandPath, warehouse, 201, input, 'POST', key);
+          assert.deepEqual(await request(commandPath, warehouse, 201, input, 'POST', key), accepted);
+          await request(customerPath, actor, 409, { ...input, decision: 'ACCEPT_REMAINING' });
+        } else {
+          const body = { ...input, decision: 'ACCEPT_REMAINING' };
+          const accepted = await request(customerPath, actor, 201, body, 'POST', key);
+          assert.deepEqual(await request(customerPath, actor, 201, body, 'POST', key), accepted);
+        }
+        const accepted = await detail(order);
+        assert.equal(accepted.status, 'CONFIRMED');
+        assert.equal(accepted.hubFinalAmountVnd, 5000);
+        assert.equal(accepted.totalPackages, 1);
+        assert.deepEqual(accepted.items.flatMap(item => item.packages.map(pkg => pkg.id)), [good.id]);
+        const held = (await currentPackages(order)).find(pkg => pkg.id === damaged.id);
+        assert.equal(held.status, 'RETURN_HELD');
+        assert.equal(held.currentLocationId, source.id);
+        assert.equal(held.orderItemId, null);
+        const receiptLine = await db.warehouseReceiptItem.findFirstOrThrow({ where: { packageId: damaged.id } });
+        assert.equal(receiptLine.condition, 'DAMAGED');
+        const inventory = await request(`${warehousePath}/packages?packageCode=${held.packageCode}`, warehouse, 200);
+        assert.equal(inventory.items[0].intakeReturnPending, true);
+        assert.equal(hasOrder((await manualQueue(dispatcher)).items, order), false);
+        await request(bill, warehouse, 201, { version: accepted.version, amountVnd: 5000 });
+        await db.$transaction(tx => assertHubPlanningOrders(tx, [order.id], 'READY', undefined, undefined, branchId));
+        const ready = (await manualQueue(dispatcher)).items.find(item => item.id === order.id);
+        assert.deepEqual(ready.packages.map(pkg => pkg.id), [good.id]);
+        assert.equal(hasOrder(await automaticQueue(dispatcher, branchId), order), true);
+        await request(`${warehousePath}/packages/${held.id}/intake-return`, warehouse, 201, { version: held.version, reason: 'QA sender' });
+        assert.equal((await currentPackages(order)).find(pkg => pkg.id === damaged.id).status, 'CANCELLED');
+      }
     });
     await t.test('approved optimizer reference prices the order, keeps the rate and bills measured cargo', async () => {
-      const sample = await db.trip.create({ data: {
-        tripNumber: 'PRICE-QA-' + tenant.toUpperCase(), vehicleId: f.vehicles[0].id, managingBranchId: branchId,
-        status: 'COMPLETED', version: 2, approvedPlanVersion: 1, plannedStartTime: new Date('2026-12-10T01:00:00Z'),
-        plannedEndTime: new Date('2026-12-10T02:00:00Z'),
-        stops: { create: [source, destination].map((point, index) => ({
-          sequence: index + 1, stopType: index === 0 ? 'PICKUP' : 'DELIVERY', locationId: point.id,
-          address: point.address, latitude: point.latitude, longitude: point.longitude, status: 'COMPLETED',
-        })) },
-      } });
-      await db.tripCostEstimate.create({ data: { tripId: sample.id, planVersion: 1, source: 'OPTIMIZER', amountVnd: 30000, approvedAt: new Date(),
-        breakdown: { operating: { FUEL: 10000, VEHICLE: 10000, DRIVER: 8000, TOLL: 2000, OVERNIGHT: 0 }, modelAdjustments: { LATE_DELIVERY: 100000 } } } });
-      const route = await db.warehouseServiceRoute.findUniqueOrThrow({ where: { id: activeRoute.id } });
-      const tariffUrl = '/warehouses/service-routes/' + route.id + '/freight-tariff';
-      const definition = { referenceTripNumber: sample.tripNumber, referenceLoadKg: 10, minimumVnd: 100,
-        volumetricKgPerM3: 250, expectedUpdatedAt: route.updatedAt.toISOString() };
+      const { url: tariffUrl, definition } = await createFreightReference();
       await request(tariffUrl, dispatcher, 403, definition, 'PATCH');
       const configured = await request(tariffUrl, admin, 200, definition, 'PATCH');
       assert.equal(configured.freightTariff.operatingCostVnd, 30000);
@@ -615,13 +775,17 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       await request(`/warehouses/${source.id}/inbound-orders/${billed.id}/cancel`, warehouse, 409,
         { version: paid.version, reason: 'Paid order must be handled separately' });
 
-      const makeReceivedOrder = async () => {
-        const waiting = await review(await submit(await create()), 'APPROVED');
-        const url = orderPath + '/' + waiting.id;
-        const confirmed = await request(url + '/confirm-service', actor, 201,
-          { ...confirmBody(waiting), acceptedEstimatedAmountVnd: waiting.hubEstimatedAmountVnd });
+      const makeReceivedOrder = async (sharedReceipt = false) => {
+        const openOrder = async () => {
+          const waiting = await review(await submit(await create()), 'APPROVED');
+          return request(orderPath + '/' + waiting.id + '/confirm-service', actor, 201,
+            { ...confirmBody(waiting), acceptedEstimatedAmountVnd: waiting.hubEstimatedAmountVnd });
+        };
+        const confirmed = await openOrder();
+        const url = orderPath + '/' + confirmed.id;
         const packages = await currentPackages(confirmed);
-        const draft = await receipt(packages.map(pkg => measure(pkg.id)));
+        const otherPackages = sharedReceipt ? await currentPackages(await openOrder()) : [];
+        const draft = await receipt([...packages, ...otherPackages].map(pkg => measure(pkg.id)));
         const receiptHistory = `${receiptPath}?orderId=${confirmed.id}`;
         assert.equal((await request(receiptHistory, warehouse, 200)).total, 0);
         const handoff = `/warehouses/${source.id}/inbound-orders?view=handoff&orderNumber=${confirmed.orderNumber}`;
@@ -632,15 +796,17 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
         assert.equal((await request(url, actor, 200)).hubCustomerCanCancel, false);
         assert.equal((await request(url + '/cancel', actor, 403,
           { version: confirmed.version, reason: 'Warehouse already has a draft receipt' })).code, 'HUB_CUSTOMER_CANCEL_UNAVAILABLE');
-        await request(receiptPath + '/' + draft.id + '/confirm', warehouse, 201, { version: draft.version });
+        const confirmedReceipt = await request(receiptPath + '/' + draft.id + '/confirm', warehouse, 201, { version: draft.version });
+        assert.equal(confirmedReceipt.items.length, packages.length + otherPackages.length);
         const confirmedReceipts = await request(receiptHistory, warehouse, 200);
         assert.equal(confirmedReceipts.total, 1);
         assert.equal(confirmedReceipts.items[0].id, draft.id);
+        assert.equal(confirmedReceipts.items[0].items.length, packages.length);
         assert.ok(confirmedReceipts.items[0].items.every(item => item.package.orderId === confirmed.id));
         return request(url, actor, 200);
       };
 
-      const receivedOrder = await makeReceivedOrder();
+      const receivedOrder = await makeReceivedOrder(true);
       const receivedUrl = `${orderPath}/${receivedOrder.id}`;
       const warehousePath = '/warehouses/' + source.id;
       const cancelPath = `${warehousePath}/inbound-orders/${receivedOrder.id}/cancel`;
@@ -706,9 +872,6 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       assert.equal(Boolean(invoice.refusedAt), cancelResult.status === 201);
 
       const receiptFilter = `${receiptPath}?orderId=${receivedOrder.id}`;
-      const [sourceReceipt] = (await request(receiptFilter, warehouse, 200)).items;
-      const [otherPackage] = await currentPackages(race);
-      await db.warehouseReceiptItem.create({ data: { receiptId: sourceReceipt.id, packageId: otherPackage.id, result: 'RECEIVED' } });
       const [filteredReceipt] = (await request(receiptFilter, warehouse, 200)).items;
       assert.equal(filteredReceipt.items.length, held.length);
       assert.ok(filteredReceipt.items.every(item => item.package.orderId === receivedOrder.id));

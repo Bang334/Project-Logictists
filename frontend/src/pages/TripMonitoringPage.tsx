@@ -97,6 +97,16 @@ const errorMessage = (error: unknown) => {
 };
 const monitoringFilterKeys = ['gpsLevel', 'gpsAttention', 'search', 'status', 'vehicleId', 'driverId', 'from', 'to', 'timeBasis', 'page'] as const;
 const advancedFilterKeys = ['vehicleId', 'driverId', 'from', 'to', 'timeBasis'] as const;
+const monitorPollMs = 15_000;
+const idleListPollMs = 60_000;
+
+function listSnapshotKey(page: MonitoringPage) {
+  const fetchedAt = Date.parse(page.fetchedAt);
+  return JSON.stringify([page.page, page.pageSize, page.total,
+    page.activeReportTotal ?? 0, page.gpsHighTotal ?? 0, page.gpsWarningTotal ?? 0,
+    page.items.map(row => [row, Date.parse(row.plannedStartTime) <= fetchedAt])]);
+}
+
 const queryFromUrl = () => {
   const urlQuery = new URLSearchParams(window.location.search);
   const query = new URLSearchParams();
@@ -330,7 +340,7 @@ export default function TripMonitoringPage() {
   const [podUrl, setPodUrl] = useState<string>();
   const [podError, setPodError] = useState<string>();
   const [podRetry, setPodRetry] = useState(0);
-  const sequence = useRef(0);
+  const refreshList = useRef<(() => void) | null>(null);
   const tripId = query.get('trip');
   const inbox = query.get('view') === 'incidents';
 
@@ -390,55 +400,95 @@ export default function TripMonitoringPage() {
   useEffect(() => { setData(null); setDetail(null); setEvents(null); setPod(null); setIncidentTrip(undefined); }, [queryKey, branchId, eventPage]);
 
   useEffect(() => {
-    let disposed = false; let timer: ReturnType<typeof setTimeout>; let failures = 0;
-    const seq = ++sequence.current;
     if (inbox && !tripId) { setBusy(false); setError(undefined); return; }
+    const request = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let failures = 0;
+    let running = false;
+    let pending = false;
+    let lastList: MonitoringPage | undefined;
+    let lastListKey: string | undefined;
     setError(undefined);
-    const load = async () => {
-      setBusy(true);
+    const load = async (foreground = false) => {
+      if (request.signal.aborted) return;
+      if (running) { pending = true; return; }
+      clearTimeout(timer);
+      running = true;
+      if (foreground) setBusy(true);
       try {
         if (tripId) {
           const [nextDetail, nextEvents] = await Promise.all([monitoringApi.detail(tripId), monitoringApi.events(tripId, eventPage)]);
-          if (disposed || seq !== sequence.current) return;
+          if (request.signal.aborted) return;
           if (nextDetail.version !== nextEvents.version) throw new Error('Contract: dữ liệu đang thay đổi, hãy tải lại');
           setDetail(current => !current || nextDetail.version >= current.version ? nextDetail : current); setEvents(nextEvents);
           setSubscriptionBranch(nextDetail.managingBranch?.id);
         } else {
           const filters = new URLSearchParams(queryKey);
           const params = Object.fromEntries(monitoringFilterKeys.map(key => [key, filters.get(key) ?? undefined]));
-          const next = await monitoringApi.list({ ...params, branchId, pageSize: 20 });
-          if (disposed || seq !== sequence.current) return;
-          setData(next);
+          const next = await monitoringApi.list({ ...params, branchId, pageSize: 20 }, request.signal);
+          if (request.signal.aborted) return;
+          const snapshotKey = listSnapshotKey(next);
+          if (foreground || snapshotKey !== lastListKey) setData(next);
+          lastList = next;
+          lastListKey = snapshotKey;
         }
         setError(undefined); failures = 0;
       } catch (e) {
-        if (!disposed && seq === sequence.current) { setError(errorMessage(e)); setDetail(null); setData(null); setEvents(null); setPod(null); failures++; }
+        if (request.signal.aborted) return;
+        if (axios.isCancel(e)) {
+          // Auth can abort in-flight requests even if this page's own scope is unchanged.
+          pending = true;
+          return;
+        }
+        failures++;
+        const transient = axios.isAxiosError(e) && (!e.response || e.response.status >= 500 || e.response.status === 429);
+        if (lastList && !foreground && transient) {
+          setError(`Đang hiển thị danh sách lần tải trước. ${errorMessage(e)}`);
+        } else {
+          lastList = undefined;
+          lastListKey = undefined;
+          setError(errorMessage(e)); setDetail(null); setData(null); setEvents(null); setPod(null);
+        }
       } finally {
-        if (!disposed && seq === sequence.current) { setBusy(false); timer = setTimeout(() => void load(), Math.min(60000, 15000 * 2 ** failures)); }
+        running = false;
+        if (!request.signal.aborted) {
+          if (foreground) setBusy(false);
+          const pollDelay = failures ? Math.min(idleListPollMs, monitorPollMs * 2 ** failures)
+            : lastList?.total === 0 ? idleListPollMs : monitorPollMs;
+          const delay = pending && !failures ? 200 : pollDelay;
+          pending = false;
+          timer = setTimeout(() => void load(), delay);
+        }
       }
     };
-    void load();
-    return () => { disposed = true; clearTimeout(timer); };
+    // Socket updates and polling share one request and at most one trailing refresh.
+    if (!tripId) refreshList.current = () => void load();
+    void load(true);
+    return () => { request.abort(); clearTimeout(timer); refreshList.current = null; };
   }, [tripId, queryKey, branchId, eventPage, refresh, inbox]);
 
   useEffect(() => {
     const socket = getRealtimeSocket(); if (!socket) return;
     const activeBranch = branchId || (tripId ? subscriptionBranch : undefined);
     let disposed = false;
+    const sync = () => {
+      if (refreshList.current) refreshList.current();
+      else setRefresh(x => x + 1);
+    };
     const join = () => {
       setConnected(false);
-      if (!activeBranch) { setRefresh(x => x + 1); return; }
+      if (!activeBranch) { sync(); return; }
       socket.timeout(5000).emit('join:branch', activeBranch, (err: Error | null, response: unknown) => {
         if (disposed) return;
         const ok = !err && !!response && typeof response === 'object' && 'ok' in response && response.ok === true;
-        setConnected(ok); setRefresh(x => x + 1);
+        setConnected(ok); sync();
       });
     };
     let debounce: ReturnType<typeof setTimeout>;
     const changed = (payload: unknown) => {
       if (!payload || typeof payload !== 'object' || !('id' in payload) || !('version' in payload) || typeof payload.version !== 'number') return;
       if (tripId && payload.id !== tripId) return;
-      clearTimeout(debounce); debounce = setTimeout(() => { setPod(null); setRefresh(x => x + 1); }, 200);
+      clearTimeout(debounce); debounce = setTimeout(() => { setPod(null); sync(); }, 200);
     };
     const offline = () => setConnected(false);
     const revoked = () => { setConnected(false); setPod(null); setDetail(null); setData(null); setEvents(null); setRefresh(x => x + 1); };
@@ -473,14 +523,14 @@ export default function TripMonitoringPage() {
     { id: 'trip-monitor-events', label: 'Lịch sử' },
   ];
   const columns: TableColumnsType<MonitoringRow> = [
-    { title: 'Chuyến / chi nhánh', key: 'trip', width: '22%', render: (_, row) => <div className="trip-monitor-cell">
+    { title: 'Chuyến / chi nhánh', key: 'trip', width: dispatcher ? '19%' : '22%', render: (_, row) => <div className="trip-monitor-cell">
       <Button type="link" size="small" className="trip-monitor-trip-link" title={row.tripNumber} onClick={() => navigate('trip', row.id)}>
         <span>{row.tripNumber}</span><RightOutlined aria-hidden="true" />
       </Button>
       {!dispatcher && <TripWarnings row={row} />}
       <span className="trip-monitor-secondary" title={row.managingBranch?.name}>{row.managingBranch?.name || 'Chưa có chi nhánh'}</span>
     </div> },
-    { title: 'Xe / tài xế', key: 'resources', width: '17%', render: (_, row) => <div className="trip-monitor-cell">
+    { title: 'Xe / tài xế', key: 'resources', width: dispatcher ? '15%' : '17%', render: (_, row) => <div className="trip-monitor-cell">
       <strong>{row.vehicle.plateNumber}</strong>
       {row.assignments.length ? row.assignments.map(assignment => <div key={assignment.id} className="trip-monitor-secondary">
         {assignment.driver.fullName}{' '}<span className="trip-monitor-assignment-state">· {status(assignment.status)}</span>
@@ -495,15 +545,15 @@ export default function TripMonitoringPage() {
           </div>}
       </div>) : <span className="trip-monitor-secondary">Chưa phân công</span>}
     </div> },
-    { title: 'Trạng thái', dataIndex: 'status', width: '12%', render: (value: string) => <TripStatus value={value} /> },
-    { title: 'Kế hoạch', key: 'planned', width: '13%', render: (_, row) => <TimeCell start={row.plannedStartTime} end={row.plannedEndTime} /> },
-    { title: 'Thực tế', key: 'actual', width: '13%', render: (_, row) => <TimeCell start={row.actualStartTime} end={row.actualEndTime} /> },
-    { title: 'Tiến độ', key: 'progress', width: '13%', render: (_, row) => <div className="trip-monitor-cell trip-monitor-progress">
+    { title: 'Trạng thái', dataIndex: 'status', width: dispatcher ? '11%' : '12%', render: (value: string) => <TripStatus value={value} /> },
+    { title: 'Kế hoạch', key: 'planned', width: dispatcher ? '11%' : '13%', render: (_, row) => <TimeCell start={row.plannedStartTime} end={row.plannedEndTime} /> },
+    { title: 'Thực tế', key: 'actual', width: dispatcher ? '11%' : '13%', render: (_, row) => <TimeCell start={row.actualStartTime} end={row.actualEndTime} /> },
+    { title: 'Tiến độ', key: 'progress', width: dispatcher ? '11%' : '13%', render: (_, row) => <div className="trip-monitor-cell trip-monitor-progress">
       <span><strong>{row.completedStopCount}/{row.stopCount}</strong> điểm hoàn tất</span>
       {row.stopCount > 0 && <progress aria-label="Điểm dừng hoàn tất" max={row.stopCount} value={row.completedStopCount} />}
       <span className="trip-monitor-secondary" title="Số kiện đã giao, mỗi kiện chỉ đếm một lần">Đã giao {row.deliveredCount}/{row.packageCount} kiện</span>
     </div> },
-    ...(dispatcher ? [{ title: 'Sự cố phát sinh', key: 'driver-incidents', width: 150,
+    ...(dispatcher ? [{ title: 'Sự cố phát sinh', key: 'driver-incidents', width: '13%',
       render: (_: unknown, row: MonitoringRow) => <div className="trip-monitor-cell">
         <TripWarnings row={row} actions={row.managingBranch && canRespond(row.managingBranch.id) &&
           <GpsActions health={row.gpsHealth} tripId={row.id} reload={refreshReports} />} />
@@ -512,7 +562,7 @@ export default function TripMonitoringPage() {
         {!(row.gpsHealth ? !['OK','INACTIVE'].includes(row.gpsHealth.level) : gpsWarning(row.gpsStatus)) && !row.activeReportCount && !row.pendingDriverIncidentCount && '—'}
       </div>,
     }] : []),
-    { title: 'Cập nhật', dataIndex: 'updatedAt', width: '10%', render: (value: string) => <TimeCell start={value} /> },
+    { title: 'Cập nhật', dataIndex: 'updatedAt', render: (value: string) => <TimeCell start={value} /> },
   ];
   return <main id="main-content" className="tms-page trip-monitor">
     {incidentTrip && canConfirmIncident(incidentTrip) && <TripDriverIncidents key={incidentTrip.id}
@@ -528,7 +578,7 @@ export default function TripMonitoringPage() {
         <Button icon={<ReloadOutlined aria-hidden="true" />} onClick={() => setRefresh(x => x + 1)} loading={busy}>Tải lại</Button>
       </div>
     </header>
-    {error && <Alert className="trip-monitor-error" type="error" showIcon message={error} action={<Button onClick={() => setRefresh(x => x + 1)}>Thử lại</Button>} />}
+    {error && <Alert className="trip-monitor-error" type={data ? 'warning' : 'error'} showIcon message={error} action={<Button onClick={() => setRefresh(x => x + 1)}>Thử lại</Button>} />}
     {!tripId && <nav className="report-tabs" aria-label="Nội dung giám sát">
       <button aria-pressed={!inbox} onClick={() => navigate('view')}>Danh sách chuyến</button>
       <button aria-pressed={inbox} onClick={() => navigate('view', 'incidents')}>Sự cố trong chuyến
@@ -571,13 +621,14 @@ export default function TripMonitoringPage() {
         </>}
       </div>
       <Table className="trip-monitor-table" rowKey="id" size="middle" tableLayout="fixed" dataSource={data?.items ?? []} columns={columns}
-        scroll={{ x: 965 }} loading={busy && !data} locale={{ emptyText: !data && (!error || busy)
+        loading={busy && !data} locale={{ emptyText: !data && (!error || busy)
           ? <Typography.Text type="secondary" role="status">Đang tải danh sách chuyến…</Typography.Text>
-          : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={error ? 'Chưa tải được danh sách chuyến'
+          : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={error && !data ? 'Chưa tải được danh sách chuyến'
             : filtersActive ? 'Không tìm thấy chuyến phù hợp' : 'Chưa có chuyến trong phạm vi này'} /> }}
         pagination={data && data.total > data.pageSize ? { current: data.page, pageSize: data.pageSize, total: data.total, showSizeChanger: false, onChange: page => navigate('page', String(page)) } : false} />
       {data && <footer className="trip-monitor-list-footer">
-        <span>Thời gian theo giờ Việt Nam</span><span>Tải dữ liệu lúc {time(data.fetchedAt)}</span>
+        <span>Thời gian theo giờ Việt Nam</span>
+        <span>Dữ liệu đang hiển thị từ <time dateTime={data.fetchedAt}>{time(data.fetchedAt)}</time></span>
       </footer>}
     </section>}
     {tripId && busy && !detail && <Spin aria-label="Đang tải chuyến" />}

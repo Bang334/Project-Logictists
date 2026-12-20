@@ -18,6 +18,25 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 const BRANCH_STORAGE_KEY = 'tms_branch_id';
 
+function accessScopeKey(profile: User): string {
+  return JSON.stringify({
+    id: profile.id,
+    role: profile.role,
+    companyScope: profile.companyScope,
+    locationId: profile.locationId ?? null,
+    branches: profile.branches.map(branch => branch.id).sort(),
+    warehouses: [...(profile.warehouseIds ?? [])].sort(),
+    permissions: [...profile.permissions].sort(),
+    grants: profile.grants.map(grant => JSON.stringify([
+      grant.role,
+      grant.scopeType,
+      grant.branchId,
+      grant.locationId ?? null,
+      [...grant.permissions].sort(),
+    ])).sort(),
+  });
+}
+
 async function fetchSession() {
   if (typeof authApi.refresh === 'function') {
     try {
@@ -53,16 +72,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setToken(null); setUser(null); userRef.current = null; setBranch(undefined); branchRef.current = undefined; setLoading(false);
   }, [invalidate]);
   const acceptProfile = useCallback((profile: User, accessToken?: string) => {
-    const firstProfile = userRef.current === null;
-    if (JSON.stringify(userRef.current) !== JSON.stringify(profile)) invalidate();
-    userRef.current = profile; setUser(profile);
-    const savedBranch = firstProfile ? sessionStorage.getItem(`tms_branch:${profile.id}`) : null;
-    let next = firstProfile && savedBranch ? (savedBranch === 'ALL' ? undefined : savedBranch) : branchRef.current;
+    const previous = userRef.current;
+    const savedBranch = !previous ? sessionStorage.getItem(`tms_branch:${profile.id}`) : null;
+    let next = savedBranch ? (savedBranch === 'ALL' ? undefined : savedBranch) : branchRef.current;
     if (next && !profile.branches.some(b => b.id === next)) {
       sessionStorage.removeItem(`tms_branch:${profile.id}`);
       clear(); setError('Chi nhánh đang chọn không còn được cấp. Vui lòng đăng nhập lại và chọn phạm vi hợp lệ.'); return;
     }
     if (!next && !profile.companyScope && profile.branches.length === 1) next = profile.branches[0].id;
+    // A session refresh can return the same access in a different order.
+    if (!previous || accessScopeKey(previous) !== accessScopeKey(profile) || next !== branchRef.current) invalidate();
+    userRef.current = profile; setUser(profile);
     branchRef.current = next; setBranch(next);
     sessionStorage.setItem(`tms_branch:${profile.id}`, next || 'ALL');
     if (next) sessionStorage.setItem(BRANCH_STORAGE_KEY, next);

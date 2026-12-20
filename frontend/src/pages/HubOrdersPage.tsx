@@ -155,19 +155,23 @@ export default function HubOrdersPage() {
           {!cancelled && o.packageDataStatus === 'INTAKE_REVIEW' && <Tag color="orange">Chờ đối soát kiện</Tag>}
           {o.hubCancellationPending && <Tag color="orange">Chờ kho nhận lại kiện</Tag>}
           {!cancelled && <Tag color={o.reviewStatus === 'APPROVED' ? 'green' : 'orange'}>{o.reviewStatus ? reviewLabels[o.reviewStatus] : 'Bản nháp'}</Tag>}
-          {!cancelled && o.hubIntakeReview && <Tag color="gold">{intakeLabels[o.hubIntakeReview.state]}</Tag>}
+          {!cancelled && o.hubIntakeReview && <Tag color="gold">{
+            o.hubIntakeReview.missingPackageIds.length > 0 && ['AWAITING_QUOTE', 'AWAITING_CUSTOMER'].includes(o.hubIntakeReview.state)
+              ? 'Thiếu kiện · Chờ khách chọn bổ sung hoặc hủy' : intakeLabels[o.hubIntakeReview.state]
+          }</Tag>}
           {o.reviewNote && <div>{o.reviewNote}</div>}
         </>;
       } },
       { title: 'Kiện', render: (_, o) => <>{o.totalPackages} kiện · {o.totalWeightKg} kg</> },
       ...(!ready ? [{ title: 'Thanh toán', render: (_: unknown, order: HubOrder | HubReadyOrder) =>
-        'packages' in order || order.hubEstimatedAmountVnd == null ? '—' : order.hubPaidAt
+        'packages' in order || (order.hubEstimatedAmountVnd == null && order.hubFinalAmountVnd == null) ? '—' : order.hubPaidAt
           ? <Tag color="green">Đã thanh toán</Tag>
           : order.status === 'CONFIRMED' && <Tag color="orange">{order.hubFinalAmountVnd != null || order.hubIntakeReview?.state === 'ACCEPTED' ? 'Chờ kho xác nhận thanh toán' : 'Chờ bill cuối'}</Tag> }] : []),
       { title: 'Thao tác', render: (_, o) => 'packages' in o ? <Button onClick={() => setReadyDetail(o)}>Thông tin ghép chuyến</Button> : <Space wrap>
         <Button onClick={() => { void hubApi.order(o.id).then(setDetail).catch(() => { void message.error('Không đọc được yêu cầu trong phạm vi hiện tại'); }); }}>Chi tiết</Button>
         {o.hubRelayLocationId && <Button onClick={() => setTrackingRelay(o)}>Hành trình trung chuyển</Button>}
-        {!o.hubAutomaticFreight && o.hubIntakeReview && ['AWAITING_QUOTE', 'AWAITING_CUSTOMER', 'AWAITING_FINAL_QUOTE', 'AWAITING_FINAL_CUSTOMER'].includes(o.hubIntakeReview.state) &&
+        {!o.hubAutomaticFreight && o.hubIntakeReview && !o.hubIntakeReview.damagedCount && !o.hubIntakeReview.missingPackageIds.length &&
+          ['AWAITING_QUOTE', 'AWAITING_CUSTOMER', 'AWAITING_FINAL_QUOTE', 'AWAITING_FINAL_CUSTOMER'].includes(o.hubIntakeReview.state) &&
           canWrite(o) && user?.grants.some(g => g.role === 'TRANSPORT_DISPATCHER' && g.branchId === o.branchId) &&
           <Button onClick={() => { mutation.clearError(); quoteForm.resetFields(); quoteForm.setFieldsValue({ amountVnd: o.hubIntakeReview?.amountVnd ?? undefined }); setQuoting(o); }}>Gửi cước đối soát</Button>}
         {canWrite(o) && o.status === 'DRAFT' && <>

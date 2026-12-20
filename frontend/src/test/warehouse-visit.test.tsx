@@ -9,7 +9,7 @@ import type { Warehouse, WarehouseStop } from '../types/hub';
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { id: 'warehouse-user' } }) }));
 vi.mock('../api/hub', async importOriginal => ({
   ...await importOriginal<typeof import('../api/hub')>(),
-  hubApi: { stops: vi.fn(), load: vi.fn(), destinationOrders: vi.fn(), destinationOrder: vi.fn() },
+  hubApi: { stops: vi.fn(), load: vi.fn(), destinationOrders: vi.fn(), destinationOrder: vi.fn(), confirmDestinationCollection: vi.fn() },
 }));
 
 beforeEach(() => {
@@ -22,7 +22,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstub
 it.each([undefined, 'temporary'] as const)('lists warehouse orders in view %s and expands their packages', async view => {
   const number = 'HUB-DESTINATION-TEST';
   const list = vi.mocked(hubApi.destinationOrders).mockResolvedValue({ page: 1, pageSize: 25, total: 1,
-    items: [{ orderNumber: number, expectedCount: 2, custodyCount: 1 }] });
+    items: [{ orderNumber: number, expectedCount: 2, custodyCount: 1, collection: undefined }] });
   const detail = vi.mocked(hubApi.destinationOrder).mockClear().mockResolvedValue(parseWarehouseDestinationOrder({
     role: view ? 'TEMPORARY' : 'DESTINATION', state: 'INCOMPLETE', orderNumber: number, expectedCount: 2, receivedCount: 1, custodyCount: 1,
     packages: [
@@ -44,6 +44,24 @@ it.each([undefined, 'temporary'] as const)('lists warehouse orders in view %s an
   expect(onFindTrip).toHaveBeenCalledWith('PKG-MISSING');
   fireEvent.click(expand);
   expect(screen.queryByText('PKG-HERE')).not.toBeInTheDocument();
+}, 45000);
+
+it('confirms collection only for the eligible destination order and reloads the list', async () => {
+  const waiting = { orderNumber: 'HUB-WAITING', expectedCount: 2, custodyCount: 1, collection: undefined };
+  const eligible = { orderNumber: 'HUB-COLLECTION', expectedCount: 2, custodyCount: 2, collection: { orderId: 'order', version: 4 } };
+  vi.mocked(hubApi.destinationOrders)
+    .mockResolvedValueOnce({ page: 1, pageSize: 25, total: 2, items: [waiting, eligible] })
+    .mockResolvedValue({ page: 1, pageSize: 25, total: 1, items: [waiting] });
+  const onCollected = vi.fn();
+  vi.mocked(hubApi.confirmDestinationCollection).mockResolvedValue({} as Awaited<ReturnType<typeof hubApi.confirmDestinationCollection>>);
+  render(<App><WarehouseDestinationLookup warehouse={{ id: 'A' } as Warehouse} revision={0} onFindTrip={vi.fn()} onCollected={onCollected} /></App>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Xác nhận khách đã lấy hàng' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Xác nhận$/ }));
+  expect(await screen.findByText('Đã xác nhận khách lấy hàng')).toBeInTheDocument();
+  expect(screen.queryByText('HUB-COLLECTION')).not.toBeInTheDocument();
+  expect(screen.getByText('HUB-WAITING')).toBeInTheDocument();
+  expect(hubApi.confirmDestinationCollection).toHaveBeenCalledWith('A', 'order', 4, expect.any(String));
+  expect(onCollected).toHaveBeenCalledOnce();
 }, 45000);
 
 it('uses the prefilled package code and sends a cleared search to the warehouse API', async () => {

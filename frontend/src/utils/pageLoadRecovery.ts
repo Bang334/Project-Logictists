@@ -5,12 +5,14 @@ const assetLoadFailure = /Failed to fetch dynamically imported module|Importing 
 type PageLoadBrowser = {
   navigator: Pick<Navigator, 'onLine'>;
   sessionStorage: Pick<Storage, 'getItem' | 'setItem'>;
-  location: Pick<Location, 'reload'>;
+  location: Pick<Location, 'pathname' | 'reload'>;
 };
 
 export function recoverPageLoad(event: Event, browser: PageLoadBrowser = window) {
   const error = (event as Event & { payload?: unknown }).payload;
   if (!(error instanceof Error) || !assetLoadFailure.test(error.message) || !browser.navigator.onLine) return;
+  // Keep monitoring in the current document. The page boundary offers a manual retry.
+  if (browser.location.pathname === '/trips') return;
 
   try {
     const previous = browser.sessionStorage.getItem(reloadKey);

@@ -104,6 +104,8 @@ export const hubApi = {
   },
   intakeInvoices: async (id: string, page: number) =>
     parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/intake-invoices`, warehousePageRequest(page))).data, parseIntakeInvoice),
+  acceptRemainingSourceIntake: (id: string, orderId: string, body: { version: number; acceptedAmountVnd: number }, key: string) =>
+    apiClient.post<unknown>(`/warehouses/${id}/inbound-orders/${orderId}/accept-remaining`, body, command(key)),
   cancelSourceIntake: (id: string, orderId: string, body: { version: number; reason: string }, key: string) =>
     apiClient.post<unknown>(`/warehouses/${id}/inbound-orders/${orderId}/cancel`, body, command(key)),
   confirmIntakePayment: async (id: string, orderId: string, body: { version: number; amountVnd: number }, key: string) =>
@@ -117,6 +119,8 @@ export const hubApi = {
       ...request, params: { ...request.params, orderNumber, view },
     })).data, parseWarehouseDestinationOrderRow);
   },
+  confirmDestinationCollection: (id: string, orderId: string, version: number, key: string) =>
+    apiClient.post<unknown>(`/warehouses/${id}/destination-orders/${orderId}/confirm-collection`, { version }, command(key)),
   stops: async (id: string, page = 1, packageCode?: string) => {
     const request = warehousePageRequest(page);
     return parseHubPage((await apiClient.get<unknown>(`/warehouses/${id}/stops`, {

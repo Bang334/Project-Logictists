@@ -33,7 +33,10 @@ export const newDispatchOrderWhere: Prisma.OrderWhereInput = {
     { NOT: hubOrderWhere, StopTask: { none: {} }, stops: { none: { tasks: { some: {} } } },
       items: { none: { OR: [{ allocations: { some: {} } }, { packages: { some: packageHistory } }] } } },
     { reviewStatus: 'APPROVED', serviceConfirmedAt: { not: null },
-      OR: [{ hubEstimatedAmountVnd: null }, { hubPaidAt: { not: null } }],
+      OR: [
+        { hubPaidAt: { not: null } },
+        { hubEstimatedAmountVnd: null, OR: [{ hubFinalAmountVnd: null }, { hubFinalAmountVnd: { lte: 0 } }] },
+      ],
       StopTask: { none: { OR: [{ cancelledAt: null }, { tripStop: { trip: { status: { not: 'CANCELLED' } } } }] } },
       stops: { none: { tasks: { some: { cancelledAt: null } } } },
       items: { none: { OR: [{ allocations: { some: { OR: [{ releasedAt: null }, { trip: { status: { not: 'CANCELLED' } } }] } } }, { packages: { some: { OR: [

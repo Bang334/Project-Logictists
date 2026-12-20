@@ -213,6 +213,43 @@ test('warehouse staff marks the assigned warehouse full and confirms a quoted bi
   await expect(page.getByText('Đã thanh toán', { exact: true })).toBeVisible();
 });
 
+test('warehouse records customer consent for sound packages before payment', async ({ page }) => {
+  await fixture(page, true);
+  let accepted = false;
+  let paid = false;
+  await page.route(`**/warehouses/${sourceId}/inbound-orders?**`, route => {
+    const pending = { id: orderId, orderNumber: 'HUB-DAMAGED', customer, packages: [], handoffStep: 'DAMAGE_REVIEW',
+      damageReview: { version: 8, packages: [{ id: packageId, packageCode: 'PKG-DAMAGED' }],
+        shippableCount: 2, missingCount: 0, amountVnd: 120000 } };
+    const items = paid ? [] : [accepted
+      ? { ...pending, handoffStep: 'PAY', damageReview: undefined, payment: { version: 9, amountVnd: 120000 } }
+      : pending];
+    return route.fulfill({ json: { items, total: items.length, page: 1, pageSize: 25 } });
+  });
+  await page.route(`**/warehouses/${sourceId}/inbound-orders/${orderId}/accept-remaining`, route => {
+    expect(route.request().headers()['idempotency-key']).toBeTruthy();
+    expect(route.request().postDataJSON()).toEqual({ version: 8, acceptedAmountVnd: 120000 });
+    accepted = true;
+    return route.fulfill({ status: 201, json: { id: orderId, version: 9, status: 'CONFIRMED', amountVnd: 120000 } });
+  });
+  await page.route(`**/warehouses/${sourceId}/intake-bills/${orderId}/confirm-payment`, route => {
+    expect(route.request().postDataJSON()).toEqual({ version: 9, amountVnd: 120000 });
+    paid = true;
+    return route.fulfill({ status: 201, json: { id: orderId, version: 10, amountVnd: 120000 } });
+  });
+  await page.goto('/warehouses');
+  const row = page.getByRole('row').filter({ hasText: 'HUB-DAMAGED' });
+  await expect(row.getByText('1 kiện hư hỏng · 2 kiện đủ điều kiện')).toBeVisible();
+  await expect(row.getByRole('button', { name: 'Xác nhận thanh toán' })).toHaveCount(0);
+  await expect(row.getByRole('button', { name: 'Từ chối do hư hỏng nặng' })).toHaveCount(0);
+  await row.getByRole('button', { name: 'Đồng ý gửi các kiện còn lại' }).click();
+  await page.getByRole('button', { name: 'Ghi nhận khách đồng ý' }).click();
+  await expect(row.getByText('Chờ kho thu tiền')).toBeVisible();
+  await row.getByRole('button', { name: 'Xác nhận thanh toán' }).click();
+  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+  await expect(row).toHaveCount(0);
+});
+
 test('warehouse cancels declined freight and records the physical return', async ({ page }) => {
   await fixture(page, true);
   let version = 7;
@@ -406,14 +443,14 @@ test('dispatcher sends a concrete warehouse intake quote using the current order
     pickupServiceDurationMinutes: 10, deliveryServiceDurationMinutes: 10,
     items: [{ description: 'Hàng mẫu', packageType: 'CARTON', packages: [{ lengthMm: 100, widthMm: 100, heightMm: 100, weightG: '1000' }] }] });
   let current: HubOrder = { ...base, status: 'CONFIRMED', reviewStatus: 'APPROVED', version: 4, packageDataStatus: 'INTAKE_REVIEW', hubIntakeReview: {
-    state: 'AWAITING_QUOTE', declaredCount: 2, receivedCount: 1, damagedCount: 0,
-    priorAmountVnd: '200000', amountVnd: null, missingPackageIds: [packageId], extraPackageIds: [],
+    state: 'AWAITING_FINAL_QUOTE', declaredCount: 2, receivedCount: 2, damagedCount: 0,
+    priorAmountVnd: '200000', amountVnd: null, missingPackageIds: [], extraPackageIds: [],
   } };
   await page.route('**/hub/orders?**', route => route.fulfill({ json: { items: [current], total: 1, page: 1, pageSize: 25 } }));
   await page.route(`**/hub/orders/${orderId}/intake/quote`, route => {
     expect(route.request().postDataJSON()).toEqual({ version: 4, amountVnd: 125000 });
     expect(route.request().headers()['idempotency-key']).toBeTruthy();
-    current = { ...current, version: 5, hubIntakeReview: { ...current.hubIntakeReview!, state: 'AWAITING_CUSTOMER', amountVnd: 125000 } };
+    current = { ...current, version: 5, hubIntakeReview: { ...current.hubIntakeReview!, state: 'AWAITING_FINAL_CUSTOMER', amountVnd: 125000 } };
     return route.fulfill({ status: 201, json: current });
   });
   await page.goto('/hub-orders');
@@ -421,11 +458,16 @@ test('dispatcher sends a concrete warehouse intake quote using the current order
   await expect(page.getByRole('button', { name: 'Thông tin ghép chuyến' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Gửi cước đối soát', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByText(/Đã nhận 1\/2 kiện/)).toBeVisible();
+  await expect(dialog.getByText(/Đã nhận 2\/2 kiện/)).toBeVisible();
   await dialog.getByRole('spinbutton', { name: 'Tổng cước khách phải trả (VND)' }).fill('125000');
   await dialog.getByRole('button', { name: 'Gửi cước', exact: true }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByText('Chờ khách xử lý chênh lệch', { exact: true })).toBeVisible();
+  await expect(page.getByText('Chờ khách xác nhận cước cuối', { exact: true })).toBeVisible();
+  current = { ...current, version: 6, hubIntakeReview: { ...current.hubIntakeReview!, state: 'AWAITING_CUSTOMER',
+    receivedCount: 1, amountVnd: null, missingPackageIds: [packageId] } };
+  await page.reload();
+  await expect(page.getByText('Thiếu kiện · Chờ khách chọn bổ sung hoặc hủy', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Gửi cước đối soát', exact: true })).toHaveCount(0);
 });
 
 async function fixture(page: Page, warehouseRole: boolean, admin = false, lead = false, warehouseLookupGrant = false) {
@@ -642,10 +684,171 @@ test('loads an old monitoring URL with its supported filters only', async ({ pag
   });
   await page.goto('/trips?tab=history&status=PLANNED&page=2');
   await expect(page.getByRole('table')).toBeVisible();
-  expect(queries[0]).toEqual({ status: 'PLANNED', page: '2', pageSize: '20', branchId });
+  await expect.poll(() => queries[0]).toEqual({ status: 'PLANNED', page: '2', pageSize: '20', branchId });
   await page.getByRole('button', { name: 'Tải lại', exact: true }).click();
   await expect.poll(() => queries.length).toBeGreaterThanOrEqual(2);
   expect(queries.every(query => query.tab === undefined && query.status === 'PLANNED')).toBe(true);
+});
+
+test('monitoring only scrolls the dispatcher table when the columns cannot fit', async ({ page }) => {
+  await fixture(page, false);
+  await page.route(url => url.pathname === '/trip-monitoring', route => route.fulfill({
+    json: { fetchedAt: '2026-12-01T00:00:00Z', items: [], total: 0, page: 1, pageSize: 20 },
+  }));
+  await page.goto('/trips');
+  await expect(page.locator('.trip-monitor-list-footer')).toBeVisible();
+  const table = page.locator('.trip-monitor-table');
+  const content = table.locator('.ant-table-content');
+  const search = page.getByPlaceholder('Tìm mã chuyến, biển số, tài xế');
+  await search.fill('Đang nhập');
+
+  for (const width of [1396, 1406, 1920, 1000, 1396]) {
+    await page.setViewportSize({ width, height: 760 });
+    await expect(content).toHaveCSS('overflow-x', width === 1000 ? 'auto' : 'visible');
+    await expect.poll(() => content.evaluate(element => element.scrollWidth > element.clientWidth + 1))
+      .toBe(width === 1000);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth))
+      .toBeLessThanOrEqual(1);
+    await expect(search).toHaveValue('Đang nhập');
+  }
+});
+
+test('monitoring refreshes in the background without resetting the dispatcher list', async ({ page }) => {
+  await fixture(page, false);
+  await page.clock.install();
+  let release = () => {};
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  const initialTime = '2026-12-01T00:00:00Z';
+  const recoveredTime = '2026-12-01T00:02:00Z';
+  await page.route(url => url.pathname === '/trip-monitoring', async route => {
+    calls++;
+    if (calls === 2) {
+      await pending;
+      return route.fulfill({ status: 503, json: { message: 'Tạm thời gián đoạn' } });
+    }
+    return route.fulfill({ json: { fetchedAt: calls === 1 ? initialTime : recoveredTime, items: [], total: 0, page: 1, pageSize: 20 } });
+  });
+  await page.goto('/trips');
+  const empty = page.getByText('Chưa có chuyến trong phạm vi này');
+  await expect(empty).toBeVisible();
+  const renderedTime = page.locator('.trip-monitor-list-footer time');
+  await expect(renderedTime).toHaveAttribute('datetime', initialTime);
+  const search = page.getByPlaceholder('Tìm mã chuyến, biển số, tài xế');
+  await search.fill('Đang nhập');
+  await page.getByRole('button', { name: 'Bộ lọc' }).click();
+  await search.focus();
+  await page.clock.fastForward(16000);
+  expect(calls).toBe(1);
+  await page.clock.fastForward(45000);
+  await expect.poll(() => calls).toBe(2);
+  try {
+    await expect(page.locator('.trip-monitor-actions .ant-btn-loading')).toHaveCount(0, { timeout: 1000 });
+    await expect(empty).toBeVisible();
+  } finally { release(); }
+  await expect(page.getByText(/Tạm thời gián đoạn/)).toBeVisible();
+  await expect(empty).toBeVisible();
+  await page.clock.fastForward(31000);
+  await expect.poll(() => calls).toBe(3);
+  await expect(page.getByText(/Tạm thời gián đoạn/)).toHaveCount(0);
+  await expect(renderedTime).toHaveAttribute('datetime', initialTime);
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('Đang nhập');
+  await expect(page.getByRole('combobox', { name: 'Lọc tài xế' })).toBeVisible();
+  await page.getByRole('button', { name: 'Tải lại', exact: true }).click();
+  await expect(renderedTime).toHaveAttribute('datetime', recoveredTime);
+});
+
+test('monitoring coalesces trip events while a list request is pending and clears revoked data', async ({ page }) => {
+  await fixture(page, false);
+  let send: ((event: string) => void) | undefined;
+  await page.routeWebSocket('wss://hub-api.test/socket.io/**', socket => {
+    socket.send('0{"sid":"qa-engine","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}');
+    socket.onMessage(raw => {
+      if (typeof raw !== 'string') return;
+      if (raw.startsWith('40')) socket.send('40{"sid":"qa-monitoring"}');
+      const join = /^42(\d+)\["join:branch"/.exec(raw);
+      if (join) {
+        send = event => socket.send('42' + JSON.stringify([event, { id: 'trip', version: 2 }]));
+        socket.send(`43${join[1]}[{"ok":true}]`);
+      }
+    });
+  });
+  let calls = 0;
+  let release = () => {};
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route(url => url.pathname === '/trip-monitoring', async route => {
+    const call = ++calls;
+    if (call === 1) await pending;
+    if (call > 2) return route.fulfill({ status: 403, json: { message: 'Đã thu hồi quyền' } });
+    return route.fulfill({ json: { fetchedAt: '2026-12-01T00:00:00Z', items: [], total: 0,
+      activeReportTotal: call, page: 1, pageSize: 20 } });
+  });
+  await page.goto('/trips?status=PLANNED');
+  await expect(page.getByText('Đã kết nối cập nhật')).toBeVisible();
+  await expect.poll(() => calls).toBe(1);
+  send?.('trip:updated');
+  send?.('trip:updated');
+  // Hold the first response beyond the socket debounce interval.
+  await page.waitForTimeout(400);
+  expect(calls).toBe(1);
+  release();
+  await expect(page.getByText('2 chưa đóng')).toBeVisible();
+  await expect(page).toHaveURL(/status=PLANNED/);
+  send?.('scope:revoked');
+  await expect(page.getByText('Đã thu hồi quyền')).toBeVisible();
+  await expect(page.getByText('2 chưa đóng')).toHaveCount(0);
+});
+
+test('monitoring keeps dispatcher input through session refreshes that leave trip access unchanged', async ({ page }) => {
+  await fixture(page, false);
+  await page.clock.install();
+  let renewals = 0;
+  let tripAccess = true;
+  let customerAccess = false;
+  await page.route('**/auth/refresh', route => {
+    const renewal = ++renewals;
+    const permissions = !tripAccess ? ['orders.read'] : renewal % 2 === 0 ? ['trips.publish', 'trips.read'] : ['trips.read', 'trips.publish'];
+    if (customerAccess) permissions.push('customers.read');
+    const user = {
+      id: 'fixture-user', username: 'fixture', fullName: 'Tài khoản kiểm thử', role: 'DISPATCHER', companyScope: false,
+      branches: [{ id: branchId, code: 'HCM', name: 'Chi nhánh HCM' }], permissions,
+      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId, permissions }],
+    };
+    return route.fulfill({ json: { user, accessToken: `fixture-token-${renewal}` } });
+  });
+  await page.route(url => url.pathname === '/trip-monitoring', route => route.fulfill({ json: {
+    fetchedAt: '2026-12-01T00:00:00Z', items: [], total: 0, page: 1, pageSize: 20,
+  } }));
+  await page.goto('/trips');
+  await expect(page.getByText('Chưa có chuyến trong phạm vi này')).toBeVisible();
+  await page.getByRole('button', { name: 'Bộ lọc' }).click();
+  const search = page.getByRole('searchbox', { name: 'Tìm mã chuyến, biển số, tài xế' });
+  await search.fill('TRIP-đang nhập');
+
+  for (const trigger of [
+    () => page.evaluate(() => window.dispatchEvent(new Event('focus'))),
+    () => page.clock.fastForward(61_000),
+    () => {
+      customerAccess = true;
+      return page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    },
+    () => {
+      customerAccess = false;
+      return page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    },
+  ]) {
+    const nextRenewal = renewals + 1;
+    await trigger();
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('tms_token'))).toBe(`fixture-token-${nextRenewal}`);
+    await expect(search).toHaveValue('TRIP-đang nhập');
+    await expect(search).toBeFocused();
+    await expect(page.getByRole('combobox', { name: 'Lọc tài xế' })).toBeVisible();
+  }
+  tripAccess = false;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.getByText('Không có quyền truy cập trong phạm vi đang chọn')).toBeVisible();
+  await expect(search).toHaveCount(0);
 });
 
 test('monitoring distinguishes loading, empty and unavailable trip lists', async ({ page }) => {
@@ -667,6 +870,30 @@ test('monitoring distinguishes loading, empty and unavailable trip lists', async
   await page.getByRole('button', { name: 'Tải lại', exact: true }).click();
   await expect(page.getByText('Chưa tải được danh sách chuyến')).toBeVisible();
   await expect(page.getByText('Chưa có chuyến trong phạm vi này')).toHaveCount(0);
+});
+
+test('monitoring does not reload the document or fade out when a module preload fails', async ({ page }) => {
+  await fixture(page, false);
+  let documentRequests = 0;
+  page.on('request', request => {
+    if (request.resourceType() === 'document' && new URL(request.url()).pathname === '/trips') documentRequests++;
+  });
+  await page.route(url => url.pathname === '/trip-monitoring', route => route.fulfill({ json: {
+    fetchedAt: '2026-12-01T00:00:00Z', items: [], total: 0, page: 1, pageSize: 20,
+  } }));
+  await page.goto('/trips');
+  await expect(page.getByText('Chưa có chuyến trong phạm vi này')).toBeVisible();
+  await expect(page.locator('.trip-monitor')).toHaveCSS('animation-name', 'none');
+  const input = page.getByRole('searchbox', { name: 'Tìm mã chuyến, biển số, tài xế' });
+  await input.fill('TRIP-đang nhập');
+  await page.evaluate(() => {
+    window.dispatchEvent(Object.assign(new Event('vite:preloadError'), {
+      payload: new Error('Failed to fetch dynamically imported module: https://hub-ui.test/assets/TripMonitoringPage.js'),
+    }));
+  });
+  await expect(input).toHaveValue('TRIP-đang nhập');
+  await expect(input).toBeFocused();
+  expect(documentRequests).toBe(1);
 });
 
 test('refreshes a concurrent receipt edit without discarding local input or overwriting untouched fields', async ({ page }) => {

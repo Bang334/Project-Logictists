@@ -1176,6 +1176,8 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
           `/warehouses/${location.id}/destination-orders?pageSize=1&orderNumber=${encodeURIComponent(order.orderNumber.toLowerCase())}`,
           token, undefined, status, undefined, 'GET');
         const destinationLookup = () => call(lookupOrder(destination), destToken, undefined, 200, undefined, 'GET');
+        const collectionPath = location => `/warehouses/${location.id}/destination-orders/${order.id}/confirm-collection`;
+        const orderVersion = async () => (await db.order.findUniqueOrThrow({ where: { id: order.id } })).version;
         const packageCode = (await db.package.findUniqueOrThrow({ where: { id: packages[0].id } })).packageCode;
         const tripSearch = (location, code, token) => call(
           `/warehouses/${location.id}/stops?pageBy=trip&pageSize=1&packageCode=${encodeURIComponent(code)}`, token, undefined, 200, undefined, 'GET');
@@ -1187,6 +1189,7 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         assert.ok(draftLookup.packages.every(pkg => pkg.result === 'PENDING' && pkg.pendingReceipt));
         assert.deepEqual(await destinationList(destination, destToken), { total: 1, page: 1, pageSize: 1,
           items: [{ orderNumber: order.orderNumber, expectedCount: packages.length, custodyCount: 0 }] });
+        await call(collectionPath(destination), destToken, { version: await orderVersion() }, 409);
         assert.equal((await destinationList(source, sourceToken)).total, 0);
         await destinationList(destination, sourceToken, 404);
         assert.deepEqual(await call(lookupOrder(source), sourceToken, undefined, 200, undefined, 'GET'),
@@ -1234,6 +1237,32 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
         assert.equal(await db.package.count({ where: { id: { in: packages.map(pkg => pkg.id) }, status: 'DELIVERED',
           currentLocationId: destination.id, currentTripId: null } }), packages.length);
         assert.equal(await db.executionEvent.count({ where: { tripId: trip.id, eventType: 'TRIP_COMPLETED', actorUserId: driverAccount.id } }), 1);
+        const [{ collection }] = (await destinationList(destination, destToken)).items;
+        assert.deepEqual(collection, { orderId: order.id, version: await orderVersion() });
+        const body = { version: collection.version };
+        await call(collectionPath(destination), sourceToken, body, 404);
+        await call(collectionPath(source), sourceToken, body, 404);
+        await call(collectionPath(destination), dispatcher, body, 403);
+        const keys = [randomUUID(), randomUUID()];
+        const outcomes = await Promise.all(keys.map(key =>
+          call(collectionPath(destination), destToken, body, [201, 409], key)));
+        assert.deepEqual(outcomes.map(outcome => outcome.status).sort(), [201, 409]);
+        const winner = outcomes.findIndex(outcome => outcome.status === 201);
+        const collected = outcomes[winner].result;
+        const replay = await call(collectionPath(destination), destToken, body, 201, keys[winner]);
+        assert.deepEqual(collected, replay);
+        assert.equal(collected.version, collection.version + 1);
+        assert.ok(Date.parse(collected.collectedAt));
+        await call(collectionPath(destination), destToken, body, 409);
+        await call(collectionPath(destination), destToken, { version: collected.version }, 409);
+        assert.equal((await destinationList(destination, destToken)).total, 0);
+        await call(lookupOrder(destination), destToken, undefined, 404, undefined, 'GET');
+        assert.equal(await db.package.count({ where: { id: { in: packages.map(pkg => pkg.id) }, status: 'DELIVERED',
+          currentLocationId: null, currentTripId: null, releasedAt: new Date(collected.collectedAt) } }), packages.length);
+        assert.equal(await db.packageEvent.count({ where: { packageId: { in: packages.map(pkg => pkg.id) },
+          eventType: 'COLLECTED', locationId: destination.id, actorUserId: { not: null } } }), packages.length);
+        assert.equal(await db.orderEvent.count({ where: { orderId: order.id, eventType: 'HUB_DESTINATION_COLLECTED' } }), 1);
+        assert.equal((await db.warehouseReceipt.findUniqueOrThrow({ where: { id: receipt.id } })).status, 'CONFIRMED');
         return;
       }
       await acceptFixtureAssignment(trip.id);

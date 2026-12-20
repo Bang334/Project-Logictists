@@ -3,6 +3,7 @@ import { ConflictException } from '@nestjs/common';
 import { HubVehicleUseApproval, Prisma } from '@prisma/client';
 import { recoveryPackageReady, relayIntake, relayPackageReady, requireRelayWarehouse } from './hub-relay';
 import { currentHubRouteWhere } from './hub-service-routes';
+import { excludedSourcePackages } from './source-intake-damage';
 
 type VehicleGeometry = { heightCm: number; widthCm: number; rearDoorHeightMm: number | null; rearDoorWidthMm: number | null };
 
@@ -121,7 +122,7 @@ export function warehouseArrivalData(warehouse: WarehousePosition, observedAt: D
 export async function assertHubPlanningOrders(tx: Prisma.TransactionClient, ids: string[], status: 'READY' | 'ALLOCATED', tripId?: string,
   relayLeg?: 'INBOUND' | 'OUTBOUND', branchId?: string, partialRecovery = false) {
   const orders = await tx.order.findMany({ where: { id: { in: ids } }, include: { stops: true,
-    packages: { where: { NOT: { status: 'CANCELLED', orderItemId: null } } } } });
+    packages: { where: { NOT: excludedSourcePackages } } } });
   const hubs = orders.filter(isHubOrder);
   if (!hubs.length) return;
   if (hubs.length !== orders.length) throw new ConflictException('Không ghép luồng liên kho với luồng giao địa chỉ cũ.');
@@ -133,7 +134,7 @@ export async function assertHubPlanningOrders(tx: Prisma.TransactionClient, ids:
     orderId: { in: ids }, allocations: { some: { tripId, releasedAt: null } },
   } }) : null;
   for (const order of hubs) {
-    if (order.hubEstimatedAmountVnd != null && !order.hubPaidAt) {
+    if (!order.hubPaidAt && (order.hubEstimatedAmountVnd != null || (order.hubFinalAmountVnd ?? 0) > 0)) {
       throw new ConflictException({ code: 'HUB_WAREHOUSE_PAYMENT_REQUIRED', message: 'Kho chưa xác nhận thanh toán cho đơn liên kho.' });
     }
     const origin = order.stops.find(s => s.type === 'PICKUP')?.locationId;

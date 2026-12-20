@@ -6,7 +6,7 @@ import { HubExecutionService } from './hub-execution.service';
 import { HubBreakdownReport, HubIncidentCommand, HubIncidentQuery, HubIncidentsService } from './hub-incidents.service';
 import { ConfirmHubServiceDto, ConfirmWarehouseReceiptDto, CreateHubOrderDto, CreateServiceRouteDto, CreateWarehouseDto,
   CreateWarehouseReceiptDto, HubCancelDto, HubOrderQueryDto, HubPageDto, HubRouteQueryDto, HubTimestampDto, HubVehicleDoorDto, HubVersionDto, LoadWarehouseStopDto, ReviewHubOrderDto, UpdateHubOrderDto, UpdateServiceRouteDto, UpdateWarehouseDto, UpdateWarehouseReceiptDto, VehicleCheckInDto, WarehouseVehicleLookupDto, WarehouseVehiclesQueryDto, WarehouseStopsQueryDto, WarehouseReceiptsQueryDto } from './hub.dto';
-import { ConfirmWarehousePaymentDto, HubWarehouseQuoteDto, IntakeDecisionDto, IntakeQuoteDto, WarehouseDestinationOrderQueryDto, WarehouseDestinationOrdersQueryDto, WarehouseFreightTariffDto, WarehouseInboundQueryDto, WarehouseInventoryQueryDto, WarehouseQueryDto, WarehouseReceivingDto } from './hub.dto';
+import { ConfirmSourceDamageDto, ConfirmWarehousePaymentDto, HubWarehouseQuoteDto, IntakeDecisionDto, IntakeQuoteDto, WarehouseDestinationOrderQueryDto, WarehouseDestinationOrdersQueryDto, WarehouseFreightTariffDto, WarehouseInboundQueryDto, WarehouseInventoryQueryDto, WarehouseQueryDto, WarehouseReceivingDto } from './hub.dto';
 
 @Controller('hub/driver-incident-reports')
 export class HubDriverIncidentReportsController {
@@ -104,6 +104,11 @@ export class WarehousesController {
   destinationOrders(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: WarehouseDestinationOrdersQueryDto) {
     return this.service.destinationOrders(req.user, id, query);
   }
+  @Post(':id/destination-orders/:orderId/confirm-collection') @RequirePermission('warehouses.release')
+  confirmDestinationCollection(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('orderId', ParseUUIDPipe) orderId: string,
+    @Body() dto: HubVersionDto, @Headers('idempotency-key') key?: string) {
+    return this.service.confirmDestinationCollection(req.user, id, orderId, dto, key);
+  }
   @Post(':id/packages/:packageId/intake-return') @RequirePermission('warehouses.receive')
   returnIntakePackage(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('packageId', ParseUUIDPipe) packageId: string, @Body() dto: HubCancelDto, @Headers('idempotency-key') key?: string) {
     return this.service.returnIntakePackage(req.user, id, packageId, dto, key);
@@ -113,6 +118,11 @@ export class WarehousesController {
   cancelSourceIntake(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('orderId', ParseUUIDPipe) orderId: string,
     @Body() dto: HubCancelDto, @Headers('idempotency-key') key?: string) {
     return this.service.cancelSourceIntake(req.user, id, orderId, dto, key);
+  }
+  @Post(':id/inbound-orders/:orderId/accept-remaining') @RequirePermission('warehouses.receive')
+  acceptRemainingSourceIntake(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Param('orderId', ParseUUIDPipe) orderId: string,
+    @Body() dto: ConfirmSourceDamageDto, @Headers('idempotency-key') key?: string) {
+    return this.orders.acceptRemainingAtWarehouse(req.user, id, orderId, dto, key);
   }
   @Get(':id/intake-bills') @RequirePermission('warehouses.receive')
   intakeBills(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Query() query: HubPageDto) {

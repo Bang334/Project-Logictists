@@ -1,4 +1,5 @@
 import { canOpenTab, defaultTab } from './utils/navigationAccess';
+import type { User } from './types';
 import React, { useEffect, useState, lazy, Suspense } from 'react';
 import AccountsPage from './pages/AccountsPage';
 import { Layout, ConfigProvider, theme, App as AntdApp, Spin, Alert, Button, Result, Typography } from 'antd';
@@ -26,6 +27,15 @@ const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 
 const { Content } = Layout;
 
+function tripWorkspaceScope(user: User, branchId?: string) {
+  const tripGrants = user.grants.flatMap(grant => {
+    const permissions = grant.permissions.filter(permission => permission.startsWith('trips.')).sort();
+    return permissions.length
+      ? [JSON.stringify([grant.role, grant.scopeType, grant.branchId, grant.locationId ?? null, permissions])]
+      : [];
+  }).sort();
+  return JSON.stringify([user.id, user.role, user.companyScope, branchId, tripGrants]);
+}
 
 const MainLayout: React.FC = () => {
   const { user, token, loading, error, retry, logout, scopeVersion, can, branchId } = useAuth();
@@ -48,6 +58,8 @@ const MainLayout: React.FC = () => {
   if (!user) {
     return <LoginPage />;
   }
+  // Permission changes outside trips must not discard the monitoring workspace.
+  const contentKey = currentTab === 'trips' ? tripWorkspaceScope(user, branchId) : `${user.id}:${scopeVersion}`;
 
   const renderContent = () => {
     if (!homeTab && !currentTab) return <Result status="403" title="Tài khoản chưa được cấp trang làm việc" />;
@@ -98,7 +110,7 @@ const MainLayout: React.FC = () => {
       <Layout>
         <Sidebar currentTab={currentTab === 'dispatch' ? 'dispatch-manual' : currentTab} onSelectTab={setCurrentTab}
           mobileOpen={mobileMenuOpen} onCloseMenu={() => setMobileMenuOpen(false)} />
-        <Content key={`${user.id}:${scopeVersion}`} className="tms-content" style={{ background: '#f8fafc' }}>
+        <Content key={contentKey} className="tms-content" style={{ background: '#f8fafc' }}>
           {error && <Alert type="warning" showIcon message={error} />}
           <PageErrorBoundary key={currentTab}>
             <Suspense fallback={<Spin aria-label="Đang tải trang" />}>{renderContent()}</Suspense>
