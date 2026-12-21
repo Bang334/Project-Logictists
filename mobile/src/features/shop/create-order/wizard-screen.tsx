@@ -1,6 +1,7 @@
+import { LookupChoice } from "./lookup-choice";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { useMemo, useContext, useCallback, useEffect, useRef, useState } from "react";
-import { Alert, BackHandler, Keyboard, TextInput, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Switch, Text, useWindowDimensions, View } from "react-native";
+import { Alert, BackHandler, Keyboard, TextInput, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { ScreenMessage } from "../../../shared/components/ScreenMessage";
 import { driverTheme } from "../../../shared/theme/driver-theme";
@@ -258,6 +259,11 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
     return () => listener.remove();
   }, [revealField]);
 
+  const addressStep = <AddressStep provider={provider} pins={pins} onPin={onPin} landmarks={!!repository.geocode} draft={draft} live={repository.live} showErrors={showErrors}
+          onChange={(side, address) => {
+            if (draft[side].address !== address.address) onPin(side);
+            setDraft(previous => ({ ...previous, [side]: address }));
+          }} />;
   return <KeyboardAvoidingView style={styles.screen} behavior="padding"
     keyboardVerticalOffset={Platform.OS === "android" ? insets?.top ?? 0 : 0}>
     <ShopHeader title={initial?.editing ? "Bổ sung · " + initial.editing.number : confirmed ? "Đã gửi yêu cầu vận chuyển" : step === "REVIEW" ? "Xem lại yêu cầu" : "Tạo yêu cầu vận chuyển"}
@@ -305,15 +311,9 @@ export function Wizard({ session, initial, close }: { session: ShopFixtureSessio
             onPress={toggleReplacement} />
           {replacing && <Text style={styles.meta}>Xác nhận cả hai ghim, chọn lại tuyến và đồng ý chia sẻ ở bước cuối. Nếu không muốn chia sẻ, hãy giữ địa chỉ đã lưu.</Text>}
         </>}
-        {step === "ADDRESS" && <AddressStep provider={provider} pins={pins} onPin={onPin} landmarks={!!repository.geocode} draft={draft} live={repository.live} showErrors={showErrors}
-          onChange={(side, address) => {
-            if (draft[side].address !== address.address) onPin(side);
-            setDraft(previous => ({ ...previous, [side]: address }));
-          }} />}
-        {step === "ADDRESS" && !draft.editing && requestedAddresses && <View style={local.sharing}>
-          <Text style={[styles.body, local.sharingLabel]}>Gửi địa chỉ và tọa độ để tìm kho thay thế khi kho đầy</Text>
-          <Switch accessibilityLabel="Gửi địa chỉ và tọa độ" value={share} onValueChange={setShare} disabled={locked} />
-        </View>}
+        {step === "ADDRESS" && (provider && (!draft.editing || replacing)
+          ? <LookupChoice user={session.member.userId} shop={session.member.shop.id}>{addressStep}</LookupChoice>
+          : addressStep)}
         {step === "HUBS" && <HubStep pins={pins} onPin={onPin}
           lookup={repository.geocode && (address => repository.geocode!(session, address))}
           draft={draft} manifest={manifest} usable={hubValid && !catalogLoading} catalog={catalog} loading={catalogLoading}
@@ -390,8 +390,6 @@ function Receipt({ receipt, live, onRestart, onOpenOrder }: {
 const local = StyleSheet.create({
   stepper: { flexDirection: "row", backgroundColor: "#F2F3FF", borderRadius: driverTheme.radius.control, padding: 8, gap: 4 },
   stepperWrapped: { flexWrap: "wrap", justifyContent: "space-between", rowGap: 8 },
-  sharing: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 48 },
-  sharingLabel: { flex: 1 },
   stepItem: { flex: 1, minWidth: 0, alignItems: "center", gap: 4 },
   stepItemWrapped: { flex: 0, width: "48%", flexDirection: "row", gap: 8, paddingHorizontal: 4 },
   stepDot: { minWidth: 24, minHeight: 24, paddingHorizontal: 4, alignItems: "center", justifyContent: "center",
