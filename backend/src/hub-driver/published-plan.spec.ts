@@ -33,8 +33,6 @@ it('projects unload paths in physical package order with millimeters and planned
   const data = {
     unload_sequence: ['top', 'base'],
     unload_paths: [path('top', 80.1), path('base', 0)],
-    weight_balance: { status: 'MODERATE', cg_x_cm: 125.7, cg_y_cm: 35.5,
-      lateral_imbalance_percent: 24, longitudinal_imbalance_percent: 10, total_weight_kg: 125 },
   };
   const ids = new Set(['top', 'base']);
   const result = driverLoadPlanDetails(data, [
@@ -45,6 +43,5 @@ it('projects unload paths in physical package order with millimeters and planned
   expect(result.unloadPaths.map(item => [item.packageId, item.points[0]])).toEqual([
     ['top', { xMm: 123, yMm: 0, zMm: 801 }], ['base', { xMm: 123, yMm: 0, zMm: 0 }],
   ]);
-  expect(result.weightBalance).toMatchObject({ status: 'MODERATE', cgXMm: 1257, cgYMm: 355 });
   expect(driverLoadPlanDetails({ ...data, unload_paths: [...data.unload_paths].reverse() }, [], ids).unloadPaths).toEqual([]);
 });

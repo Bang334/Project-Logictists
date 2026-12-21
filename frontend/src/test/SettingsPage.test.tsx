@@ -2,7 +2,7 @@ import { App } from 'antd';
 import { AxiosHeaders } from 'axios';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { branchesApi, driverPayApi, settingsApi, transportSettingsApi, zonesApi } from '../api/client';
+import { branchesApi, driverPayApi, settingsApi, transportSettingsApi } from '../api/client';
 import SettingsPage from '../pages/SettingsPage';
 import { canOpenTab } from '../utils/navigationAccess';
 import type { ScopedSettingsResponse, SettingAuditLogsResponse } from '../types/settings';
@@ -45,10 +45,6 @@ vi.mock('../api/client', async (importOriginal) => {
       remove: vi.fn(),
     },
     driverPayApi: { get: vi.fn(), update: vi.fn(), preview: vi.fn() },
-    zonesApi: {
-      ...original.zonesApi,
-      list: vi.fn(),
-    },
   };
 });
 
@@ -205,7 +201,6 @@ beforeEach(() => {
     data: sampleAuditLogs,
   });
   vi.mocked(transportSettingsApi.list).mockResolvedValue({ ...axiosMeta, data: [] });
-  vi.mocked(zonesApi.list).mockResolvedValue({ ...axiosMeta, data: [] });
 });
 
 it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty', async () => {
@@ -239,11 +234,6 @@ it('cho phép Admin lưu cấu hình xếp chồng và số seed toàn công ty'
     target: { value: '45' },
   });
   expect(screen.queryByLabelText('Ngưỡng dừng sớm')).not.toBeInTheDocument();
-  expect(screen.queryByLabelText('Phạt đơn không thể xếp chuyến')).not.toBeInTheDocument();
-  expect(screen.queryByText('Giới hạn số chuyến tối đa / ngày')).not.toBeInTheDocument();
-  expect(screen.queryByLabelText('Phạt lệch tải')).not.toBeInTheDocument();
-  expect(screen.queryByLabelText('Cho phép ghi đè trong màn hình Demo')).not.toBeInTheDocument();
-  expect(screen.queryByLabelText('Phí lưu hàng trên xe')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('Hình thức phạt giao trễ')).not.toBeInTheDocument();
   fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Số seed Hybrid ALNS' }));
   fireEvent.click(await screen.findByText('3 seed', { exact: true }));

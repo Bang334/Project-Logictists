@@ -105,7 +105,6 @@ type ExportRoute = {
     total_cost_vnd?: unknown;
     toll_cost_vnd?: number;
     overnight_allowance_vnd?: number;
-    weight_balance_penalty_vnd?: number;
   };
   end_location?: { name?: string } | null;
   province_hops?: string[];
@@ -543,10 +542,6 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
               WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."overnightAllowanceVnd"
               ELSE NULL
             END,
-            'weightBalancePenaltyVnd', CASE
-              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."weightBalancePenaltyVnd"
-              ELSE NULL
-            END,
             'transferFeeVnd', CASE
               WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."transferFeeVnd"
               ELSE NULL
@@ -561,7 +556,6 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
             SELECT
               COALESCE(SUM(COALESCE((rt->'cost'->>'toll_cost_vnd')::bigint, 0)), 0) AS "tollCostVnd",
               COALESCE(SUM(COALESCE((rt->'cost'->>'overnight_allowance_vnd')::bigint, 0)), 0) AS "overnightAllowanceVnd",
-              COALESCE(SUM(COALESCE((rt->'cost'->>'weight_balance_penalty_vnd')::bigint, 0)), 0) AS "weightBalancePenaltyVnd",
               COALESCE(SUM(COALESCE((rt->'cost'->>'transfer_fee_vnd')::bigint, 0)), 0) AS "transferFeeVnd",
               COALESCE(SUM(COALESCE((rt->'cost'->>'split_fee_vnd')::bigint, 0)), 0) AS "splitFeeVnd"
             FROM jsonb_array_elements(
@@ -600,10 +594,6 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
               WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."overnightAllowanceVnd"
               ELSE NULL
             END,
-            'weightBalancePenaltyVnd', CASE
-              WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."weightBalancePenaltyVnd"
-              ELSE NULL
-            END,
             'transferFeeVnd', CASE
               WHEN jsonb_typeof(r."resultSnapshot"->'proposal'->'result'->'routes') = 'array' THEN rt_agg."transferFeeVnd"
               ELSE NULL
@@ -619,7 +609,6 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
         SELECT
           COALESCE(SUM(COALESCE((rt->'cost'->>'toll_cost_vnd')::bigint, 0)), 0) AS "tollCostVnd",
           COALESCE(SUM(COALESCE((rt->'cost'->>'overnight_allowance_vnd')::bigint, 0)), 0) AS "overnightAllowanceVnd",
-          COALESCE(SUM(COALESCE((rt->'cost'->>'weight_balance_penalty_vnd')::bigint, 0)), 0) AS "weightBalancePenaltyVnd",
           COALESCE(SUM(COALESCE((rt->'cost'->>'transfer_fee_vnd')::bigint, 0)), 0) AS "transferFeeVnd",
           COALESCE(SUM(COALESCE((rt->'cost'->>'split_fee_vnd')::bigint, 0)), 0) AS "splitFeeVnd"
         FROM jsonb_array_elements(
@@ -796,7 +785,18 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
     if ((job.status !== 'SUCCEEDED' && job.status !== 'APPLIED') || !seed) {
       throw new ConflictException('Hãy chạy một đợt tối ưu mới để tạo lịch mô phỏng từ ngày 1.');
     }
-    return seed;
+    const snapshot = job.requestSnapshot as { transportMode?: string; planningEpochIso?: string };
+    if (snapshot.transportMode !== 'HUB_TO_HUB') return seed;
+    if (!snapshot.planningEpochIso || !Number.isFinite(Date.parse(snapshot.planningEpochIso))) {
+      throw new ConflictException('Thiếu mốc lập lịch ngày 1.');
+    }
+    return {
+      ...seed,
+      liveScope: {
+        createdAfter: job.createdAt, branchId: job.branchId, companyWide: this.isCompanyJob(job.parameters),
+        planningEpoch: new Date(snapshot.planningEpochIso),
+      },
+    };
   }
 
   async openRollingScheduleDemo(user: JobUser, id: string, candidateNumber: number) {

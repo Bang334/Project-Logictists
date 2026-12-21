@@ -69,6 +69,59 @@ def test_ten_simulated_orders_share_the_day_two_request_and_keep_unique_packages
     assert len(result['orders']) == len(base.orders) + 10
 
 
+def test_day_two_templates_follow_unlocked_visits_and_survive_partial_selection():
+    base = comparison_request()
+    a = base.vehicles[0].depot
+    b = a.model_copy(update={'longitude': 107})
+    base.orders[0] = base.orders[0].model_copy(update={'pickup_location': b, 'delivery_location': a})
+    base.orders[1] = base.orders[1].model_copy(update={'pickup_location': a, 'delivery_location': b})
+    replay = schedule_demo.Replay(base, {}, 'test', '1')
+    start, _ = replay.window(2)
+
+    def stop(point, at):
+        return schedule_demo.ReplayStop(
+            location_name=point.name, latitude=point.latitude, longitude=point.longitude,
+            stop_type='DELIVERY', order_id='part-0' if point == a else 'part-1',
+            arrival_time_sec=at, departure_time_sec=at + 5,
+            items_loaded=[], items_unloaded=[],
+        )
+
+    route = ReplayRoute(
+        route_id='r', vehicle_id='v', driver_id='driver', start_time_sec=0, end_time_sec=start + 500,
+        total_driving_sec=400, stops=[stop(b, DAY - 100), stop(b, start), stop(a, start + 100),
+                                      stop(b, start + 200), stop(a, start + 300)],
+    )
+    previous = DemoSnapshot(replay_version='1', owner_id='test', day=1, additions=(),
+                            routes=(route,), daily_dispatch=True)
+    codes = schedule_demo.DEMO_NEW_ORDER_CODES
+    preview = schedule_demo._requested_additions(replay, previous, 2, codes)
+    assert [replay.addition_index(item) for item in preview] == [1] * 10
+    partial = schedule_demo._requested_additions(replay, previous, 2, [codes[0]])
+    assert partial == preview[:1]
+    saved = previous.model_copy(update={'day': 2, 'additions': partial})
+    restored = DemoSnapshot.model_validate_json(saved.model_dump_json())
+    order, = schedule_demo.added_orders(replay, restored.additions)
+    assert (order.pickup_location, order.delivery_location) == (a, b)
+    legacy = schedule_demo.DemoAddition.model_validate({'day': 2, 'code': codes[0]})
+    assert replay.addition_index(legacy) == 0
+
+    # Reloading at B makes B -> A a genuine return leg, unlike a repeated
+    # delivery-only visit. A return that finishes after the shift is excluded.
+    reload_b = stop(b, start + 210).model_copy(update={
+        'stop_type': 'PICKUP', 'order_id': 'part-0', 'items_loaded': ['box'],
+    })
+    last = stop(a, start + 300).model_copy(update={'items_unloaded': ['box']})
+    loop = route.model_copy(update={'stops': [*route.stops[:-1], reload_b, last]})
+    with_return = previous.model_copy(update={'routes': (loop,)})
+    templates = schedule_demo._day_two_templates(replay, with_return)
+    assert [templates[code] for code in codes[:2]] == [0, 1]
+    _, end = replay.window(2)
+    late = loop.model_copy(update={'stops': [*loop.stops[:-1], stop(a, end + 1)]})
+    assert set(schedule_demo._day_two_templates(
+        replay, previous.model_copy(update={'routes': (late,)}),
+    ).values()) == {1}
+
+
 def test_varied_demo_cargo_stacks_and_saved_source_manifests_keep_their_dimensions():
     from app.models import DemoStackingPolicy, VehicleFloor
 
@@ -856,20 +909,90 @@ def test_daily_request_scales_overnight_capacity_and_package_cap():
     assert len(tight.orders) < len(standard.orders)
 
 
-@pytest.mark.parametrize('day, extra', [(1, 30), (2, 20), (3, 20)])
-def test_daily_request_counts_reopened_orders_inside_daily_target(day, extra):
+@pytest.mark.parametrize('day, expected', [(1, 254), (2, 285), (3, 320)])
+def test_daily_request_reserves_reopened_orders_and_budgets_remaining_crews(day, expected):
     replay = load_replay()
     base = replay.request
-    indexes = {order.id: len(base.vehicles) + 2 * i for i, order in enumerate(base.orders)}
-    required = {order.id for order in base.orders[:10]}
+    indexes = {o.id: len(base.vehicles) + 2 * i for i, o in enumerate(base.orders)}
+    required = {o.id for o in base.orders[:10]}
     request = schedule_demo._daily_request(
         replay, day, (), base.orders, indexes, required, schedule_demo.DemoSolverSettings(),
         monotonic() + 120, reopened_ids=required,
     )
     assert request is not None
-    selected = {order.id for order in request.orders}
+    selected = {o.id for o in request.orders}
     assert required <= selected
-    assert len(selected - required) == extra
+    assert len(selected) == len(request.orders) == expected
+
+
+def test_regional_empty_return_reuses_driver_after_rest_and_preserves_manifest():
+    replay = load_replay('lk200')
+    base = replay.request
+    vehicle, driver = base.vehicles[3], base.drivers[3]
+    orders = {o.id: o for o in base.orders}
+    indexes = {o.id: len(base.vehicles) + 2 * i for i, o in enumerate(base.orders)}
+    by_number = {o.order_number: o for o in base.orders}
+    specs = []
+    for n in (46, 45, -46, -45, 48, 165, -165, -48, 78, -78, 111, -111, 79, -79, 127, -127, 167, -167):
+        order = by_number[f'LK200-{abs(n):03}']
+        ids = [item.id for item in order.items]
+        specs.append(('PICKUP', order.id, ids, []) if n > 0 else ('DELIVERY', order.id, [], ids))
+    start = replay.window(1)[0]
+    sim = schedule_demo._simulate_full_route(base, vehicle, 3, specs, orders, indexes, start)
+    assert sim.feasible and sim.route_end_sec > DAY
+    placed = [[] for _ in specs]
+    cost = schedule_demo._demo_timeline_breakdown(base, vehicle, driver, 3, sim, placed, orders, indexes)
+    original = ReplayRoute(route_id=vehicle.id, vehicle_id=vehicle.source_vehicle_id,
+                           driver_id=driver.source_driver_id, start_time_sec=start, end_time_sec=sim.route_end_sec,
+                           total_driving_sec=sim.total_driving_sec, stops=[])
+    route = schedule_demo._project_timeline(original, sim, [], placed).model_copy(update={
+        'cost_vnd': cost.total_cost_vnd, 'cost_breakdown': schedule_demo._route_cost_to_demo_cost(cost),
+    })
+
+    def split(routes, checkpoint=0):
+        return schedule_demo._regional_returns(replay, routes, checkpoint, orders, indexes, monotonic() + 2)
+    pair = split((route,))[route.route_id]
+    left, right = (part[0] for part in pair)
+    assert left.end_time_sec <= 19 * 3600 and right.start_time_sec == replay.window(2)[0]
+    assert left.driver_id == right.driver_id and left.vehicle_id == right.vehicle_id
+    assert left.route_id != right.route_id and right.end_time_sec <= 2 * DAY
+    assert not schedule_demo._daily_resource_conflicts(base, (left, right))
+    assert left.cost_vnd + right.cost_vnd < route.cost_vnd
+    assert [(s.stop_type, s.order_id, s.items_loaded, s.items_unloaded)
+            for s in left.stops + right.stops] == specs
+    assert not split((route,), DAY)
+    assert not split((route, right))
+    assert not split((route.model_copy(update={'cost_vnd': 1}),))
+    assert not split((route.model_copy(update={'stops': [
+        s.model_copy(update={'transfer_role': 'HANDOFF_OUT'}) if i == 3 else s
+        for i, s in enumerate(route.stops)]}),))
+
+
+def test_lk200_convergence_matches_backend_crew_selection_and_reconsiders_backlog():
+    replay = load_replay('lk200')
+    base = replay.request
+    indexes = {o.id: len(base.vehicles) + 2 * i for i, o in enumerate(base.orders)}
+    settings = schedule_demo.DemoSolverSettings()
+    first = schedule_demo._daily_request(replay, 1, (), base.orders, indexes, set(), settings, monotonic() + 120)
+    assert first is not None
+    # Reference result from sizeRollingDispatch on the same road matrix and day-one shifts.
+    deferred = {f'LK200-{i:03}' for i in (51, 59, 71, 84, 88, 92, 116, 127, 131, 132, 139, 140,
+                                          141, 148, 152, 159, 161, 163, 165, 167, 171, 172, 179,
+                                          180, 183, 187, 191, 199)}
+    assert [o.id for o in first.orders] == [o.id for o in base.orders if o.order_number not in deferred]
+    assert sum(len(o.items) for o in first.orders) == 525
+    backlog = [o for o in base.orders if o.order_number in deferred]
+    second = schedule_demo._daily_request(replay, 2, (), backlog, indexes, set(), settings, monotonic() + 120)
+    assert second is not None
+    # Every deferred order must be reconsidered. The second shift also has finite capacity.
+    remaining = {f'LK200-{i:03}' for i in (116, 132, 140, 152, 171, 191)}
+    assert {o.order_number for o in second.orders} == deferred - remaining
+    third = schedule_demo._daily_request(replay, 3, (), [o for o in backlog if o.order_number in remaining],
+                                         indexes, set(), settings, monotonic() + 120)
+    assert third is not None and {o.order_number for o in third.orders} == remaining - {'LK200-171'}
+    fourth = schedule_demo._daily_request(replay, 4, (), [o for o in backlog if o.order_number == 'LK200-171'],
+                                          indexes, set(), settings, monotonic() + 120)
+    assert fourth is not None and [o.order_number for o in fourth.orders] == ['LK200-171']
 
 
 @pytest.mark.parametrize('stop_early', [False, True])
@@ -1215,13 +1338,40 @@ def test_absorb_small_departures_eliminates_two_order_trip_when_cheaper():
     assert kept == [active, small_dep]
 
 
+def test_lk200_cargo_and_day_one_availability():
+    replay = load_replay('lk200')
+    req = replay.request
+    assert len({v.source_vehicle_id for v in req.vehicles}) == 24
+    assert len({d.source_driver_id for d in req.drivers}) == 24
+    assert len({p.warehouse_location_id for o in req.orders
+                for p in (o.pickup_location, o.delivery_location)}) == 38
+    assert {len(o.items) for o in req.orders} == set(range(1, 6))
+    start, _ = replay.window(1)
+    assert len(req.orders) == 200
+    assert all(o.ordered_at_sec <= start
+               and o.pickup_window_start_sec <= start <= o.pickup_window_end_sec
+               and o.delivery_window_start_sec <= start <= o.delivery_window_end_sec
+               for o in req.orders)
+    first_day = [o.pickup_location.warehouse_location_id for o in req.orders]
+    depots = {d.home_location_id for d in req.drivers}
+    assert len(depots) == 24
+    assert all(first_day.count(depot) >= 2 for depot in depots)
+    capacity = max(v.payload_limit_kg for v in req.vehicles)
+    assert [o.order_number for o in req.orders
+            if sum(p.weight_kg for p in o.items) > capacity] == ['LK200-014']
+    volume = max(v.length_cm * v.width_cm * v.height_cm for v in req.vehicles)
+    ratios = [p.length_cm * p.width_cm * p.height_cm / volume for o in req.orders for p in o.items]
+    assert min(ratios) >= 0.05
+    assert 0.30 <= max(ratios) <= 0.40
+
+
 def test_dataset_200_loads_30_warehouses_17_crews_and_supports_job_apply(tmp_path, monkeypatch):
     monkeypatch.setenv('TMS_SCHEDULE_DEMO_SESSION_DIR', str(tmp_path))
     client = TestClient(app)
 
     meta_500 = client.get(ENDPOINT).json()
     assert meta_500['dataset_id'] == '500'
-    assert [item['id'] for item in meta_500['available_datasets']] == ['500', '200', 'rolling_500_20_30']
+    assert [item['id'] for item in meta_500['available_datasets']] == ['500', '200', 'rolling_500_20_30', 'lk200']
 
     meta_rolling = client.get(ENDPOINT, params={'dataset_id': 'rolling_500_20_30'}).json()
     assert (meta_rolling['dataset_id'], meta_rolling['dataset_name']) == (
@@ -1290,7 +1440,7 @@ def test_rolling_100_database_snapshot_loads_and_matches_jobs_without_changing_l
     client = TestClient(app)
 
     meta_500 = client.get(ENDPOINT).json()
-    assert [item['id'] for item in meta_500['available_datasets']] == ['500', '200', 'rolling_500_20_30']
+    assert [item['id'] for item in meta_500['available_datasets']] == ['500', '200', 'rolling_500_20_30', 'lk200']
 
     replay_100 = load_replay('rolling_100_10_8')
     req_100 = replay_100.request
@@ -1678,6 +1828,13 @@ def test_rolling_seed_continues_day_one_with_remaining_order_on_day_two(tmp_path
     day_one_result = schedule_demo.DemoScheduleResult.model_validate(imported.json())
 
     assert day_one_result.pending_order_ids == [second.id]
+    live = api.post(f'{ENDPOINT}/rolling-seeds', json={**payload.model_dump(mode='json'), 'live_order_ids': [second.id]})
+    assert live.status_code == 200, live.text
+    assert live.json()['demo_new_orders'] == []
+    assert [o['id'] for o in live.json()['orders'] if o['is_new']] == [second.id]
+    assert live.json()['pending_order_ids'] == [second.id]
+    invalid = api.post(f'{ENDPOINT}/rolling-seeds', json={**payload.model_dump(mode='json'), 'live_order_ids': ['missing']})
+    assert invalid.status_code == 409
     assert day_one_result.plan.shifts[0].packing is not None
     with pytest.raises(HTTPException) as unauthorized:
         schedule_demo._resolve_replay_for_snapshot(day_one_result.snapshot_id, 'other-user', source_job_id=source_job_id)

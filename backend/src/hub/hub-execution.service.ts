@@ -348,22 +348,19 @@ export class HubExecutionService {
       await lockResourceProfile(tx, 'vehicle', trip.vehicleId);
       await lockResourceProfile(tx, 'driver', assignment.driverId);
       const now = new Date();
-      await this.checkDeparture(tx, trip, stops, assignment.driverId, now);
+      await this.checkDeparture(tx, trip, stops, assignment.driverId);
       return this.applyDeparture(tx, trip, stops, assignment.driverId, commandId, current, now, true);
     });
   }
 
-  private async checkDeparture(tx: Prisma.TransactionClient, trip: MilestoneTrip, stops: VisitStop[], driverId: string, now = new Date()) {
+  private async checkDeparture(tx: Prisma.TransactionClient, trip: MilestoneTrip, stops: VisitStop[], driverId: string) {
     if (stops.some(stop => stop.stopType === 'DEPOT_END')) throw new VisitBlocked('HUB_FINAL_VISIT_USE_FINISH', 'Dùng Hoàn thành chuyến tại điểm kết thúc.');
     if (stops.some(stop => stop.actualDepartureTime)) throw new VisitBlocked('HUB_VISIT_ALREADY_DEPARTED', 'Lượt ghé đã ghi nhận xe rời.');
     if (stops.some(stop => !stop.actualArrivalTime)) throw new VisitBlocked('HUB_VISIT_ARRIVAL_REQUIRED', 'Chờ xác nhận xe đến toàn bộ lượt ghé.');
     if (stops.some(stop => stop.status !== 'COMPLETED' || stop.tasks.some(task => task.actualQuantity !== task.plannedQuantity))) {
       throw new VisitBlocked('HUB_HANDOFF_PENDING', 'Còn kiện chưa được kho xác nhận bàn giao tại lượt ghé.');
     }
-    if (!trip.actualStartTime && now < trip.plannedStartTime) {
-      throw new VisitBlocked('HUB_TRIP_DEPARTURE_TOO_EARLY',
-        `Chưa đến giờ khởi hành theo kế hoạch (${trip.plannedStartTime.toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}).`);
-    }
+    // Planned departure is advisory. Record the actual time after handover checks.
     await this.checkPriorStops(tx, trip.id, stops[0]);
     await this.assertNoPendingCancellation(tx, trip.id);
     await this.checkPriorResourceTrip(tx, trip, driverId);
@@ -428,7 +425,7 @@ export class HubExecutionService {
 
   async observeGpsDeparture(tx: Prisma.TransactionClient, actor: Principal, tripId: string, executionId: string, now: Date) {
     if (!gpsWarehouseDepartureEnabled()) return;
-    const candidate = await readyWarehouseVisit(tx, tripId, now);
+    const candidate = await readyWarehouseVisit(tx, tripId);
     if (!candidate || !candidate.first.actualArrivalTime) return;
     const readiness = await findWarehouseDepartureReady(tx, candidate);
     if (!readiness) {
@@ -451,7 +448,7 @@ export class HubExecutionService {
     if (departedAt) {
       await lockResourceProfile(tx, 'vehicle', candidate.trip.vehicleId);
       await lockResourceProfile(tx, 'driver', candidate.assignment.driverId);
-      if (!await readyWarehouseVisit(tx, tripId, now)) return;
+      if (!await readyWarehouseVisit(tx, tripId)) return;
       const token = await this.gpsObservationCommand(tx, actor.id, tripId, executionId);
       await this.applyDeparture(tx, candidate.trip, candidate.stops, candidate.assignment.driverId, token, actor,
         departedAt, true, { source: 'GPS', executionSessionId: executionId, readyAt: readiness.occurredAt.toISOString() });

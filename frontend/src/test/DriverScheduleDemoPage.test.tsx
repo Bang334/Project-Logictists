@@ -7,6 +7,7 @@ import { demoCostLabels, parseScheduleDemoJob, type ScheduleDemoJob, type Schedu
 
 vi.mock('../api/client', () => ({
   tripsApi: {
+    openRollingScheduleDemo: vi.fn(),
     getDriverScheduleDemo: vi.fn(), startDriverScheduleDemo: vi.fn(), getDriverScheduleDemoJob: vi.fn(),
     applyDriverScheduleDemo: vi.fn(), replanDriverScheduleDemo: vi.fn(), resumeDriverScheduleDemoReplan: vi.fn(),
     stopDriverScheduleDemo: vi.fn(), stopDriverScheduleDemoReplan: vi.fn(),
@@ -73,6 +74,26 @@ it('requests all orders separately from rolling day one', async () => {
   fireEvent.click(await screen.findByRole('button', { name: /Tối ưu tất cả$/ }));
   expect(tripsApi.startDriverScheduleDemo).toHaveBeenCalledWith(expect.any(String), 'file', '500', true);
   expect(await screen.findByText('Áp dụng #1')).toBeInTheDocument();
+});
+
+it('refreshes live orders before scheduling day two without adding synthetic codes', async () => {
+  const seed = { ...first, daily_dispatch: true, catalog: [], pending_order_ids: ['old-b'] };
+  const fresh = { ...seed, orders: [...seed.orders, { ...seed.orders[0], id: 'new', code: 'DH-103', is_new: true }],
+    pending_order_ids: ['old-b', 'new'], snapshot_id: 'fresh' };
+  vi.mocked(tripsApi.openRollingScheduleDemo).mockResolvedValueOnce(fresh)
+    .mockResolvedValueOnce({ ...fresh, snapshot_id: 'latest' });
+  vi.mocked(tripsApi.replanDriverScheduleDemo).mockResolvedValueOnce({ ...fresh, day: 2 });
+  render(<DriverScheduleDemoPage embedded userId="dispatcher"
+    continuation={{ days: [seed], closedThrough: 1, sourceJobId: 'source-job', candidateNumber: 2 }} />);
+  fireEvent.click(screen.getByText('Cập nhật đơn mới'));
+  expect(await screen.findByText(/2 đơn chờ xếp, gồm 1 đơn mới/)).toBeInTheDocument();
+  expect(screen.queryByText('Demo đơn mới')).toBeNull();
+  fireEvent.click(screen.getByText('Tối ưu ngày 2'));
+  expect(await screen.findByText('Áp dụng lịch ngày 2')).toBeInTheDocument();
+  expect(tripsApi.openRollingScheduleDemo).toHaveBeenLastCalledWith('source-job', 2, expect.any(AbortSignal));
+  expect(tripsApi.replanDriverScheduleDemo).toHaveBeenCalledWith(
+    { day: 2, previousSnapshotId: 'latest', addedOrderIds: [], sourceJobId: 'source-job' },
+    expect.any(AbortSignal), expect.any(Function));
 });
 
 it('continues day two directly from an imported day-one snapshot without starting the sample solver', async () => {

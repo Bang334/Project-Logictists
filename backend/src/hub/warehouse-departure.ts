@@ -6,9 +6,9 @@ import { activeHubTask } from './hub-order-cancellation';
 export const warehouseDepartureReadyEvent = 'warehouse.hub.departure_ready';
 export const gpsWarehouseDepartureEnabled = () => process.env.TMS_HUB_GPS_DEPARTURE === 'true';
 
-export async function readyWarehouseVisit(tx: Prisma.TransactionClient, tripId: string, now: Date) {
+export async function readyWarehouseVisit(tx: Prisma.TransactionClient, tripId: string) {
   const trip = await tx.trip.findUniqueOrThrow({ where: { id: tripId } });
-  if (!['DISPATCHED', 'IN_PROGRESS'].includes(trip.status) || (!trip.actualStartTime && now < trip.plannedStartTime)) return null;
+  if (!['DISPATCHED', 'IN_PROGRESS'].includes(trip.status)) return null;
   const route = await visitRoute(tx, tripId);
   const stops = groupWarehouseVisits(route).find(visit => visit.some(stop => !stop.actualDepartureTime));
   const first = stops?.[0];
@@ -33,7 +33,7 @@ export async function recordWarehouseDepartureReady(
   eventSequence = 1,
 ) {
   if (!gpsWarehouseDepartureEnabled()) return null;
-  const visit = await readyWarehouseVisit(tx, tripId, now);
+  const visit = await readyWarehouseVisit(tx, tripId);
   if (!visit) return null;
   const evidence = await findWarehouseDepartureReady(tx, visit);
   if (evidence) return { visit, readyAt: evidence.occurredAt };

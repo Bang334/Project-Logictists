@@ -38,9 +38,7 @@ from ..planning_objective import (
     has_daily_resource_slots_for_fleet,
     resolve_operational_late_daily_weight_vnd,
 )
-from ..packing_rules import resolve_weight_balance_thresholds
 from ..models import (
-    advance_past_curfews,
     materialize_road_matrix,
 )
 from ..search_policy import resolve_auto_convergence_thresholds
@@ -1126,16 +1124,6 @@ class HybridALNSSolver:
             if idx_s == 0:
                 curr_t = max(float(vehicle.available_start_sec), stop_win_starts[0] - tr)
             arr_s = max(curr_t + tr, stop_win_starts[idx_s])
-            s_order = self.order_by_id.get(current[idx_s].order_id or "")
-            if s_order is not None:
-                s_curfews = (
-                    s_order.pickup_curfew_windows
-                    if current[idx_s].stop_type == "PICKUP"
-                    else s_order.delivery_curfew_windows
-                )
-                arr_s = advance_past_curfews(
-                    arr_s, stop_svcs[idx_s], vehicle.payload_limit_kg, s_curfews
-                )
             if arr_s > stop_win_ends[idx_s] + 0.01:
                 break
             dep_s = int(round(arr_s)) + stop_svcs[idx_s]
@@ -1227,9 +1215,6 @@ class HybridALNSSolver:
             if t_prev_p < 0:
                 return False
             arr_p = max(float(prefix_dep[pickup_pos - 1]) + t_prev_p, p_win_start)
-        arr_p = advance_past_curfews(
-            arr_p, pickup_svc, vehicle.payload_limit_kg, order.pickup_curfew_windows
-        )
         if arr_p > p_win_end + 0.01:
             return False
         dep_p = int(round(arr_p)) + pickup_svc
@@ -1242,9 +1227,6 @@ class HybridALNSSolver:
             if t_pd < 0:
                 return False
             arr_d = max(float(dep_p) + t_pd, d_win_start)
-            arr_d = advance_past_curfews(
-                arr_d, delivery_svc, vehicle.payload_limit_kg, order.delivery_curfew_windows
-            )
             if arr_d > d_win_end + 0.01:
                 return False
             dep_d = int(round(arr_d)) + delivery_svc
@@ -1268,9 +1250,6 @@ class HybridALNSSolver:
             if t_pred_d < 0:
                 return False
             arr_d_lb = max(min_pred_dep + t_pred_d, d_win_start)
-            arr_d_lb = advance_past_curfews(
-                arr_d_lb, delivery_svc, vehicle.payload_limit_kg, order.delivery_curfew_windows
-            )
             if arr_d_lb > d_win_end + 0.01:
                 return False
             dep_d_lb = int(round(arr_d_lb)) + delivery_svc
@@ -5241,51 +5220,42 @@ class HybridALNSSolver:
         )
         if self.has_verified_plan and self.initial_solution is not None:
             demo_stacking = getattr(self.policy, "demo_stacking", None)
-            enforce_wb, max_lat_wb, max_lon_wb = resolve_weight_balance_thresholds(
-                demo_stacking, self.policy
-            )
-            wb_rate = int(getattr(self.policy, "weight_balance_penalty_vnd_per_percent", 0) or 0)
-            if not enforce_wb and wb_rate == 0:
-                stacking_key = (
-                    None
-                    if demo_stacking is None
-                    else (
-                        demo_stacking.max_tiers,
-                        demo_stacking.lift_clearance_cm,
-                        demo_stacking.owner_mode,
-                        getattr(demo_stacking, "max_top_load_percent", 30),
-                    )
+            stacking_key = (
+                None
+                if demo_stacking is None
+                else (
+                    demo_stacking.max_tiers,
+                    demo_stacking.lift_clearance_cm,
+                    demo_stacking.owner_mode,
+                    getattr(demo_stacking, "max_top_load_percent", 30),
                 )
-                for r in self.initial_solution.routes:
-                    if not r.stops:
-                        continue
-                    rv = r.vehicle
-                    stops_sig = tuple(
-                        (
-                            st.stop_type,
-                            st.order_id or "",
-                            tuple(st.items_loaded),
-                            tuple(st.items_unloaded),
-                        )
-                        for st in r.stops
+            )
+            for r in self.initial_solution.routes:
+                if not r.stops:
+                    continue
+                rv = r.vehicle
+                stops_sig = tuple(
+                    (
+                        st.stop_type,
+                        st.order_id or "",
+                        tuple(st.items_loaded),
+                        tuple(st.items_unloaded),
                     )
-                    for als in (True, False):
-                        pk = (
-                            float(rv.length_cm),
-                            float(rv.width_cm),
-                            float(rv.height_cm),
-                            float(rv.payload_limit_kg),
-                            rv.door_position,
-                            getattr(rv, "door_width_cm", None),
-                            stacking_key,
-                            enforce_wb,
-                            max_lat_wb,
-                            max_lon_wb,
-                            wb_rate,
-                            als,
-                            stops_sig,
-                        )
-                        self._packing_cache[pk] = (True, "", 0)
+                    for st in r.stops
+                )
+                for als in (True, False):
+                    pk = (
+                        float(rv.length_cm),
+                        float(rv.width_cm),
+                        float(rv.height_cm),
+                        float(rv.payload_limit_kg),
+                        rv.door_position,
+                        getattr(rv, "door_width_cm", None),
+                        stacking_key,
+                        als,
+                        stops_sig,
+                    )
+                    self._packing_cache[pk] = (True, "")
         if use_initial_directly:
             sol_pure_greedy = self.initial_solution
         else:

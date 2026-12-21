@@ -85575,17 +85575,13 @@
       "night_rest_window_start_sec": 79200,
       "rest_allowance_during_service": true
     },
-    "enforce_weight_balance": false,
     "monthly_working_minutes": 10560,
     "fuel_price_per_liter_vnd": 23500,
     "late_delivery_penalty_mode": "NONE",
     "late_delivery_penalty_value": 0,
     "unassigned_order_penalty_vnd": 1000000000,
     "cargo_detour_fixed_vnd_per_km": 500,
-    "max_lateral_imbalance_percent": null,
-    "cargo_detour_value_rate_per_km": 1e-05,
-    "max_longitudinal_imbalance_percent": null,
-    "weight_balance_penalty_vnd_per_percent": 0
+    "cargo_detour_value_rate_per_km": 1e-05
   },
   "demo_stacking": {
     "max_tiers": 3,

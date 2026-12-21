@@ -38,7 +38,7 @@ export function TripFocus({ item, operation: op, route, open, detail }: {
           ? "Đã xong " + current.tasks.length + " tác vụ" : cargoHint(current)}
       </Text></View></View>}
       <Text style={op.actor === "WAREHOUSE" ? taskStyle.wait : styles.body}>{op.phase === "NO_SESSION" ? "Cần kiểm tra phiên thực hiện" : op.missing}</Text>
-      {op.earliestDeparture && !op.readiness && <Text style={styles.meta}>Rời sớm nhất · {clock(op.earliestDeparture)}</Text>}
+      {op.scheduledDeparture && !op.readiness && <Text style={styles.meta}>Dự kiến rời kho · {clock(op.scheduledDeparture)}</Text>}
     </View>
     <Action primary label={op.sessionOpen || op.finishCandidate ? "Tiếp tục thực thi chuyến" : "Xem nhiệm vụ"} onPress={open} />
     <Row title="Chi tiết phân công" hint={displayTime(item.plannedStartTime)+" → "+clock(item.plannedEndTime)} label={"Xem " + item.tripNumber} press={detail} />
@@ -46,7 +46,7 @@ export function TripFocus({ item, operation: op, route, open, detail }: {
 }
 
 export function CurrentWork({ op }: { op: OperationalTask }) {
-  const { current, phase, actor, earliestDeparture } = op;
+  const { current, phase, actor, scheduledDeparture } = op;
   const depart = phase === "DEPART" || phase === "TOO_EARLY";
   const action = op.readiness?.action === "depart" ? "Đã đủ điều kiện xác nhận xe rời kho" :
     op.readiness?.action === "arrive" ? "Chỉ xác nhận khi xe đã đến đúng điểm và dừng an toàn" :
@@ -68,7 +68,7 @@ export function CurrentWork({ op }: { op: OperationalTask }) {
     </View>}
     <View style={[ux.line,ux.blue]}><StitchIcon name="clock" /><View style={ux.flex}>
       <Text style={ux.bold}>{action}</Text>
-      {earliestDeparture && !op.readiness && <Text style={ux.body}>Mốc rời sớm nhất · {displayTime(earliestDeparture)}</Text>}
+      {scheduledDeparture && !op.readiness && <Text style={ux.body}>Dự kiến rời kho · {displayTime(scheduledDeparture)}</Text>}
       {phase === "INCOMPLETE" ? <Text style={ux.meta}>Làm mới chuyến. Nếu vẫn bị chặn, liên hệ điều phối.</Text> :
         <Text style={ux.meta}>Phụ trách · {actor === "WAREHOUSE" ? "Nhân viên kho" : actor === "DRIVER" ? "Tài xế" : "Hệ thống"}</Text>}
     </View></View>

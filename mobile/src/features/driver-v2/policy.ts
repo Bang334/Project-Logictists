@@ -39,7 +39,6 @@ export function startBlock(assignment: Assignment, trip: Trip, all: readonly Ass
   if (!online) return "OFFLINE";
   if (trip.executionAssignmentId || trip.actualStart) return "ACTOR_CONFLICT";
   if (trip.eligibility !== "VERIFIED") return "ELIGIBILITY_UNKNOWN";
-  if (now < trip.startWindow.opensAt) return "TOO_EARLY";
   if (now > trip.startWindow.closesAt) return "WINDOW_CLOSED";
   return null;
 }

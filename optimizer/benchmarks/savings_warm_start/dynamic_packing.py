@@ -4,7 +4,7 @@ from typing import Any
 
 from app.hybrid_alns.models import CargoItem, PlacedItem
 from app.hybrid_alns.packing_checker import FastPackingChecker, is_path_to_door_clear
-from app.packing_rules import resolve_can_rotate, score_candidate_balance_and_fragility
+from app.packing_rules import resolve_can_rotate, score_candidate_fragility
 
 
 class FastDynamicPackingChecker(FastPackingChecker):
@@ -78,23 +78,14 @@ class FastDynamicPackingChecker(FastPackingChecker):
             else edges
         )
 
-        half_w = self.W / 2.0 if self.W > 0 else 1.0
-        total_w_base = 0.0
-        moment_y_base = 0.0
         kinds: dict[str, str] = {}
         has_fragile = False
         for box in current_placed:
             kinds[box.item_id] = box.cargo_kind
             if box.cargo_kind == "FRAGILE":
                 has_fragile = True
-            pw = float(getattr(box, "weight_kg", 0.0) or 0.0)
-            if pw > 0:
-                total_w_base += pw
-                moment_y_base += pw * (float(box.y) + float(box.width_cm) / 2.0)
 
         cand_weight = float(item.weight_kg)
-        cw = max(0.0, cand_weight)
-        total_w = total_w_base + cw
         fragile_relevant = item.cargo_kind == "FRAGILE" or has_fragile
         corridor_limit = self.W - epsilon
         limit_l = self.L + epsilon
@@ -106,7 +97,6 @@ class FastDynamicPackingChecker(FastPackingChecker):
             if length > limit_l or width > limit_w:
                 continue
             max_x = limit_l - length
-            half_width = width / 2.0
             for x, y in sorted_points:
                 if x > max_x + 1e-9 or x * 1000.0 + min_y_penalty >= best_score + 1e-9:
                     break
@@ -114,12 +104,7 @@ class FastDynamicPackingChecker(FastPackingChecker):
                 if end_x > limit_l or end_y > limit_w:
                     continue
                 corridor = 150.0 if y > epsilon and end_y < corridor_limit else 0.0
-                if total_w > 1e-6:
-                    new_cg_y = (moment_y_base + cw * (y + half_width)) / total_w
-                else:
-                    new_cg_y = half_w
-                imbalance = round(abs(new_cg_y - half_w) / half_w, 4)
-                base_score = x * 1000.0 + corridor + imbalance * 120.0 + y * 0.05
+                base_score = x * 1000.0 + corridor + y * 0.05
                 if base_score >= best_score + 1e-9:
                     continue
 
@@ -160,13 +145,13 @@ class FastDynamicPackingChecker(FastPackingChecker):
                     continue
 
                 if fragile_relevant:
-                    imbalance, fragility = score_candidate_balance_and_fragility(
+                    fragility = score_candidate_fragility(
                         cand_x=x, cand_y=y, cand_l=length, cand_w=width,
                         cand_weight_kg=cand_weight, cand_cargo_kind=item.cargo_kind,
                         current_placed=current_placed, cargo_kind_by_id=kinds,
                         floor_length_cm=self.L, floor_width_cm=self.W,
                     )
-                    score = x * 1000.0 + corridor + imbalance * 120.0 + fragility * 140.0 + y * 0.05
+                    score = x * 1000.0 + corridor + fragility * 140.0 + y * 0.05
                 else:
                     score = base_score
                 if score < best_score:

@@ -233,10 +233,6 @@ class CostPolicy(StrictContractModel):
     late_delivery_penalty_value: float = Field(default=200_000, ge=0)
     max_routes_per_day: Optional[int] = Field(default=None, ge=1, le=10_000)
     driving_rest_policy: Optional[DrivingRestPolicy] = None
-    weight_balance_penalty_vnd_per_percent: int = Field(default=0, ge=0)
-    enforce_weight_balance: bool = False
-    max_lateral_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
-    max_longitudinal_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
     out_of_region_order_penalty_vnd: int = Field(default=250_000, ge=0)
     split_fee_per_extra_part_vnd: int = Field(default=50_000, ge=0)
 
@@ -298,23 +294,6 @@ class PlacedItem(StrictContractModel):
     floor_rotation_locked: Optional[bool] = None
 
 
-class WeightBalanceMetrics(StrictContractModel):
-    total_weight_kg: float = 0.0
-    cg_x_cm: float = 0.0
-    cg_y_cm: float = 0.0
-    cg_x_percent: float = 50.0
-    cg_y_percent: float = 50.0
-    lateral_offset_cm: float = 0.0
-    longitudinal_offset_cm: float = 0.0
-    lateral_imbalance_percent: float = 0.0
-    longitudinal_imbalance_percent: float = 0.0
-    left_weight_kg: float = 0.0
-    right_weight_kg: float = 0.0
-    front_weight_kg: float = 0.0
-    rear_weight_kg: float = 0.0
-    status: Literal["EMPTY", "BALANCED", "MODERATE", "IMBALANCED"] = "EMPTY"
-
-
 class MovementPoint(StrictContractModel):
     x: float
     y: float
@@ -354,7 +333,6 @@ class FloorState(StrictContractModel):
     unload_sequence: List[str] = Field(default_factory=list)
     package_access_paths: List[PackageAccessPath] = Field(default_factory=list)
     unload_paths: List[PackageAccessPath] = Field(default_factory=list)
-    weight_balance: Optional[WeightBalanceMetrics] = None
     error_code: Optional[str] = None
     error_message: Optional[str] = None
 
@@ -364,22 +342,6 @@ class DemoStackingPolicy(StrictContractModel):
     lift_clearance_cm: float = Field(gt=0, allow_inf_nan=False)
     owner_mode: Literal["SAME_CUSTOMER", "ANY_CUSTOMER"] = "SAME_CUSTOMER"
     max_top_load_percent: int = Field(default=30, ge=1, le=100)
-    enforce_weight_balance: bool = False
-    max_lateral_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
-    max_longitudinal_imbalance_percent: Optional[float] = Field(default=None, gt=0, le=100)
-
-    @model_serializer(mode="wrap")
-    def _serialize_preserving_legacy_shape(self, handler):
-        data = handler(self)
-        if (
-            not self.enforce_weight_balance
-            and self.max_lateral_imbalance_percent is None
-            and self.max_longitudinal_imbalance_percent is None
-        ):
-            data.pop("enforce_weight_balance", None)
-            data.pop("max_lateral_imbalance_percent", None)
-            data.pop("max_longitudinal_imbalance_percent", None)
-        return data
 
 
 def default_stacking_policy() -> DemoStackingPolicy:
@@ -399,43 +361,8 @@ class SpatialValidationResult(StrictContractModel):
     error_message: Optional[str] = None
     max_weight_kg: float = 0.0
     max_area_cm2: float = 0.0
-    max_lateral_imbalance_percent: Optional[float] = None
     step_states: List[FloorState] = Field(default_factory=list)
     demo_stacking: Optional[DemoStackingPolicy] = None
-
-
-class CurfewWindow(StrictContractModel):
-    max_payload_kg: float = Field(gt=0)
-    start_sec: int = Field(ge=0)
-    end_sec: int = Field(gt=0)
-
-
-def advance_past_curfews(
-    arrival_sec: float,
-    service_sec: int,
-    vehicle_payload_kg: float,
-    curfews: Sequence[object],
-) -> float:
-    """Shift arrival past any curfew window overlapping [t, t + service_sec) for heavy vehicles."""
-    if not curfews:
-        return arrival_sec
-    t = arrival_sec
-    svc = max(0, int(service_sec))
-    changed = True
-    while changed:
-        changed = False
-        for cw in curfews:
-            if vehicle_payload_kg <= float(cw.max_payload_kg) + 1e-6:
-                continue
-            overlaps = (
-                (t < cw.end_sec and (t + svc) > cw.start_sec)
-                if svc > 0
-                else (cw.start_sec <= t < cw.end_sec)
-            )
-            if overlaps:
-                t = float(cw.end_sec)
-                changed = True
-    return t
 
 
 class OrderPair(StrictContractModel):
@@ -460,8 +387,6 @@ class OrderPair(StrictContractModel):
     service_time_sec: int = Field(default=1200, ge=0)
     pickup_service_time_sec: Optional[int] = Field(default=None, ge=0)
     delivery_service_time_sec: Optional[int] = Field(default=None, ge=0)
-    pickup_curfew_windows: List[CurfewWindow] = Field(default_factory=list)
-    delivery_curfew_windows: List[CurfewWindow] = Field(default_factory=list)
     time_window_basis: Literal["SERVICE_START"] = "SERVICE_START"
     package_contract_version: Optional[Literal["1"]] = None
 
@@ -769,7 +694,6 @@ class RouteCostBreakdown(StrictContractModel):
     overtime_pay_vnd: int = Field(default=0, ge=0)
     toll_cost_vnd: int = 0
     overnight_allowance_vnd: int = 0
-    weight_balance_penalty_vnd: int = 0
     transfer_fee_vnd: int = 0
     split_fee_vnd: int = 0
     total_cost_vnd: int

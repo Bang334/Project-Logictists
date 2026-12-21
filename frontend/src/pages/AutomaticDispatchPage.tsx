@@ -61,7 +61,7 @@ import {
   ReloadOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
-import { apiErrorMessage, branchesApi, driversApi, ordersApi, settingsApi, tripsApi, vehiclesApi, zonesApi, type AvailableDispatchOrdersSummary } from '../api/client';
+import { apiErrorMessage, branchesApi, driversApi, ordersApi, settingsApi, tripsApi, vehiclesApi, type AvailableDispatchOrdersSummary } from '../api/client';
 import { getRealtimeSocket } from '../api/realtime';
 import MapboxMap, { MAP_ROUTE_COLORS, MapMarker, type MapSimulationControls, type SimulationPositionSource } from '../components/MapboxMap';
 import FloorPackingVisualizer from '../components/FloorPackingVisualizer';
@@ -149,6 +149,7 @@ const DEMO_CUSTOM_JSON_SCOPE = 'demo:custom-json';
 const DEMO_CASE_PREFIX = 'demo:case:';
 const DATABASE_DEMO_SCOPE = 'demo:database-500';
 const ROLLING_500_20_30_DEMO_SCOPE = 'demo:dataset:rolling_500_20_30';
+const LK200_DEMO_SCOPE = 'demo:dataset:lk200';
 const LEGACY_512_DEMO_CASE: DemoCaseSummaryUI = {
   id: 'db_legacy_512_orders_demo',
   filename: 'db_legacy_512_orders_demo.json',
@@ -222,6 +223,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const [availableDrivers, setAvailableDrivers] = useState<Driver[]>([]);
   const [loadingCounts, setLoadingCounts] = useState({ orders: true, vehicles: true, drivers: true });
   const countRequest = useRef(0);
+  const [loadedScope, setLoadedScope] = useState<{ orders?: string; vehicles?: string; drivers?: string }>({});
+  const pendingFocus = useRef<string | null>(null);
   const [optimization, setOptimization] = useState<AutomaticOptimizationResponseUI | null>(null);
   useEffect(() => () => {
     rollingDemoRequest.current?.abort();
@@ -263,7 +266,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     : demoCases[0].id;
   const selectedScopeValue = demoScope ?? selectedBranchId;
   const [effectiveSettings, setEffectiveSettings] = useState<EffectiveSettings | null>(null);
-  const [restrictedZones, setRestrictedZones] = useState<import('../types').LoadRestrictionZone[]>([]);
   const [runningDemo, setRunningDemo] = useState<boolean>(false);
   const [demoProgress, setDemoProgress] = useState<DemoRunProgressUI | null>(null);
   const [demoPollFailed, setDemoPollFailed] = useState<boolean>(false);
@@ -363,11 +365,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     [planningTimezone],
   );
 
-  const loadCounts = useCallback(async (branchId: string, isCurrent: () => boolean) => {
+  const loadCounts = useCallback(async (branchId: string, isCurrent: () => boolean, refreshDrivers = true) => {
     const request = ++countRequest.current;
     const current = () => request === countRequest.current && isCurrent();
     setLoadingCounts(previous => ({ ...previous, orders: true, vehicles: true }));
-    setDriverRefresh(value => value + 1);
+    if (refreshDrivers) setDriverRefresh(value => value + 1);
     async function load<T>(
       key: 'orders' | 'vehicles', label: string,
       fetch: Promise<{ data: T[]; summary?: AvailableDispatchOrdersSummary }>,
@@ -375,7 +377,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     ) {
       try {
         const response = await fetch;
-        if (current()) update(response.data, response.summary);
+        if (current()) {
+          update(response.data, response.summary);
+          setLoadedScope(previous => ({ ...previous, [key]: branchId }));
+        }
       } catch {
         if (current()) message.error(`Không tải được ${label} cho tối ưu tự động`);
       } finally {
@@ -416,6 +421,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     void driversApi.getAvailable(selectedBranchId, 'HUB_TO_HUB', planningStartAt).then(({ data }) => {
       if (!current) return;
       setAvailableDrivers(data);
+      setLoadedScope(previous => ({ ...previous, drivers: selectedBranchId }));
       setCounts(previous => ({ ...previous, drivers: data.length }));
     }).catch(() => {
       if (!current) return;
@@ -467,25 +473,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   }, [selectedBranchId, companyWide, scopeVersion]);
 
   useEffect(() => {
-    if (!selectedBranchId || !zonesApi?.list) {
-      setRestrictedZones([]);
-      return;
-    }
-    let active = true;
-    zonesApi
-      .list(companyWide ? undefined : selectedBranchId)
-      .then((res) => {
-        if (active) setRestrictedZones((res.data || []).filter((z) => z.active));
-      })
-      .catch(() => {
-        if (active) setRestrictedZones([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [selectedBranchId, companyWide, scopeVersion]);
-
-  useEffect(() => {
     const currentReqId = ++restoreRequestIdRef.current;
     if (editedStartTime.current?.branchId !== selectedBranchId) {
       editedStartTime.current = undefined;
@@ -510,10 +497,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       setActiveStepIndex(0);
       void restoreStateForBranch(selectedBranchId, currentReqId);
     }
-    void loadCounts(selectedBranchId, () => active);
-    return () => {
-      active = false;
-    };
+    // The driver effect already runs on a scope or departure change.
+    void loadCounts(selectedBranchId, () => active, false);
+    return () => { active = false; };
   }, [loadCounts, selectedBranchId, restoreStateForBranch]);
 
   const activeOptimizationJobId = optimization?.id;
@@ -525,6 +511,27 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     ACTIVE_OPTIMIZATION_STATUSES.has(activeOptimizationStatus ?? '')
   );
   const canceling = requestingCancellation || activeOptimizationStatus === 'CANCEL_REQUESTED';
+  // Progress updates use the current job snapshot. Coalesce focus events until
+  // the run ends, then fetch newly eligible orders without resetting the plan.
+  useEffect(() => {
+    if (!selectedBranchId || demoScope) {
+      pendingFocus.current = null;
+      return;
+    }
+    if (pendingFocus.current !== selectedBranchId) pendingFocus.current = null;
+    const refresh = () => {
+      if (starting || applying || canceling) {
+        pendingFocus.current = selectedBranchId;
+        return;
+      }
+      pendingFocus.current = null;
+      void loadCounts(selectedBranchId, () => true);
+    };
+    if (pendingFocus.current) refresh();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [selectedBranchId, demoScope, starting, applying, canceling, loadCounts]);
+
   const optimizationDisabled =
     !selectedBranchId || loadingBranches || loadingCounts.orders || loadingCounts.vehicles || loadingCounts.drivers ||
     applying || starting || canceling;
@@ -1091,7 +1098,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const openRollingDemo = async () => {
     if (!optimization || !canOpenRollingDemo || (rollingDemoRequest.current && !rollingDemoRequest.current.signal.aborted)) return;
     const sourceJobId = optimization.id;
-    if (rollingDemo?.sourceJobId === sourceJobId) {
+    if (rollingDemo?.sourceJobId === sourceJobId && rollingDemo.candidateNumber === selectedCandidateNumber && rollingDemo.closedThrough > 1) {
       setRollingDemoOpen(true);
       return;
     }
@@ -1101,7 +1108,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     try {
       const dayOne = await tripsApi.openRollingScheduleDemo(sourceJobId, selectedCandidateNumber, request.signal);
       if (request.signal.aborted) return;
-      setRollingDemo({ sourceJobId, days: [dayOne], closedThrough: dayOne.day });
+      setRollingDemo({ sourceJobId, candidateNumber: selectedCandidateNumber, days: [dayOne], closedThrough: dayOne.day });
       setRollingDemoOpen(true);
     } catch (error) {
       if (!request.signal.aborted) message.error(apiErrorMessage(error));
@@ -3143,6 +3150,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     const demoGroupOptions = [
       { value: DATABASE_DEMO_SCOPE, label: 'Bộ demo 100 đơn từ database (10 kho · 8 tài xế)' },
       { value: ROLLING_500_20_30_DEMO_SCOPE, label: 'Bộ demo cuốn chiếu 500 đơn · 20 kho (30 xe/tài xế)' },
+      { value: LK200_DEMO_SCOPE, label: 'Bộ liên kho 200 đơn · 38 kho · 24 xe và 24 tài xế' },
       ...allDemoCases.map((c) => ({
         value: `${DEMO_CASE_PREFIX}${c.id}`,
         label: `🧪 Demo: ${c.name} (${c.orders_count} đơn · ${c.vehicles_count} xe)`,
@@ -3231,8 +3239,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     );
   }
 
-  if ((demoScope === DATABASE_DEMO_SCOPE || demoScope === ROLLING_500_20_30_DEMO_SCOPE) && user) {
-    const isRollingDataset = demoScope === ROLLING_500_20_30_DEMO_SCOPE;
+  const fileDatasetId = demoScope === LK200_DEMO_SCOPE ? 'lk200'
+    : demoScope === ROLLING_500_20_30_DEMO_SCOPE ? 'rolling_500_20_30' : undefined;
+  if ((demoScope === DATABASE_DEMO_SCOPE || fileDatasetId) && user) {
     return (
       <main className="dispatch-page" aria-label="Điều phối tự động">
         <div className="dispatch-page-header">
@@ -3240,10 +3249,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
         </div>
         <Suspense fallback={<Spin aria-label="Đang tải demo lịch tài xế" />}>
           <DriverScheduleDemoPage
-            key={isRollingDataset ? 'rolling_500_20_30' : 'database'}
+            key={fileDatasetId ?? 'database'}
             embedded
-            source={isRollingDataset ? 'file' : 'database'}
-            initialDatasetId={isRollingDataset ? 'rolling_500_20_30' : undefined}
+            source={fileDatasetId ? 'file' : 'database'}
+            initialDatasetId={fileDatasetId}
             userId={user.id}
           />
         </Suspense>
@@ -3596,7 +3605,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           {/* Thẻ 1: Đơn sẵn sàng */}
           <Col xs={12} sm={12} lg={6}>
             <Card
-              loading={loadingCounts.orders}
+              loading={loadingCounts.orders && loadedScope.orders !== selectedBranchId}
               bordered={false}
               style={{
                 borderRadius: 12,
@@ -3642,7 +3651,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           {/* Thẻ 2: Kiện vật lý */}
           <Col xs={12} sm={12} lg={6}>
             <Card
-              loading={loadingCounts.orders}
+              loading={loadingCounts.orders && loadedScope.orders !== selectedBranchId}
               bordered={false}
               style={{
                 borderRadius: 12,
@@ -3688,7 +3697,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           {/* Thẻ 3: Xe đủ điều kiện */}
           <Col xs={12} sm={12} lg={6}>
             <Card
-              loading={loadingCounts.vehicles}
+              loading={loadingCounts.vehicles && loadedScope.vehicles !== selectedBranchId}
               bordered={false}
               style={{
                 borderRadius: 12,
@@ -3734,7 +3743,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           {/* Thẻ 4: Tài xế khả dụng */}
           <Col xs={12} sm={12} lg={6}>
             <Card
-              loading={loadingCounts.drivers}
+              loading={loadingCounts.drivers && loadedScope.drivers !== selectedBranchId}
               bordered={false}
               style={{
                 borderRadius: 12,
@@ -4070,7 +4079,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   onMarkerClick={selectMapMarker}
                   groupCoincidentStops={Boolean(currentActiveRoute)}
                   completedStopSequence={showSimulation ? activeStepIndex : 0}
-                  restrictedZones={pageMode === 'BRANCH' ? restrictedZones : []}
                 />
               </Card>
             </Col>

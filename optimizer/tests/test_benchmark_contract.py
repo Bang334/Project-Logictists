@@ -107,10 +107,12 @@ def test_packing_a_scheduled_insertion_matches_a_full_evaluation(monkeypatch, ve
     vehicle.width_cm = vehicle_width
     stops = list(solver._make_stops(solver.orders[0]))
     packing = route_evaluator._validate_route_packing_cached
+    pack_calls = 0
 
     def pack(*args, **kwargs):
-        valid, reason, _ = packing(*args, **kwargs)
-        return valid, reason, 137 if valid else 0
+        nonlocal pack_calls
+        pack_calls += 1
+        return packing(*args, **kwargs)
 
     monkeypatch.setattr(route_evaluator, "_validate_route_packing_cached", pack)
     scheduled = solver._evaluate_route_without_packing(0, stops)
@@ -121,9 +123,9 @@ def test_packing_a_scheduled_insertion_matches_a_full_evaluation(monkeypatch, ve
 
     assert full.feasible is (vehicle_width == 50)
     assert reused == full
-    assert scheduled.cost.weight_balance_penalty_vnd == 0
+    assert pack_calls == 2
     if full.cost is not None:
-        assert full.cost.total_cost_vnd == scheduled.cost.total_cost_vnd + 137
+        assert full.cost.total_cost_vnd == scheduled.cost.total_cost_vnd
 
 
 def test_alns_insertion_leaves_time_to_pack_a_scheduled_candidate(monkeypatch):

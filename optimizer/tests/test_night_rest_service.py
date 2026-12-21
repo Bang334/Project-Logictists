@@ -8,7 +8,7 @@ from app.interprovincial import (
 )
 from app.main import ManualScheduleRequest, ManualScheduleStop, schedule_manual
 from app.models import (
-    CargoItem, CurfewWindow, DrivingRestPolicy, FleetVehicle, LocationPoint,
+    CargoItem, DrivingRestPolicy, FleetVehicle, LocationPoint,
     OrderPair, ScheduledStop, WarehouseOperatingWindow,
 )
 from app.route_timeline import schedule_segments
@@ -101,14 +101,6 @@ def test_night_rest_is_rechecked_after_warehouse_hours_alignment():
     assert sim.scheduled_stops[0].arrival_time_sec == DAY + 6 * HOUR
 
 
-def test_night_rest_is_rechecked_after_curfew_alignment():
-    sim = _schedule(21 * HOUR, 21 * HOUR, pickup_curfew_windows=[
-        CurfewWindow(max_payload_kg=1000, start_sec=21 * HOUR, end_sec=23 * HOUR),
-    ])
-    assert sim.feasible
-    assert sim.scheduled_stops[0].arrival_time_sec == DAY + 6 * HOUR
-
-
 def test_warehouse_open_only_during_sleep_cannot_be_served():
     pickup = LocationPoint(id='p', name='Night only', latitude=21, longitude=105,
                           operating_windows=[WarehouseOperatingWindow(start_sec=HOUR, end_sec=5 * HOUR)])
@@ -129,14 +121,12 @@ def test_manual_service_with_zero_travel_also_waits_for_night_sleep():
     assert result['stops'] == [{'arrival_sec': HOUR, 'departure_sec': HOUR + 19 * 60}]
 
 
-def test_night_sleep_delay_also_checks_warehouse_and_curfew_again():
+def test_night_sleep_delay_also_checks_warehouse_hours():
     pickup = LocationPoint(id='p', name='Pickup', latitude=21, longitude=105,
-                          operating_windows=[WarehouseOperatingWindow(start_sec=5 * HOUR, end_sec=11 * HOUR)])
-    sim = _schedule(21 * HOUR, 21 * HOUR, pickup_location=pickup, pickup_curfew_windows=[
-        CurfewWindow(max_payload_kg=1000, start_sec=DAY + 6 * HOUR, end_sec=DAY + 9 * HOUR),
-    ])
+                          operating_windows=[WarehouseOperatingWindow(start_sec=7 * HOUR, end_sec=11 * HOUR)])
+    sim = _schedule(21 * HOUR, 21 * HOUR, pickup_location=pickup)
     assert sim.feasible
-    assert sim.scheduled_stops[0].arrival_time_sec == DAY + 9 * HOUR
+    assert sim.scheduled_stops[0].arrival_time_sec == DAY + 7 * HOUR
 
 
 def test_partial_night_segment_does_not_reset_daily_driving():

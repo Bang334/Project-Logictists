@@ -72341,15 +72341,11 @@
       "rest_allowance_during_service": true
     },
     "enable_relay_transfers": true,
-    "enforce_weight_balance": false,
     "monthly_working_minutes": 10560,
     "fuel_price_per_liter_vnd": 23500,
     "late_delivery_penalty_mode": "NONE",
     "late_delivery_penalty_value": 0,
-    "unassigned_order_penalty_vnd": 1000000000,
-    "max_lateral_imbalance_percent": null,
-    "max_longitudinal_imbalance_percent": null,
-    "weight_balance_penalty_vnd_per_percent": 0
+    "unassigned_order_penalty_vnd": 1000000000
   },
   "drivers": [
     {

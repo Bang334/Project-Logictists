@@ -34,10 +34,11 @@ const adminProfile = {
 };
 
 function Probe() {
-  const { branchId, setBranchId, logout, loading } = useAuth();
+  const { branchId, setBranchId, logout, loading, scopeVersion } = useAuth();
   if (loading) return <span>loading</span>;
   return (
     <div>
+      <output aria-label="scope">{scopeVersion}</output>
       <output aria-label="branch">{branchId ?? 'ALL'}</output>
       <button onClick={() => setBranchId('branch-dad')}>pick-dad</button>
       <button onClick={() => setBranchId(undefined)}>pick-all</button>
@@ -53,6 +54,27 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('AuthContext branch persistence', () => {
+  it('keeps scope for reordered permissions but invalidates revoked access', async () => {
+    sessionStorage.setItem('tms_token', 'token');
+    const response = (permissions: string[]) => ({
+      status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() },
+      data: { accessToken: permissions.join(','), expiresAt: '2026-12-23T00:00:00.000Z',
+        user: { ...adminProfile, permissions, grants: [{ ...adminProfile.grants[0], permissions }] } },
+    });
+    vi.mocked(authApi.refresh)
+      .mockResolvedValueOnce(response(['trips.plan', 'trips.read']))
+      .mockResolvedValueOnce(response(['trips.read', 'trips.plan']))
+      .mockResolvedValueOnce(response(['trips.read']));
+    render(<AuthProvider><Probe /></AuthProvider>);
+    const scope = await screen.findByLabelText('scope');
+    const initial = scope.textContent;
+    fireEvent.focus(window);
+    await waitFor(() => expect(sessionStorage.getItem('tms_token')).toBe('trips.read,trips.plan'));
+    expect(scope.textContent).toBe(initial);
+    fireEvent.focus(window);
+    await waitFor(() => expect(scope.textContent).not.toBe(initial));
+  });
+
   it('restores selected branchId across reload in sessionStorage and clears on ALL or logout', async () => {
     sessionStorage.setItem('tms_token', 'token-1');
     vi.mocked(authApi.getProfile).mockResolvedValue({

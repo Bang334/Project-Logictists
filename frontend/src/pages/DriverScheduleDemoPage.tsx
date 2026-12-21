@@ -26,7 +26,7 @@ import './DriverScheduleDemoPage.css';
 
 const LAST_DAY = 7;
 const DEFAULT_DATASET_ID = '500';
-const FILE_DATASET_IDS = new Set(['500', '200', 'rolling_500_20_30']);
+const FILE_DATASET_IDS = new Set(['500', '200', 'rolling_500_20_30', 'lk200']);
 const EMPTY_STATE: DemoState = { days: [], selected: [], jobId: null, replanJobId: null, closedThrough: 0 };
 
 function storageKeyFor(source: 'file' | 'database', userId: string, datasetId: string) {
@@ -48,7 +48,7 @@ function readDatasetPreference(source: 'file' | 'database', userId: string, init
 }
 
 type DemoState = { days: ScheduleDemoResult[]; selected: string[]; jobId: string | null; replanJobId: string | null; closedThrough: number };
-export type RollingDemoProgress = Pick<DemoState, 'days' | 'closedThrough'> & { sourceJobId: string };
+export type RollingDemoProgress = Pick<DemoState, 'days' | 'closedThrough'> & { sourceJobId: string; candidateNumber?: number };
 const savedJobId = (id: unknown) => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id) ? id : null;
 type DeliverySlot = { driverIds: string[]; at: number; finished: number; signature: string };
 
@@ -139,6 +139,7 @@ export default function DriverScheduleDemoPage({
 }: DriverScheduleDemoPageProps) {
   const isContinuation = Boolean(continuation);
   const continuationJobId = continuation?.sourceJobId;
+  const sourceCandidate = continuation?.candidateNumber;
   const [datasetId, setDatasetId] = useState<string>(() => readDatasetPreference(source, userId, initialDatasetId));
   const storageKey = storageKeyFor(source, userId, datasetId);
   const inputError = source === 'database' ? 'Chưa tải được bộ đơn demo từ database.' : 'Chưa đọc được tệp đầu vào demo.';
@@ -166,7 +167,7 @@ export default function DriverScheduleDemoPage({
   const cancelingReplan = useRef(false);
   const requestId = useRef<{ id: string; all: boolean } | null>(null);
   const replanRequest = useRef<AbortController | null>(null);
-  const [busy, setBusy] = useState<'start' | 'stop' | 'cancel' | 'apply' | 'advance' | 'apply-day' | null>(null);
+  const [busy, setBusy] = useState<'start' | 'stop' | 'cancel' | 'apply' | 'advance' | 'refresh' | 'apply-day' | null>(null);
   const [applyingCandidate, setApplyingCandidate] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [viewDay, setViewDay] = useState<number | null>(null);
@@ -192,6 +193,8 @@ export default function DriverScheduleDemoPage({
   const viewed = days.find(item => item.day === viewDay) ?? current;
   const lastDay = current?.daily_dispatch ? LAST_DAY : 5;
   const nextDay = current && current.day < lastDay ? current.day + 1 : null;
+  const liveDayTwo = nextDay === 2 && !!sourceCandidate && !!continuationJobId && !current?.demo_new_orders?.length;
+  const incoming = liveDayTwo ? current?.orders.filter(order => order.is_new) ?? [] : [];
   const demoNewOrders = nextDay === 2 ? current?.demo_new_orders ?? [] : [];
   const demoNewOrderCount = demoNewOrders.filter(order => selected.includes(order.id)).length;
   const stagedDemoCount = proposal ? 0 : demoNewOrderCount;
@@ -254,7 +257,7 @@ export default function DriverScheduleDemoPage({
 
   useEffect(() => {
     if (continuationJobId) {
-      onContinuationChange?.({ days: state.days, closedThrough: state.closedThrough, sourceJobId: continuationJobId });
+      onContinuationChange?.({ days: state.days, closedThrough: state.closedThrough, sourceJobId: continuationJobId, candidateNumber: sourceCandidate });
       return;
     }
     try {
@@ -262,7 +265,7 @@ export default function DriverScheduleDemoPage({
     } catch {
       // The demo also works for the current tab while browser storage is disabled.
     }
-  }, [state, storageKey, continuationJobId, onContinuationChange]);
+  }, [state, storageKey, continuationJobId, sourceCandidate, onContinuationChange]);
 
   const beforePlan = beforeResult?.plan;
   const afterPlan = afterResult?.plan;
@@ -424,7 +427,7 @@ export default function DriverScheduleDemoPage({
     }
   }
 
-  async function run(action: 'start' | 'stop' | 'cancel' | 'apply' | 'advance' | 'apply-day', candidateNumber?: number, progress = state, all = false) {
+  async function run(action: 'start' | 'stop' | 'cancel' | 'apply' | 'advance' | 'refresh' | 'apply-day', candidateNumber?: number, progress = state, all = false) {
     if (busy || (action === 'advance' && replanRequest.current)) return;
     setBusy(action);
     if (action === 'apply' && candidateNumber !== undefined) {
@@ -456,13 +459,20 @@ export default function DriverScheduleDemoPage({
           ? tripsApi.applyDriverScheduleDemo(job.id, candidateNumber, datasetId)
           : tripsApi.applyDriverScheduleDemo(job.id, candidateNumber)));
         setJob(null);
-      } else if (action === 'advance') {
-        const previous = progress.days[progress.days.length - 1];
+      } else if (action === 'advance' || action === 'refresh') {
+        let previous = progress.days[progress.days.length - 1];
         if (!previous || progress.closedThrough < previous.day || previous.day >= (previous.daily_dispatch ? LAST_DAY : 5)) return;
         const day = previous.day + 1;
         setReplanJob(undefined);
         const controller = new AbortController();
         replanRequest.current = controller;
+        if (liveDayTwo && continuationJobId && sourceCandidate && !progress.replanJobId) {
+          previous = await tripsApi.openRollingScheduleDemo(continuationJobId, sourceCandidate, controller.signal);
+          if (controller.signal.aborted) return;
+          const refreshed = previous;
+          setState(saved => ({ ...saved, days: [refreshed], selected: [] }));
+        }
+        if (action === 'refresh') return;
         const onJob = (update: ScheduleDemoReplanJob) => {
           if (controller.signal.aborted) return;
           setState(saved => saved.replanJobId === update.id ? saved : { ...saved, replanJobId: update.id });
@@ -508,7 +518,7 @@ export default function DriverScheduleDemoPage({
       const message = isAxiosError<{ message?: unknown }>(cause) ? cause.response?.data?.message : undefined;
       setError(typeof message === 'string' ? message : 'Không thể tính lịch demo. Bạn có thể thử lại.');
     } finally {
-      if (action === 'advance') {
+      if (action === 'advance' || action === 'refresh') {
         replanRequest.current = null;
         setReplanJob(undefined);
         stoppingReplan.current = false;
@@ -838,6 +848,8 @@ export default function DriverScheduleDemoPage({
                 <p>
                   {stagedDemoCount > 0
                     ? `${(current.pending_order_ids?.length ?? 0) + stagedDemoCount} đơn chờ xếp, gồm ${stagedDemoCount} đơn demo mới.`
+                    : liveDayTwo
+                    ? `${current.pending_order_ids?.length ?? 0} đơn chờ xếp, gồm ${incoming.length} đơn mới đủ điều kiện sau khi bắt đầu tối ưu ngày 1.`
                     : isContinuation
                     ? `${current.pending_order_ids?.length ?? 0} đơn còn chờ từ đợt điều phối đã chọn.`
                     : current.daily_dispatch && current.catalog.length === 0
@@ -846,6 +858,12 @@ export default function DriverScheduleDemoPage({
                     ? `${current.pending_order_ids?.length ?? 0} đơn đang chờ phân. Bạn có thể thêm đơn mẫu cho đợt này.`
                     : `Mỗi mẫu tạo một đơn mới với mã riêng của ngày ${nextDay}.`}
                 </p>
+                {incoming.length > 0 && (
+                  <details>
+                    <summary>Đơn mới từ hệ thống ({incoming.length})</summary>
+                    {incoming.map(order => <p key={order.id}>{order.code} · {order.destination} · {order.package_count} kiện</p>)}
+                  </details>
+                )}
                 {proposal && (
                   <div className="driver-demo__proposal-note">
                     {proposal.daily_dispatch ? (
@@ -861,6 +879,10 @@ export default function DriverScheduleDemoPage({
                   </div>
                 )}
               </div>
+              {liveDayTwo && !proposal && (
+                <Button icon={<ReloadOutlined />} loading={busy === 'refresh'} disabled={!!busy || !!state.replanJobId}
+                  onClick={() => void run('refresh')}>Cập nhật đơn mới</Button>
+              )}
               {demoNewOrders.length > 0 && (
                 <Button icon={<PlusOutlined />} onClick={() => setDemoNewOrdersOpen(true)}>
                   Demo đơn mới

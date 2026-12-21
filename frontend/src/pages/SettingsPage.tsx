@@ -30,7 +30,6 @@ import {
   SettingsGroupKey,
 } from '../types/settings';
 import { SettingsAuditLogCard } from '../components/settings/SettingsAuditLogCard';
-import { LoadRestrictionZonesCard } from '../components/settings/LoadRestrictionZonesCard';
 import { TransportSettingsCard } from '../components/settings/TransportSettingsCard';
 import { DriverPaySettingsCard } from '../components/settings/DriverPaySettingsCard';
 import {
@@ -74,11 +73,6 @@ function validateDraft(
   draft: SettingsDraftState,
 ): string | null {
   const checkOptimization = scopeType === 'COMPANY' || draft.overrides.optimization;
-  if (checkOptimization && draft.optimization.enforceWeightBalance &&
-    draft.optimization.maxLateralImbalancePercent == null &&
-    draft.optimization.maxLongitudinalImbalancePercent == null) {
-    return 'Nhập ít nhất một ngưỡng lệch tải khi bật giới hạn bắt buộc.';
-  }
   if (
     checkOptimization &&
     draft.optimization.stopMode === 'FIXED_CEILING' &&
@@ -565,14 +559,6 @@ const SettingsPage: React.FC = () => {
             }}
             onToggleOverride={handleToggleOverride}
           />
-
-          {selectedBranchId && selectedBranchId !== 'COMPANY' && (
-            <LoadRestrictionZonesCard
-              branchId={selectedBranchId}
-              branchName={branches.find((b) => b.id === selectedBranchId)?.name}
-              canManage={canManage}
-            />
-          )}
 
           {scopeType === 'COMPANY' && <TransportSettingsCard canManage={canManage} />}
           {scopeType === 'COMPANY' && canManage && <DriverPaySettingsCard />}

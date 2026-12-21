@@ -10,9 +10,6 @@ import {
   RouteProfile,
 } from '../utils/geoSimulation';
 import { MapSimulationOverlay } from './MapSimulationOverlay';
-import type { LoadRestrictionZone } from '../types';
-
-const EMPTY_RESTRICTED_ZONES: LoadRestrictionZone[] = [];
 
 export interface MapMarker {
   id: string;
@@ -78,7 +75,6 @@ interface MapboxMapProps {
   onSimulationStop?: () => void;
   simulationControlsRef?: React.Ref<MapSimulationControls>;
   onSimulationPlayingChange?: (playing: boolean) => void;
-  restrictedZones?: LoadRestrictionZone[];
 }
 
 const TRUCK_SVG_HTML = `
@@ -194,7 +190,6 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
   onSimulationStop,
   simulationControlsRef,
   onSimulationPlayingChange,
-  restrictedZones = EMPTY_RESTRICTED_ZONES,
 }) => {
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const initialEmptyCenterRef = useRef(emptyCenter);
@@ -204,7 +199,6 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
   const lastOverview = useRef(overviewRequest);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
-  const zonePopupRef = useRef<maplibregl.Popup | null>(null);
   const sharedStopsRef = useRef<{ pin: HTMLElement; visits: MapMarker[] }[]>([]);
   const completedStopRef = useRef(completedStopSequence);
   useLayoutEffect(() => {
@@ -333,52 +327,6 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
 
     mapRef.current = map;
     hasFramedRouteRef.current = false;
-    const handleZoneEnter = () => {
-      const canvas = map.getCanvas?.();
-      if (canvas) canvas.style.cursor = 'pointer';
-    };
-    const handleZoneLeave = () => {
-      const canvas = map.getCanvas?.();
-      if (canvas) canvas.style.cursor = '';
-    };
-    const handleZoneClick = (event: maplibregl.MapLayerMouseEvent) => {
-      const props = event.features?.[0]?.properties;
-      if (!props) return;
-      zonePopupRef.current?.remove();
-
-      const popupEl = document.createElement('div');
-      popupEl.className = 'map-zone-popup';
-      popupEl.style.padding = '4px 6px';
-      popupEl.style.fontSize = '12px';
-
-      const nameEl = document.createElement('div');
-      nameEl.style.fontWeight = '600';
-      nameEl.style.color = '#b91c1c';
-      nameEl.textContent = String(props.name || 'Vùng cấm tải');
-      popupEl.appendChild(nameEl);
-
-      const limitEl = document.createElement('div');
-      limitEl.style.color = '#334155';
-      limitEl.style.marginTop = '2px';
-      const maxKg = Number(props.maxPayloadKg);
-      limitEl.textContent = Number.isFinite(maxKg)
-        ? `Hạn chế xe > ${maxKg.toLocaleString('vi-VN')} kg`
-        : 'Hạn chế xe tải theo giờ';
-      popupEl.appendChild(limitEl);
-
-      if (props.curfewSummary) {
-        const windowEl = document.createElement('div');
-        windowEl.style.color = '#64748b';
-        windowEl.style.marginTop = '2px';
-        windowEl.textContent = `Khung giờ cấm: ${String(props.curfewSummary)}`;
-        popupEl.appendChild(windowEl);
-      }
-
-      zonePopupRef.current = new maplibregl.Popup({ offset: 8 })
-        .setLngLat(event.lngLat)
-        .setDOMContent(popupEl)
-        .addTo(map);
-    };
     const handleMapError = () => {
       setMapLoadError(true);
       setIsMapReady(true);
@@ -393,9 +341,6 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
     if (map.isStyleLoaded()) {
       handleMapLoad();
     }
-    map.on('mouseenter', 'restricted-zones-fill', handleZoneEnter);
-    map.on('mouseleave', 'restricted-zones-fill', handleZoneLeave);
-    map.on('click', 'restricted-zones-fill', handleZoneClick);
 
     const resizeObserver = new ResizeObserver(() => {
       map.resize();
@@ -408,11 +353,6 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
       map.off('error', handleMapError);
       map.off('style.load', handleMapLoad);
       map.off('load', handleMapLoad);
-      map.off('mouseenter', 'restricted-zones-fill', handleZoneEnter);
-      map.off('mouseleave', 'restricted-zones-fill', handleZoneLeave);
-      map.off('click', 'restricted-zones-fill', handleZoneClick);
-      zonePopupRef.current?.remove();
-      zonePopupRef.current = null;
       resizeObserver.disconnect();
       if (animationFrameRef.current) {
         cancelAnimationFrame(animationFrameRef.current);
@@ -656,62 +596,6 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
             }
           : { type: 'FeatureCollection', features: [] };
 
-      // 0. Lớp vùng cấm tải theo giờ (hiển thị dưới các tuyến đường)
-      const activeZones = (restrictedZones || []).filter((z) => z.active && Array.isArray(z.polygon));
-      if (activeZones.length === 0) {
-        zonePopupRef.current?.remove();
-        zonePopupRef.current = null;
-      }
-      const zoneGeoJson = {
-        type: 'FeatureCollection',
-        features: activeZones.map((zone) => ({
-          type: 'Feature',
-          properties: {
-            id: zone.id,
-            name: zone.name,
-            maxPayloadKg: zone.maxPayloadKg,
-            curfewSummary: (zone.curfewWindows || [])
-              .map((w) => `${w.startTime}–${w.endTime}`)
-              .join(', '),
-          },
-          geometry: { type: 'Polygon', coordinates: zone.polygon },
-        })),
-      };
-      if (map.getSource('restricted-zones')) {
-        (map.getSource('restricted-zones') as maplibregl.GeoJSONSource).setData(zoneGeoJson as any);
-      } else if (activeZones.length > 0) {
-        map.addSource('restricted-zones', {
-          type: 'geojson',
-          data: zoneGeoJson as any,
-        });
-        const beforeRouteLayer = map.getLayer('route-line-bg') ? 'route-line-bg' : undefined;
-        map.addLayer(
-          {
-            id: 'restricted-zones-fill',
-            type: 'fill',
-            source: 'restricted-zones',
-            paint: {
-              'fill-color': '#ef4444',
-              'fill-opacity': 0.12,
-            },
-          },
-          beforeRouteLayer,
-        );
-        map.addLayer(
-          {
-            id: 'restricted-zones-outline',
-            type: 'line',
-            source: 'restricted-zones',
-            paint: {
-              'line-color': '#dc2626',
-              'line-width': 2,
-              'line-dasharray': [4, 3],
-            },
-          },
-          beforeRouteLayer,
-        );
-      }
-
       // 1. Tuyến đường nền (Đoạn chưa chạy tới: màu xám nhạt nếu đang mô phỏng, hoặc màu xanh nếu tĩnh)
       if (map.getSource('route')) {
         (map.getSource('route') as maplibregl.GeoJSONSource).setData(geojsonData as any);
@@ -872,7 +756,6 @@ const MapboxMap: React.FC<MapboxMapProps> = ({
     enableSimulation,
     preserveViewport,
     gpsTrail, overviewRequest,
-    restrictedZones,
   ]);
 
   const vehicle = followGps ? markers.find(m => m.type === 'VEHICLE') : undefined;

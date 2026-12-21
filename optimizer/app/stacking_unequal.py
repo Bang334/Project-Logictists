@@ -26,19 +26,14 @@ from .models import (
     SpatialValidationResult,
     StopAction,
     VehicleFloor,
-    WeightBalanceMetrics,
 )
 from .packing_rules import (
-    build_floor_balance_context,
-    build_weight_balance_metrics,
-    check_placed_items_weight_balance,
+    build_floor_fragility_context,
     exceeds_top_load_limit,
     is_floor_rotation_locked,
     resolve_can_rotate,
-    resolve_weight_balance_thresholds,
-    score_candidate_balance_and_fragility,
-    score_candidate_balance_and_fragility_ctx,
-    weight_balance_exceeds_limit,
+    score_candidate_fragility,
+    score_candidate_fragility_ctx,
 )
 from .spatial_validator import SpatialValidator
 
@@ -402,7 +397,6 @@ class _UnequalCycleSolver:
         self.budget = budget
         self.unload_step = self._build_unload_steps(stops)
         self.item_class = self._build_item_classes(stops)
-        self.enforce_wb, self.max_lat_wb, self.max_lon_wb = resolve_weight_balance_thresholds(policy)
         self.failed_states: Set[Tuple[int, Tuple[Tuple[object, ...], ...]]] = set()
 
     @staticmethod
@@ -546,9 +540,6 @@ class _UnequalCycleSolver:
                 delivery_stop=delivery_stop,
                 collect_snapshots=True,
                 has_time=self.budget.has_time,
-                enforce_weight_balance=self.enforce_wb,
-                max_lat_imbalance_percent=self.max_lat_wb,
-                max_lon_imbalance_percent=self.max_lon_wb,
             )
             if ok and greedy_res is not None:
                 return greedy_res
@@ -604,10 +595,23 @@ class _UnequalCycleSolver:
             self.failed_states.add(skey)
             return None
 
+        reusable: set[str] = set()
+        if after_unload and load_items:
+            _, above = _compute_children_and_above(after_unload)
+            for it in load_items:
+                if not self.budget.has_time():
+                    return None
+                if any(min(it.length_cm, it.width_cm) <= min(b.placed.length_cm, b.placed.width_cm)
+                       and max(it.length_cm, it.width_cm) <= max(b.placed.length_cm, b.placed.width_cm)
+                       and _ancestors_can_support(b, it, after_unload, above, self.unload_step,
+                                                  self.policy, self.vehicle.height_cm)
+                       for b in after_unload.values()):
+                    reusable.add(it.id)
         ordered_loads = sorted(
             load_items,
             key=lambda it: (
                 -self.unload_step.get(it.id, len(self.stops) + 1),
+                it.id not in reusable,
                 1 if it.cargo_kind == "FRAGILE" else 0,
                 1 if it.allow_upper_tier else 0,
                 -it.weight_kg,
@@ -625,14 +629,6 @@ class _UnequalCycleSolver:
             if len(explored) > _MAX_LAYOUTS_PER_STOP:
                 self.budget.branch_cap_reached = True
                 break
-            if self.enforce_wb and loaded_map:
-                wb_metrics = build_weight_balance_metrics(
-                    [n.placed for n in loaded_map.values()],
-                    self.vehicle.length_cm,
-                    self.vehicle.width_cm,
-                )
-                if weight_balance_exceeds_limit(wb_metrics, self.max_lat_wb, self.max_lon_wb) is not None:
-                    continue
             cur_w = sum(n.placed.weight_kg for n in loaded_map.values())
             floor_area = sum(n.placed.length_cm * n.placed.width_cm for n in loaded_map.values() if n.tier == 1)
             nxt_snaps = snapshots + [(stop_index, tuple(loaded_map.values()), tuple(unload_seq))]
@@ -681,17 +677,19 @@ class _UnequalCycleSolver:
 
         options: List[Tuple[Optional[str], Tuple[float, ...], float, float, float, float, float]] = []
         if item.allow_upper_tier and item.cargo_kind == "STANDARD":
+            incoming = {it.id for it in items}
             bases = sorted(
                 onboard.values(),
                 key=lambda bn: (
+                    bn.placed.item_id in incoming,
                     0 if (
                         tuple(sorted((round(bn.item.length_cm, 2), round(bn.item.width_cm, 2))))
                         == tuple(sorted((round(item.length_cm, 2), round(item.width_cm, 2))))
                     ) else 1,
                     self.unload_step.get(bn.placed.item_id, 999_999) - item_step,
+                    bn.placed.x,
                     bn.placed.length_cm * bn.placed.width_cm - item.length_cm * item.width_cm,
                     bn.tier,
-                    bn.placed.x,
                     bn.placed.item_id,
                 ),
             )
@@ -841,7 +839,6 @@ def _build_unequal_floor_states(
                 is_valid=True,
                 unload_sequence=list(unload_seq),
                 package_access_paths=paths,
-                weight_balance=build_weight_balance_metrics(placed_sorted, vehicle.length_cm, vehicle.width_cm),
             )
         )
     return states
@@ -888,15 +885,10 @@ def validate_unequal_stacked_stops(
         states.extend(_build_unequal_floor_states(policy, vehicle, validator, cycle, snaps, step_offset))
         step_offset += len(cycle)
 
-    max_lat_imb = max(
-        (s.weight_balance.lateral_imbalance_percent for s in states if s.weight_balance is not None and s.weight_balance.status != "EMPTY"),
-        default=0.0,
-    )
     return SpatialValidationResult(
         is_valid=True,
         max_weight_kg=round(max_weight, 3),
         max_area_cm2=max_area,
-        max_lateral_imbalance_percent=round(max_lat_imb, 1),
         step_states=states,
         demo_stacking=policy,
     )
@@ -916,7 +908,7 @@ def _fast_cycle_cache_key(
     has_fallback: bool,
     cost_policy: Any = None,
 ) -> Tuple[Any, ...]:
-    enforce_wb, max_lat_wb, max_lon_wb = resolve_weight_balance_thresholds(policy, cost_policy)
+    del cost_policy
     veh_key = (
         round(float(vehicle.length_cm), 4),
         round(float(vehicle.width_cm), 4),
@@ -930,9 +922,6 @@ def _fast_cycle_cache_key(
         float(policy.lift_clearance_cm),
         str(policy.owner_mode),
         int(getattr(policy, "max_top_load_percent", 30)),
-        enforce_wb,
-        max_lat_wb,
-        max_lon_wb,
     )
     stops_key = tuple(
         (
@@ -974,71 +963,24 @@ def fast_validate_unequal_stacked_route(
     cost_policy: Any = None,
 ) -> Tuple[bool, str]:
     """Fast O(N*K) LIFO + unequal-footprint tree stacking pre-check matching 3D rules."""
-    ok, msg, _ = _fast_validate_unequal_stacked_route_impl(
-        vehicle,
-        stops,
-        cargo_by_id,
-        policy,
-        allow_layout_search=allow_layout_search,
-        validate_fallback=validate_fallback,
-        cost_policy=cost_policy,
-        collect_balances=False,
-    )
-    return ok, msg
-
-
-def fast_validate_unequal_stacked_route_with_balances(
-    vehicle: Any,
-    stops: Sequence[Any],
-    cargo_by_id: Mapping[str, Any],
-    policy: DemoStackingPolicy,
-    *,
-    allow_layout_search: bool = True,
-    validate_fallback: Optional[Callable[..., SpatialValidationResult]] = None,
-    cost_policy: Any = None,
-) -> Tuple[bool, str, List[WeightBalanceMetrics]]:
-    """Fast LIFO + unequal-footprint 3D validation also returning per-stop WeightBalanceMetrics."""
-    return _fast_validate_unequal_stacked_route_impl(
-        vehicle,
-        stops,
-        cargo_by_id,
-        policy,
-        allow_layout_search=allow_layout_search,
-        validate_fallback=validate_fallback,
-        cost_policy=cost_policy,
-        collect_balances=True,
-    )
-
-
-def _fast_validate_unequal_stacked_route_impl(
-    vehicle: Any,
-    stops: Sequence[Any],
-    cargo_by_id: Mapping[str, Any],
-    policy: DemoStackingPolicy,
-    *,
-    allow_layout_search: bool = True,
-    validate_fallback: Optional[Callable[..., SpatialValidationResult]] = None,
-    cost_policy: Any = None,
-    collect_balances: bool = False,
-) -> Tuple[bool, str, List[WeightBalanceMetrics]]:
     if not stops:
-        return True, "Hợp lệ", []
+        return True, "Hợp lệ"
     pickup_stop: Dict[str, int] = {}
     delivery_stop: Dict[str, int] = {}
     for idx, stop in enumerate(stops):
         for iid in stop.items_loaded:
             if iid in pickup_stop:
-                return False, "Kiện bị bốc lên nhiều lần", []
+                return False, "Kiện bị bốc lên nhiều lần"
             pickup_stop[iid] = idx
         for iid in stop.items_unloaded:
             if iid in delivery_stop:
-                return False, "Kiện bị dỡ nhiều lần", []
+                return False, "Kiện bị dỡ nhiều lần"
             delivery_stop[iid] = idx
     if pickup_stop.keys() != delivery_stop.keys():
-        return False, "Thiếu cặp nhận/giao kiện", []
+        return False, "Thiếu cặp nhận/giao kiện"
     for iid in pickup_stop:
         if delivery_stop[iid] <= pickup_stop[iid] or iid not in cargo_by_id:
-            return False, "Thứ tự nhận/giao kiện không hợp lệ", []
+            return False, "Thứ tự nhận/giao kiện không hợp lệ"
 
     # Empty-to-empty cycles are physically independent; validate & memoize each cycle once.
     cycle_slices: List[Sequence[Any]] = []
@@ -1055,48 +997,21 @@ def _fast_validate_unequal_stacked_route_impl(
     cycle_slices.append(stops[start_idx:])
 
     if len(cycle_slices) > 1:
-        all_balances: List[WeightBalanceMetrics] = []
         for cycle in cycle_slices:
-            if collect_balances:
-                ok, msg, cycle_wb = _fast_validate_unequal_cycle_uncached(
-                    vehicle,
-                    cycle,
-                    cargo_by_id,
-                    policy,
-                    allow_layout_search=allow_layout_search,
-                    validate_fallback=validate_fallback,
-                    cost_policy=cost_policy,
-                    collect_balances=True,
-                )
-            else:
-                ok, msg = _fast_validate_unequal_cycle(
-                    vehicle,
-                    cycle,
-                    cargo_by_id,
-                    policy,
-                    allow_layout_search=allow_layout_search,
-                    validate_fallback=validate_fallback,
-                    cost_policy=cost_policy,
-                )
-                cycle_wb = []
+            ok, msg = _fast_validate_unequal_cycle(
+                vehicle,
+                cycle,
+                cargo_by_id,
+                policy,
+                allow_layout_search=allow_layout_search,
+                validate_fallback=validate_fallback,
+                cost_policy=cost_policy,
+            )
             if not ok:
-                return False, msg, []
-            all_balances.extend(cycle_wb)
-        return True, "Hợp lệ", all_balances
+                return False, msg
+        return True, "Hợp lệ"
 
-    if collect_balances:
-        return _fast_validate_unequal_cycle_uncached(
-            vehicle,
-            stops,
-            cargo_by_id,
-            policy,
-            allow_layout_search=allow_layout_search,
-            validate_fallback=validate_fallback,
-            cost_policy=cost_policy,
-            collect_balances=True,
-        )
-
-    ok, msg = _fast_validate_unequal_cycle(
+    return _fast_validate_unequal_cycle(
         vehicle,
         stops,
         cargo_by_id,
@@ -1105,7 +1020,6 @@ def _fast_validate_unequal_stacked_route_impl(
         validate_fallback=validate_fallback,
         cost_policy=cost_policy,
     )
-    return ok, msg, []
 
 
 def _fast_validate_unequal_cycle(
@@ -1133,7 +1047,7 @@ def _fast_validate_unequal_cycle(
             _FAST_CYCLE_CACHE.move_to_end(key)
             return cached
 
-    ok, msg, _ = _fast_validate_unequal_cycle_uncached(
+    ok, msg = _fast_validate_unequal_cycle_uncached(
         vehicle,
         stops,
         cargo_by_id,
@@ -1141,7 +1055,6 @@ def _fast_validate_unequal_cycle(
         allow_layout_search=allow_layout_search,
         validate_fallback=validate_fallback,
         cost_policy=cost_policy,
-        collect_balances=False,
     )
     res = (ok, msg)
     if res[0] or not (allow_layout_search and validate_fallback is not None):
@@ -1163,9 +1076,6 @@ def _solve_cycle_greedy(
     delivery_stop: Mapping[str, int],
     collect_snapshots: bool = False,
     has_time: Optional[Callable[[], bool]] = None,
-    enforce_weight_balance: bool = False,
-    max_lat_imbalance_percent: Optional[float] = None,
-    max_lon_imbalance_percent: Optional[float] = None,
 ) -> Tuple[bool, str, Optional[Tuple[List[Tuple[int, Tuple[_PlacedNode, ...], Tuple[str, ...]]], float, float]]]:
     bed_l = float(vehicle.length_cm)
     bed_w = float(vehicle.width_cm)
@@ -1390,7 +1300,7 @@ def _solve_cycle_greedy(
                 for e in onboard.values()
                 if e["delivery_idx"] < item_deliv
             ]
-            bal_ctx = build_floor_balance_context(
+            frag_ctx = build_floor_fragility_context(
                 [
                     (
                         e["x"],
@@ -1410,7 +1320,7 @@ def _solve_cycle_greedy(
 
             best_cand: Optional[Tuple[float, float, float, float]] = None
             best_score = float("inf")
-            is_default_strategy = strategy == "default"
+            is_default_strategy = strategy in ("default", "reuse_decks")
             is_lane_left = strategy == "lane_y_left"
             for l_dim, w_dim in orients:
                 diff_y_cache: Dict[float, bool] = {}
@@ -1465,8 +1375,8 @@ def _solve_cycle_greedy(
                                 break
                         if blocked:
                             continue
-                    lat_imb, fragile_adj = score_candidate_balance_and_fragility_ctx(
-                        bal_ctx,
+                    fragile_adj = score_candidate_fragility_ctx(
+                        frag_ctx,
                         cand_x=xc,
                         cand_y=yc,
                         cand_l=l_dim,
@@ -1475,7 +1385,7 @@ def _solve_cycle_greedy(
                         cand_cargo_kind=item_kind,
                         floor_width_cm=bed_w,
                     )
-                    extra = (lat_imb * 120.0 + fragile_adj * 140.0) if is_default_strategy else (lat_imb * 20.0 + fragile_adj * 25.0)
+                    extra = fragile_adj * 140.0 if is_default_strategy else fragile_adj * 25.0
                     score = lb + extra
                     if score < best_score:
                         best_score = score
@@ -1544,6 +1454,10 @@ def _solve_cycle_greedy(
                     ),
                     reverse=True,
                 )
+                # Try free deck space before loading new floor units in front
+                # of it. Defer floor placement until every pickup has tried.
+                use_existing = bool(onboard) and strategy == "reuse_decks"
+                pending_floor = []
                 for iid in ordered_load_ids:
                     item = cargo_by_id[iid]
                     if float(item.height_cm) > bed_h + _EPS:
@@ -1551,6 +1465,11 @@ def _solve_cycle_greedy(
                     onboard_weight += Decimal(str(item.weight_kg))
                     if onboard_weight > payload_limit + Decimal("0.01"):
                         return False, "Vượt tải trọng xe", None
+                    if use_existing and _try_stack_existing(item, delivery_stop[iid]):
+                        continue
+                    pending_floor.append(iid)
+                for iid in pending_floor:
+                    item = cargo_by_id[iid]
                     item_deliv = delivery_stop[iid]
                     if not (_try_stack_existing(item, item_deliv) or _try_place_floor(item, item_deliv)):
                         return False, "Không đủ chỗ xếp chồng hoặc diện tích sàn", None
@@ -1558,8 +1477,7 @@ def _solve_cycle_greedy(
             if stop.stop_type not in ("PICKUP", "DELIVERY"):
                 return False, f"Loại điểm dừng không hợp lệ: {stop.stop_type}", None
 
-            nodes_for_step: Optional[Tuple[_PlacedNode, ...]] = None
-            if enforce_weight_balance or collect_snapshots:
+            if collect_snapshots:
                 nodes_for_step = tuple(
                     _PlacedNode(
                         placed=PlacedItem(
@@ -1583,43 +1501,46 @@ def _solve_cycle_greedy(
                     )
                     for e in onboard.values()
                 )
-            if enforce_weight_balance and nodes_for_step:
-                violated = check_placed_items_weight_balance(
-                    (n.placed for n in nodes_for_step),
-                    bed_l,
-                    bed_w,
-                    max_lat_limit=max_lat_imbalance_percent,
-                    max_lon_limit=max_lon_imbalance_percent,
-                )
-                if violated is not None:
-                    lat_pct, lon_pct = violated
-                    return (
-                        False,
-                        f"WEIGHT_BALANCE_EXCEEDED: Phân bổ tải trọng lệch tâm (ngang {lat_pct:.1f}%, dọc {lon_pct:.1f}%).",
-                        None,
-                    )
-
-            if collect_snapshots:
                 cur_w = float(onboard_weight)
                 floor_area = sum(e["l"] * e["w"] for e in onboard.values() if e["tier"] == 1)
                 max_weight = max(max_weight, cur_w)
                 max_area = max(max_area, floor_area)
-                snapshots.append((stop_index, nodes_for_step or (), tuple(unload_seq)))
+                snapshots.append((stop_index, nodes_for_step, tuple(unload_seq)))
 
         if onboard:
             return False, "Còn hàng chưa dỡ", None
         return True, "Hợp lệ", (snapshots, max_weight, max_area) if collect_snapshots else None
 
     res = _run_strategy("default")
+    if (collect_snapshots and len(set(pickup_stop.values())) > 1
+            and (has_time is None or has_time())):
+        reused = _run_strategy("reuse_decks")
+        if reused[0] and reused[2] is not None:
+            if res[2] is None or reused[2][2] < res[2][2]:
+                return reused
+            if reused[2][2] == res[2][2]:
+                # On equal peak area, prefer a layout using less floor space
+                # over all stops, then one reusing earlier pickups.
+                def deck_score(snapshots: Sequence[Tuple[int, Tuple[_PlacedNode, ...], Tuple[str, ...]]]) -> tuple[float, int]:
+                    area = 0.0
+                    reused_ids: set[str] = set()
+                    for _, nodes, _ in snapshots:
+                        for node in nodes:
+                            p = node.placed
+                            if p.support_item_id is None:
+                                area += p.length_cm * p.width_cm
+                            elif pickup_stop[p.support_item_id] < pickup_stop[p.item_id]:
+                                reused_ids.add(p.item_id)
+                    return area, -len(reused_ids)
+
+                if deck_score(reused[2][0]) < deck_score(res[2][0]):
+                    return reused
     if res[0]:
         return res
-    if len(set(delivery_stop.values())) > 1 and (
-        res[1] in (
-            "Không đủ chỗ xếp chồng hoặc diện tích sàn",
-            "Bị hàng khác chặn lối ra cửa đuôi",
-            "Bị kiện phía trên chặn khi dỡ",
-        )
-        or res[1].startswith("WEIGHT_BALANCE_EXCEEDED:")
+    if len(set(delivery_stop.values())) > 1 and res[1] in (
+        "Không đủ chỗ xếp chồng hoặc diện tích sàn",
+        "Bị hàng khác chặn lối ra cửa đuôi",
+        "Bị kiện phía trên chặn khi dỡ",
     ):
         for strategy in ("lane_y_left", "lane_y_right"):
             if has_time is not None and not has_time():
@@ -1639,27 +1560,26 @@ def _fast_validate_unequal_cycle_uncached(
     allow_layout_search: bool = True,
     validate_fallback: Optional[Callable[..., SpatialValidationResult]] = None,
     cost_policy: Any = None,
-    collect_balances: bool = False,
-) -> Tuple[bool, str, List[WeightBalanceMetrics]]:
-    enforce_wb, max_lat_wb, max_lon_wb = resolve_weight_balance_thresholds(policy, cost_policy)
+) -> Tuple[bool, str]:
+    del cost_policy
     pickup_stop: Dict[str, int] = {}
     delivery_stop: Dict[str, int] = {}
     for idx, stop in enumerate(stops):
         for iid in stop.items_loaded:
             if iid in pickup_stop:
-                return False, "Kiện bị bốc lên nhiều lần", []
+                return False, "Kiện bị bốc lên nhiều lần"
             pickup_stop[iid] = idx
         for iid in stop.items_unloaded:
             if iid in delivery_stop:
-                return False, "Kiện bị dỡ nhiều lần", []
+                return False, "Kiện bị dỡ nhiều lần"
             delivery_stop[iid] = idx
     if pickup_stop.keys() != delivery_stop.keys():
-        return False, "Thiếu cặp nhận/giao kiện", []
+        return False, "Thiếu cặp nhận/giao kiện"
     for iid in pickup_stop:
         if delivery_stop[iid] <= pickup_stop[iid] or iid not in cargo_by_id:
-            return False, "Thứ tự nhận/giao kiện không hợp lệ", []
+            return False, "Thứ tự nhận/giao kiện không hợp lệ"
 
-    def _try_fallback_search() -> Optional[Tuple[bool, str, List[WeightBalanceMetrics]]]:
+    def _try_fallback_search() -> Optional[Tuple[bool, str]]:
         if not (allow_layout_search and validate_fallback is not None and len(pickup_stop) <= 40 and len(stops) <= 24):
             return None
         actions = [
@@ -1695,41 +1615,20 @@ def _fast_validate_unequal_cycle_uncached(
         res = validate_fallback(policy, vehicle, actions, max_search_nodes=300, max_time_seconds=0.25)
         if not res.is_valid:
             return None
-        if enforce_wb:
-            for st in res.step_states:
-                if weight_balance_exceeds_limit(st.weight_balance, max_lat_wb, max_lon_wb) is not None:
-                    return None
-        step_wbs = (
-            [st.weight_balance for st in res.step_states if st.weight_balance is not None]
-            if collect_balances
-            else []
-        )
-        return True, "Hợp lệ sau tìm kiếm xếp chồng", step_wbs
+        return True, "Hợp lệ sau tìm kiếm xếp chồng"
 
-    ok, msg, greedy_meta = _solve_cycle_greedy(
+    ok, msg, _ = _solve_cycle_greedy(
         vehicle=vehicle,
         stops=stops,
         cargo_by_id=cargo_by_id,
         policy=policy,
         pickup_stop=pickup_stop,
         delivery_stop=delivery_stop,
-        collect_snapshots=collect_balances,
-        enforce_weight_balance=enforce_wb,
-        max_lat_imbalance_percent=max_lat_wb,
-        max_lon_imbalance_percent=max_lon_wb,
+        collect_snapshots=False,
     )
     if ok:
-        step_wbs: List[WeightBalanceMetrics] = []
-        if collect_balances and greedy_meta is not None:
-            snaps, _, _ = greedy_meta
-            bed_l = float(vehicle.length_cm)
-            bed_w = float(vehicle.width_cm)
-            step_wbs = [
-                build_weight_balance_metrics((n.placed for n in nodes), bed_l, bed_w)
-                for _, nodes, _ in snaps
-            ]
-        return True, msg, step_wbs
+        return True, msg
     fb = _try_fallback_search()
     if fb is not None:
         return fb
-    return False, msg, []
+    return False, msg

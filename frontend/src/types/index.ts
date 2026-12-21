@@ -1,7 +1,4 @@
 import type { PackageHandling } from './orders';
-import type { WeightBalanceMetrics } from '../utils/weightBalance';
-
-export type { WeightBalanceMetrics };
 
 export interface User {
   role?: 'ADMIN' | 'DISPATCHER' | 'STAFF' | 'CUSTOMER' | 'DRIVER';
@@ -362,7 +359,6 @@ export interface FloorStepStateUI {
   floor_area_cm2: number;
   weight_utilization_percent: number;
   area_utilization_percent: number;
-  weight_balance?: WeightBalanceMetrics | null;
   is_valid: boolean;
   unload_sequence?: string[];
   package_access_paths?: PackageAccessPathUI[];
@@ -381,7 +377,6 @@ export interface SpatialValidationUI {
   error_message?: string;
   max_weight_kg: number;
   max_area_cm2: number;
-  max_lateral_imbalance_percent?: number;
   step_states: FloorStepStateUI[];
 }
 
@@ -432,7 +427,6 @@ export interface RouteCostBreakdownUI {
   total_cost_vnd: number;
   toll_cost_vnd?: number;
   overnight_allowance_vnd?: number;
-  weight_balance_penalty_vnd?: number;
   transfer_fee_vnd?: number;
   split_fee_vnd?: number;
 }
@@ -750,7 +744,6 @@ export interface CandidateCostBreakdownUI {
   cargoHoldingCostVnd: number;
   lateDeliveryPenaltyVnd: number;
   overnightAllowanceVnd?: number;
-  weightBalancePenaltyVnd?: number;
   transferFeeVnd?: number;
   splitFeeVnd?: number;
 }
@@ -905,35 +898,6 @@ export interface DemoOptimizationResponseUI extends AutomaticOptimizationRespons
   isDemo?: boolean;
 }
 
-
-export interface CreateLoadRestrictionZonePayload {
-  branchId: string;
-  name: string;
-  description?: string;
-  active?: boolean;
-  maxPayloadKg: number;
-  polygon: number[][][];
-  curfewWindows: CurfewWindowConfig[];
-}
-
-export interface LoadRestrictionZone {
-  id: string;
-  branchId: string;
-  name: string;
-  description?: string | null;
-  active: boolean;
-  maxPayloadKg: number;
-  polygon: number[][][];
-  curfewWindows: CurfewWindowConfig[];
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface CurfewWindowConfig {
-  startTime: string;
-  endTime: string;
-}
-
 export interface WarehouseSummary {
   id: string;
   code: string;
@@ -975,5 +939,3 @@ export interface WarehouseCustodyPackage {
   customer: { id: string; name: string; phone: string | null } | null;
   deliveryStop: { id: string; address: string; latitude: number; longitude: number } | null;
 }
-
-export type UpdateLoadRestrictionZonePayload = Partial<Omit<CreateLoadRestrictionZonePayload, 'branchId'>>;

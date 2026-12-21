@@ -78,9 +78,93 @@ def _case(receiver_starts_at_hub=True):
     apply_planning_objective(request, base)
     warehouse = TrialWarehouse(
         location=hub, unload_seconds=60, load_seconds=60, processing_seconds=300,
-        max_dwell_seconds=2 * 86400, fee_per_order_vnd=1500, curfews=(),
+        max_dwell_seconds=2 * 86400, fee_per_order_vnd=1500,
     )
     return request, base, warehouse
+
+
+def test_small_vehicle_requires_lower_cost_and_verified_loading():
+    from app.schedule_demo_transfers import reduce_vehicle_cost
+
+    request, base, _ = _case()
+    big, small = request.vehicles
+    small.service_day_index = 0
+    small.available_start_sec = 0
+    small.available_end_sec = big.available_end_sec
+    small.payload_limit_kg = 500
+    small.fuel_consumption_liters_per_100_km = 4
+    request.orders = request.orders[:1]
+    request.distance_matrix_meters = [row[:4] for row in request.distance_matrix_meters[:4]]
+    request.duration_matrix_seconds = [row[:4] for row in request.duration_matrix_seconds[:4]]
+    base.routes = base.routes[:1]
+    base.total_cost_vnd = base.routes[0].cost.total_cost_vnd
+    apply_planning_objective(request, base)
+    cheaper = reduce_vehicle_cost(request, base, perf_counter() + 2)
+    assert cheaper.routes[0].vehicle_id == small.id
+    assert cheaper.routes[0].spatial_validation.is_valid
+    assert cheaper.total_cost_vnd < base.total_cost_vnd
+    assert base.routes[0].vehicle_id == big.id
+    small.fixed_operating_cost_vnd = 1_000_000
+    assert reduce_vehicle_cost(request, base, perf_counter() + 2) is base
+    small.fixed_operating_cost_vnd = 0
+    small.height_cm = 80
+    assert reduce_vehicle_cost(request, base, perf_counter() + 2) is base
+    small.height_cm = 250
+    small.payload_limit_kg = 90
+    assert reduce_vehicle_cost(request, base, perf_counter() + 2) is base
+    assert reduce_vehicle_cost(request, base, perf_counter() - 1) is base
+
+
+def test_bounded_search_keeps_time_for_transfer_without_changing_source():
+    from app.schedule_demo_transfers import reserve_transfer_time
+
+    request, _, _ = _case()
+    request = request.model_copy(update={"safety_limit_seconds": 240, "max_time_seconds": 240})
+    search = reserve_transfer_time(request)
+    assert search.safety_limit_seconds == search.max_time_seconds == 222
+    assert request.safety_limit_seconds == 240
+    unbounded = request.model_copy(update={"safety_limit_seconds": None, "max_time_seconds": 3600,
+                                           "stop_mode": "CONVERGENCE"})
+    assert reserve_transfer_time(unbounded) is unbounded
+
+
+def test_receiver_can_collect_on_return_to_hub_after_first_departure(monkeypatch):
+    from app import transfer_trial
+
+    request, base, warehouse = _case()
+    receiver = base.routes[1]
+    receiver.stops = receiver.stops + receiver.stops
+    anchors = set()
+
+    def record_attempt(request, base, move, deadline, **kwargs):
+        if move.receiver == 1:
+            anchors.add(move.receiver_hub_stop)
+        return None, "handoff_window", False
+
+    monkeypatch.setattr(transfer_trial, "_evaluate_transfer_core", record_attempt)
+    search_transfers(request, base, [warehouse], perf_counter() + 2, 10)
+    assert None in anchors and 2 in anchors
+
+
+def test_receiver_retries_earlier_delivery_after_spatial_timeout(monkeypatch):
+    from app import transfer_trial
+
+    request, base, warehouse = _case()
+    attempts = []
+    original = transfer_trial._evaluate_transfer_core
+
+    def limited(request, base, move, deadline, **kwargs):
+        attempts.append(move.deliver_before_next_pickup)
+        if not move.deliver_before_next_pickup:
+            return None, "outbound_PLACEMENT_SEARCH_LIMIT_REACHED", True
+        return original(request, base, move, deadline, **kwargs)
+
+    monkeypatch.setattr(transfer_trial, "_evaluate_transfer_core", limited)
+    trial, reasons = search_transfers(request, base, [warehouse], perf_counter() + 3, 2)
+    assert attempts == [False, True]
+    assert trial is not None, reasons
+    assert trial.plan.total_cost_vnd < base.total_cost_vnd
+    assert all(route.spatial_validation.is_valid for route in trial.plan.routes)
 
 
 def test_transfer_finds_cheaper_two_day_schedule_and_counts_only_customer_delivery():
@@ -227,7 +311,7 @@ def test_transfer_resolves_receiver_vehicle_depot_when_route_depot_is_omitted():
     apply_planning_objective(request, base)
     warehouse = TrialWarehouse(
         location=hub, unload_seconds=60, load_seconds=60, processing_seconds=300,
-        max_dwell_seconds=2 * 86400, fee_per_order_vnd=1500, curfews=(),
+        max_dwell_seconds=2 * 86400, fee_per_order_vnd=1500,
     )
 
     transfer, outcomes = search_transfers(request, base, [warehouse], perf_counter() + 3, 5)

@@ -8,8 +8,12 @@ from threading import Event
 
 from pydantic import Field
 
+from .alns_engine import ALNSFleetOptimizer
+from .driver_matcher import DriverMatcher
+
 from .interprovincial import (
     build_vehicle_end_node_indices,
+    is_driver_compatible_with_vehicle,
     location_identity,
     resolve_rest_policy_limits,
 )
@@ -25,14 +29,16 @@ from .models import (
     TransferHandoffRecord,
     WarehouseOperatingWindow,
 )
-from .multi_start import check_cross_day_resource_conflicts, is_fully_served
+from .multi_start import _is_plan_complete_for_request, check_cross_day_resource_conflicts, is_fully_served
 from .planning_objective import _project_customer_stops_for_objective, apply_planning_objective, plan_objective_first_key
 from .residual_order_split import build_expanded_request_for_plan
+from .spatial_cache import scoped_spatial_cache
+from .stacking import DemoStacks, sync_route_stacking_unloads
 from .route_costing import (
     bind_request_grace_context,
     resolve_policy_average_daily_distance_km,
 )
-from .transfer_trial import Handoff, TrialWarehouse, search_transfers
+from .transfer_trial import Handoff, TrialWarehouse, _add_driver, search_transfers
 
 TRANSFER_UNLOAD_SEC = 600
 TRANSFER_LOAD_SEC = 600
@@ -92,7 +98,6 @@ def build_demo_trial_warehouses(request: FleetOptimizationRequest) -> list[Trial
                 processing_seconds=proc_sec,
                 max_dwell_seconds=TRANSFER_MAX_DWELL_SEC,
                 fee_per_order_vnd=int(prof.fee_vnd_per_handoff),
-                curfews=(),
             )
             hub_locations.setdefault(location_identity(loc_eff), wh)
             return
@@ -109,7 +114,6 @@ def build_demo_trial_warehouses(request: FleetOptimizationRequest) -> list[Trial
             processing_seconds=TRANSFER_PROCESSING_SEC,
             max_dwell_seconds=TRANSFER_MAX_DWELL_SEC,
             fee_per_order_vnd=TRANSFER_FEE_PER_ORDER_VND,
-            curfews=(),
         )
         if loc.warehouse_role in ('HUB', 'TRANSIT'):
             hub_locations.setdefault(key, wh)
@@ -266,6 +270,35 @@ def _describe_handoff(
         delivered_sec=final_stop.departure_time_sec,
         fee_vnd=warehouse.fee_per_order_vnd,
     )
+
+
+def price_demo_routes(request: FleetOptimizationRequest, plan: FleetOptimizationResponse,
+                      current_routes: list[OptimizedRoute], handoffs: tuple[DemoTransferHandoff, ...]
+                      ) -> FleetOptimizationResponse:
+    """Score customer deliveries once while retaining both physical hub legs."""
+    inbound_set = {ev.inbound_allocation_id for ev in handoffs}
+    outbound_map = {ev.outbound_allocation_id: ev.order_id for ev in handoffs}
+    # Recompute full planning objective (including any unserved deferred orders and split routes) before syncing operating cost
+    objective_projection = plan.model_copy(deep=True, update={
+        'routes': _project_customer_stops_for_objective(current_routes, inbound_set, outbound_map),
+        'benchmarks': None,
+        'total_cost_vnd': sum(r.cost.total_cost_vnd for r in current_routes if r.cost is not None),
+        'total_distance_km': round(sum(r.total_distance_km for r in current_routes), 2),
+        'total_duration_minutes': round(sum(r.total_duration_minutes for r in current_routes), 1),
+    })
+    updated_breakdown = apply_planning_objective(request, objective_projection)
+    synced_routes = [
+        route.model_copy(update={'cost': proj_route.cost.model_copy() if proj_route.cost is not None else route.cost})
+        for route, proj_route in zip(current_routes, objective_projection.routes, strict=True)
+    ]
+    return plan.model_copy(deep=True, update={
+        'routes': synced_routes,
+        'benchmarks': None,
+        'total_cost_vnd': objective_projection.total_cost_vnd,
+        'total_distance_km': objective_projection.total_distance_km,
+        'total_duration_minutes': objective_projection.total_duration_minutes,
+        'planning_objective': updated_breakdown,
+    })
 
 
 def refine_plan_with_transfers(
@@ -470,29 +503,7 @@ def refine_plan_with_transfers(
             return plan, ()
         described.append(info)
 
-    inbound_set = {ev.inbound_allocation_id for ev in collected_events}
-    outbound_map = {ev.outbound_allocation_id: ev.order_id for ev in collected_events}
-    # Recompute full planning objective (including any unserved deferred orders and split routes) before syncing operating cost
-    objective_projection = plan.model_copy(deep=True, update={
-        'routes': _project_customer_stops_for_objective(current_routes, inbound_set, outbound_map),
-        'benchmarks': None,
-        'total_cost_vnd': sum(r.cost.total_cost_vnd for r in current_routes if r.cost is not None),
-        'total_distance_km': round(sum(r.total_distance_km for r in current_routes), 2),
-        'total_duration_minutes': round(sum(r.total_duration_minutes for r in current_routes), 1),
-    })
-    updated_breakdown = apply_planning_objective(request, objective_projection)
-    synced_routes = [
-        route.model_copy(update={'cost': proj_route.cost.model_copy() if proj_route.cost is not None else route.cost})
-        for route, proj_route in zip(current_routes, objective_projection.routes, strict=True)
-    ]
-    updated_plan = plan.model_copy(deep=True, update={
-        'routes': synced_routes,
-        'benchmarks': None,
-        'total_cost_vnd': objective_projection.total_cost_vnd,
-        'total_distance_km': objective_projection.total_distance_km,
-        'total_duration_minutes': objective_projection.total_duration_minutes,
-        'planning_objective': updated_breakdown,
-    })
+    updated_plan = price_demo_routes(request, plan, current_routes, tuple(described))
 
     baseline_projection = plan.model_copy(deep=True, update={
         'routes': _project_customer_stops_for_objective(list(plan.routes), set(), {}),
@@ -650,6 +661,171 @@ def normalize_production_transfer_plan(
     )
 
 
+def reserve_transfer_time(request: FleetOptimizationRequest) -> FleetOptimizationRequest:
+    """Keep the final handoff search within the original fleet time limit."""
+    limit = request.safety_limit_seconds or request.max_time_seconds
+    if (not limit or limit < 90 or len(request.orders) < 2 or len(request.vehicles) < 2
+            or (request.stop_mode != "FIXED_CEILING" and not request.safety_limit_seconds and limit >= 3600)
+            or not build_demo_trial_warehouses(request)):
+        return request
+    search_limit = limit - min(18, limit // 8)
+    return request.model_copy(update={
+        "safety_limit_seconds": search_limit,
+        "max_time_seconds": min(request.max_time_seconds or limit, search_limit),
+    })
+
+
+def _reuse_decks(request: FleetOptimizationRequest, plan: FleetOptimizationResponse,
+                 deadline: float, cancel_event: Event | None) -> FleetOptimizationResponse:
+    if request.demo_stacking is None or not request.vehicles or plan.transfer_handoffs:
+        return plan
+    vehicles = {v.id: v for v in request.vehicles}
+    stacks = DemoStacks(request.demo_stacking, request.vehicles)
+    stacks.cargo = {item.id: item for order in request.orders for item in order.items}
+    routes = list(plan.routes)
+    changed = False
+    with scoped_spatial_cache():
+        for index, route in enumerate(routes):
+            remaining = deadline - perf_counter()
+            if remaining < 0.02 or (cancel_event is not None and cancel_event.is_set()):
+                break
+            vehicle = vehicles.get(route.route_id or route.vehicle_id)
+            if vehicle is None:
+                continue
+            layout = stacks.improve_route_layout(route.stops, route.spatial_validation, vehicle,
+                                                 max_seconds=min(remaining, 0.25))
+            if layout is not route.spatial_validation:
+                routes[index] = route.model_copy(update={
+                    "spatial_validation": layout,
+                    "stops": sync_route_stacking_unloads(route.stops, layout),
+                })
+                changed = True
+    return plan.model_copy(update={"routes": routes}) if changed else plan
+
+
+def reduce_vehicle_cost(
+    request: FleetOptimizationRequest, plan: FleetOptimizationResponse,
+    deadline: float, cancel_event: Event | None = None,
+) -> FleetOptimizationResponse:
+    """Try lighter idle trucks on existing routes, preserving stop order and hub legs."""
+    if (perf_counter() >= deadline or (cancel_event and cancel_event.is_set())
+            or plan.status != "SUCCESS" or plan.unassigned_orders or not plan.routes
+            or any(not route.cost for route in plan.routes)
+            or len({v.payload_limit_kg for v in request.vehicles}) < 2):
+        return plan
+    used = {r.vehicle_id for r in plan.routes}
+    if all((v.source_vehicle_id or v.id) in used for v in request.vehicles):
+        return plan
+    expanded = build_expanded_request_for_plan(request, plan)
+    engine = ALNSFleetOptimizer(expanded, should_split_orders=False)
+    vehicles = {v.id: v for v in expanded.vehicles}
+    drivers = {d.id: d for d in expanded.drivers}
+    rest, weekly = resolve_rest_policy_limits(expanded.policy.driving_rest_policy)
+    handoffs = tuple(plan.transfer_handoffs)
+    locked = {rid for h in handoffs for rid in (h.inbound_route_id, h.outbound_route_id)}
+    best = plan
+    changed = 0
+    idle = [(idx, v) for idx, v in enumerate(expanded.vehicles)
+            if (v.source_vehicle_id or v.id) not in used]
+    indexes = {v.id: idx for idx, v in enumerate(expanded.vehicles)}
+    proposals: list[tuple[bool, float, int, int, int, int]] = []
+    volumes = {item.id: item.length_cm * item.width_cm * item.height_cm
+               for order in expanded.orders for item in order.items}
+    fuel = expanded.policy.fuel_price_per_liter_vnd / 100
+    # A cut is legal only with an empty deck. Never move an individual parcel
+    # away from its pickup or create a new handoff during vehicle selection.
+    for i, old in enumerate(plan.routes):
+        key = old.route_id or old.vehicle_id
+        if key not in vehicles or key in locked or not old.stops:
+            continue
+        current = vehicles[key]
+        cuts = [0] + [n for n, st in enumerate(old.stops, 1)
+                      if st.stop_type == "DELIVERY" and st.current_weight_kg == 0]
+        for pos, start in enumerate(cuts[:-1]):
+            for end in cuts[pos + 1:]:
+                if perf_counter() >= deadline or (cancel_event and cancel_event.is_set()):
+                    break
+                block = old.stops[start:end]
+                volume = peak_volume = 0.0
+                for stop in block:
+                    volume += sum(volumes[item] for item in stop.items_loaded)
+                    volume -= sum(volumes[item] for item in stop.items_unloaded)
+                    peak_volume = max(peak_volume, volume)
+                peak = max(st.current_weight_kg for st in block)
+                keep = old.stops[:start] + old.stops[end:]
+                saved_km = old.total_distance_km - engine._calc_route_distance_km(indexes[key], keep)
+                for idx, v in idle:
+                    if (v.service_day_index != old.service_day_index
+                            or peak_volume > v.length_cm * v.width_cm * v.height_cm
+                            or not peak <= v.payload_limit_kg < current.payload_limit_kg):
+                        continue
+                    km = engine._calc_route_distance_km(idx, block)
+                    # Fuel and fixed costs only rank trials. Acceptance uses the full plan.
+                    saving = fuel * (saved_km * current.fuel_consumption_liters_per_100_km
+                                     - km * v.fuel_consumption_liters_per_100_km)
+                    saving += (0 if keep else current.fixed_operating_cost_vnd) - v.fixed_operating_cost_vnd
+                    # Prefer compact runs with high savings per stop before expensive 3D checks.
+                    pickup = engine._stop_node_index(block[0])
+                    if pickup is None:
+                        continue
+                    approach = expanded.distance_matrix_meters[idx][pickup] / 1000
+                    priority = -saving / (len(block) * max(1, km)) if saving > 0 else -saving
+                    proposals.append((approach > km / 2, priority, i, idx, start, end))
+
+    replaced: set[int] = set()
+    for _, _, i, idx, start, end in sorted(proposals):
+        remaining = deadline - perf_counter()
+        if remaining < 0.05 or (cancel_event and cancel_event.is_set()):
+            break
+        vehicle = expanded.vehicles[idx]
+        if i in replaced or (vehicle.source_vehicle_id or vehicle.id) in used:
+            continue
+        old = best.routes[i]
+        keep = old.stops[:start] + old.stops[end:]
+        busy = {rt.driver_id for j, rt in enumerate(best.routes) if j != i or keep}
+        available = [d for d in expanded.drivers if (d.source_driver_id or d.id) not in busy
+                     and (not d.home_location_id or d.home_location_id == location_identity(vehicle.depot))
+                     and is_driver_compatible_with_vehicle(d, vehicle)]
+        if not available:
+            continue
+        route = engine.audit_pool_route_stub(idx, old.stops[start:end], max_time_seconds=min(0.35, remaining))
+        if route is None:
+            continue
+        try:
+            DriverMatcher(expanded.model_copy(update={"drivers": available})).assign_drivers_to_routes([route])
+        except ValueError:
+            continue
+        routes = list(best.routes)
+        if keep:
+            remaining = deadline - perf_counter()
+            if remaining < 0.05:
+                break
+            source = indexes[old.route_id or old.vehicle_id]
+            shortened = engine.audit_pool_route_stub(source, keep, max_time_seconds=min(0.55, remaining))
+            if shortened is None or not _add_driver(expanded, shortened, old, expanded.vehicles[source]):
+                continue
+            routes[i] = shortened
+            routes.append(route)
+        else:
+            routes[i] = route
+        trial = price_demo_routes(expanded, best, routes, handoffs)
+        if (trial.total_cost_vnd >= best.total_cost_vnd
+                or plan_objective_first_key(trial) >= plan_objective_first_key(best)):
+            continue
+        if _is_plan_complete_for_request(
+            request, trial, max_routes_per_day=request.policy.max_routes_per_day,
+            vehicle_by_id=vehicles, driver_by_id=drivers,
+            min_inter_trip_rest_sec=rest, max_weekly_driving_sec=weekly,
+        ):
+            best = trial
+            used.add(route.vehicle_id)
+            replaced.add(i)
+            changed += 1
+    if changed:
+        best.diagnostics.append(f"Dùng thêm {changed} xe nhỏ hơn, giảm {plan.total_cost_vnd - best.total_cost_vnd} đ.")
+    return best
+
+
 def refine_batch_candidates_with_transfers(
     request: FleetOptimizationRequest,
     batch: FleetOptimizationBatchResponse,
@@ -658,14 +834,12 @@ def refine_batch_candidates_with_transfers(
     cancel_event: Event | None = None,
 ) -> FleetOptimizationBatchResponse:
     """Post-optimize top fleet candidates with 2-leg warehouse hub handoffs within remaining ceiling."""
-    if not batch.candidates or len(request.orders) < 2:
+    if not batch.candidates:
         return batch
     if cancel_event is not None and cancel_event.is_set():
         return batch
 
     warehouses = build_demo_trial_warehouses(request)
-    if not warehouses:
-        return batch
     warehouses_by_id = {w.location.id: w for w in warehouses}
 
     explicit_ceiling = (
@@ -682,10 +856,11 @@ def refine_batch_candidates_with_transfers(
     else:
         remaining_ceiling = 18.0
 
-    transfer_budget_total = min(10.0, max(1.5, remaining_ceiling * 0.55))
+    transfer_budget_total = min(16.0, remaining_ceiling)
     transfer_deadline = perf_counter() + transfer_budget_total
     target_count = min(2, len(batch.candidates))
     any_improved = False
+    layout_changed = False
     updated_candidates = list(batch.candidates)
 
     for idx in range(target_count):
@@ -694,9 +869,22 @@ def refine_batch_candidates_with_transfers(
         if rem < 0.8 or (cancel_event is not None and cancel_event.is_set()):
             break
         cand = updated_candidates[idx]
-        if len(cand.result.routes) < 2 or cand.result.transfer_handoffs:
+        cheaper = reduce_vehicle_cost(request, cand.result, now + min(3.0, rem * 0.25), cancel_event)
+        if cheaper is not cand.result:
+            cand = cand.model_copy(update={"result": cheaper,
+                                          "solver_objective": cheaper.planning_objective.selection_score_vnd})
+            updated_candidates[idx] = cand
+            any_improved = True
+        now = perf_counter()
+        rem = max(0.0, transfer_deadline - now)
+        repacked = _reuse_decks(request, cand.result, now + min(1.0, rem * 0.15), cancel_event)
+        if repacked is not cand.result:
+            cand = cand.model_copy(update={"result": repacked})
+            updated_candidates[idx] = cand
+            layout_changed = True
+        if not warehouses or len(cand.result.routes) < 2 or cand.result.transfer_handoffs:
             continue
-        per_cand_budget = rem / max(1, target_count - idx)
+        per_cand_budget = (transfer_deadline - perf_counter()) / max(1, target_count - idx)
         refined_plan, handoffs = refine_plan_with_transfers(
             request,
             cand.result,
@@ -747,7 +935,7 @@ def refine_batch_candidates_with_transfers(
         any_improved = True
 
     if not any_improved:
-        return batch
+        return batch.model_copy(update={"candidates": updated_candidates}) if layout_changed else batch
 
     updated_candidates.sort(
         key=lambda c: (

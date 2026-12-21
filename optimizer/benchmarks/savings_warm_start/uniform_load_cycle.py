@@ -67,11 +67,9 @@ def try_uniform_load_cycle(
         ),
     ]
     states = validator._build_floor_states(stops, snapshots)
-    balance = states[0].weight_balance
     return SpatialValidationResult(
         is_valid=True,
         max_weight_kg=round(weight, 3),
         max_area_cm2=len(placed) * length * width,
-        max_lateral_imbalance_percent=balance.lateral_imbalance_percent if balance else 0.0,
         step_states=states,
     )

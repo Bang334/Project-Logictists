@@ -14,16 +14,15 @@ from .models import (
     VehicleFloor,
 )
 from .packing_rules import (
-    build_floor_balance_context,
-    build_weight_balance_metrics,
+    build_floor_fragility_context,
     is_floor_rotation_locked,
     resolve_can_rotate,
-    score_candidate_balance_and_fragility,
-    score_candidate_balance_and_fragility_ctx,
+    score_candidate_fragility,
+    score_candidate_fragility_ctx,
 )
 from .spatial_cache import split_independent_stop_cycles
 
-_ORIGINAL_SCORE_BALANCE_FN = score_candidate_balance_and_fragility
+_ORIGINAL_SCORE_FRAGILITY_FN = score_candidate_fragility
 
 
 _GEOMETRY_TOLERANCE_CM = 0.01
@@ -552,19 +551,10 @@ class SpatialValidator:
         if solution is not None:
             snapshots, max_weight, max_area = solution
             floor_states = self._build_floor_states(stops, snapshots)
-            max_lat_imb = max(
-                (
-                    s.weight_balance.lateral_imbalance_percent
-                    for s in floor_states
-                    if s.weight_balance and s.weight_balance.total_weight_kg > 0
-                ),
-                default=0.0,
-            )
             return SpatialValidationResult(
                 is_valid=True,
                 max_weight_kg=round(max_weight, 3),
                 max_area_cm2=max_area,
-                max_lateral_imbalance_percent=max_lat_imb,
                 step_states=floor_states,
             )
 
@@ -640,11 +630,6 @@ class SpatialValidator:
                     unload_sequence=list(snapshot.unload_sequence),
                     package_access_paths=self._build_package_access_paths(
                         placed_by_id
-                    ),
-                    weight_balance=build_weight_balance_metrics(
-                        snapshot.placed_items,
-                        self.floor_length,
-                        self.floor_width,
                     ),
                 )
             )
@@ -1241,9 +1226,9 @@ class SpatialValidator:
             (p.x, p.y, p.x + p.length_cm, p.y + p.width_cm)
             for p in current_placed
         ]
-        use_balance_ctx = score_candidate_balance_and_fragility is _ORIGINAL_SCORE_BALANCE_FN
-        balance_ctx = (
-            build_floor_balance_context(
+        use_fragility_ctx = score_candidate_fragility is _ORIGINAL_SCORE_FRAGILITY_FN
+        fragility_ctx = (
+            build_floor_fragility_context(
                 [
                     (
                         float(p.x),
@@ -1257,7 +1242,7 @@ class SpatialValidator:
                 ],
                 self.floor_width,
             )
-            if use_balance_ctx
+            if use_fragility_ctx
             else None
         )
         tol = _GEOMETRY_TOLERANCE_CM
@@ -1318,9 +1303,9 @@ class SpatialValidator:
                     if key in seen:
                         continue
                     seen.add(key)
-                    if balance_ctx is not None:
-                        lateral_imb, fragile_pen = score_candidate_balance_and_fragility_ctx(
-                            balance_ctx,
+                    if fragility_ctx is not None:
+                        fragile_pen = score_candidate_fragility_ctx(
+                            fragility_ctx,
                             cand_x=x,
                             cand_y=y,
                             cand_l=length,
@@ -1330,7 +1315,7 @@ class SpatialValidator:
                             floor_width_cm=floor_w,
                         )
                     else:
-                        lateral_imb, fragile_pen = score_candidate_balance_and_fragility(
+                        fragile_pen = score_candidate_fragility(
                             cand_x=x,
                             cand_y=y,
                             cand_l=length,
@@ -1355,13 +1340,8 @@ class SpatialValidator:
                         if (has_remaining_cargo and not touches_lateral)
                         else 0.0
                     )
-                    effective_imb = (
-                        max(0.0, lateral_imb - 0.25)
-                        if has_remaining_cargo
-                        else lateral_imb
-                    )
-                    balance_fragile_cost = round(
-                        corridor_fragment + effective_imb + fragile_pen * 0.75, 4
+                    fragile_cost = round(
+                        corridor_fragment + fragile_pen * 0.75, 4
                     )
                     wall_dist = round(
                         min(y, max(0.0, floor_w - width - y)), 4
@@ -1370,7 +1350,7 @@ class SpatialValidator:
                         dist_to_door = floor_l - x2
                         score = (
                             dist_to_door,
-                            balance_fragile_cost,
+                            fragile_cost,
                             wall_dist,
                             y,
                             float(orientation_index),
@@ -1379,7 +1359,7 @@ class SpatialValidator:
                         score = (
                             bounding_x,
                             x,
-                            balance_fragile_cost,
+                            fragile_cost,
                             wall_dist,
                             y,
                             float(orientation_index),
@@ -1390,7 +1370,7 @@ class SpatialValidator:
         ordered = [candidate for _, candidate in candidates]
         if ordered:
             # Try one deep wall placement before compact/door preferences,
-            # keeping the best balance/fragile candidate among equal minimum-x options.
+            # keeping the best corridor/fragile candidate among equal minimum-x options.
             deep_idx = min(range(len(ordered)), key=lambda idx: (ordered[idx][0], idx))
             deep = ordered.pop(deep_idx)
             ordered.insert(0, deep)

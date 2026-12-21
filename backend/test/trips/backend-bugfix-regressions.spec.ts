@@ -3,7 +3,6 @@ import { OrderStatus, PackageStatus, ReservationStatus, StopType, TripStatus } f
 import { IdempotencyService } from '../../src/common/services/idempotency.service';
 import { extractCandidateCostBreakdown } from '../../src/trips/optimizer-contract';
 import { TripsService } from '../../src/trips/trips.service';
-import { expandZoneCurfewsRelativeToEpoch } from '../../src/zones/geo.utils';
 import type { Principal } from '../../src/auth/access';
 
 describe('Backend bugfix regressions', () => {
@@ -14,32 +13,7 @@ describe('Backend bugfix regressions', () => {
     expect(h1).toBe(h2);
   });
 
-  it('does not leak sub-second epoch milliseconds in expandZoneCurfewsRelativeToEpoch', () => {
-    const zone = {
-      id: 'z-1',
-      name: 'Zone 1',
-      active: true,
-      maxPayloadKg: 1000,
-      polygon: [
-        [
-          [106.0, 10.0],
-          [107.0, 10.0],
-          [107.0, 11.0],
-          [106.0, 11.0],
-          [106.0, 10.0],
-        ],
-      ],
-      curfewWindows: [{ startTime: '06:00', endTime: '09:00' }],
-    };
-    const epochClean = new Date('2026-11-25T00:00:00.000+07:00');
-    const epochMs = new Date('2026-11-25T05:59:59.789+07:00');
-    const resClean = expandZoneCurfewsRelativeToEpoch([zone], 10.5, 106.5, epochClean, 1, 'Asia/Ho_Chi_Minh');
-    const resSubSec = expandZoneCurfewsRelativeToEpoch([zone], 10.5, 106.5, epochMs, 1, 'Asia/Ho_Chi_Minh');
-    expect(resClean[0]).toEqual({ start_sec: 6 * 3600, end_sec: 9 * 3600, max_payload_kg: 1000 });
-    expect(resSubSec[0]).toEqual({ start_sec: 0, end_sec: 3 * 3600, max_payload_kg: 1000 });
-  });
-
-  it('extracts tollCostVnd, overnightAllowanceVnd, and weightBalancePenaltyVnd in fallback and benchmark modes', () => {
+  it('extracts tollCostVnd and overnightAllowanceVnd in fallback and benchmark modes', () => {
     const fromRoutesOnly = extractCandidateCostBreakdown({
       routes: [
         {
@@ -52,7 +26,6 @@ describe('Backend bugfix regressions', () => {
             late_delivery_penalty_vnd: 10_000,
             toll_cost_vnd: 35_000,
             overnight_allowance_vnd: 150_000,
-            weight_balance_penalty_vnd: 8_000,
           },
         } as never,
       ],
@@ -65,7 +38,6 @@ describe('Backend bugfix regressions', () => {
       lateDeliveryPenaltyVnd: 10_000,
       tollCostVnd: 35_000,
       overnightAllowanceVnd: 150_000,
-      weightBalancePenaltyVnd: 8_000,
     });
   });
 

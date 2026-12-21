@@ -2,7 +2,6 @@ import React from 'react';
 import {
   Alert,
   Card,
-  Checkbox,
   Col,
   Divider,
   Input,
@@ -435,28 +434,6 @@ export const SettingsGroupsForm: React.FC<SettingsGroupsFormProps> = ({
             <Text type="secondary" style={{ display: 'block', marginTop: 4 }}>
               Cộng thêm thời gian xe và tài xế chuẩn bị nếu chọn giờ bắt đầu sát thời điểm hiện tại.
             </Text>
-          </Col>
-
-          <Col xs={24}>
-            <Checkbox checked={displayedOptimization.enforceWeightBalance ?? false}
-              disabled={!isOptimizationEditable} onChange={(event) => onChangeDraft(prev => ({
-                ...prev, optimization: { ...prev.optimization, enforceWeightBalance: event.target.checked },
-              }))}
-            >Chặn phương án vượt ngưỡng lệch tải</Checkbox>
-            <Space wrap style={{ marginTop: 6 }}>
-              {([
-                ['maxLateralImbalancePercent', 'Lệch ngang tối đa'],
-                ['maxLongitudinalImbalancePercent', 'Lệch dọc tối đa'],
-              ] as const).map(([field, label]) => (
-                <InputNumber key={field} aria-label={label} placeholder={label} addonAfter="%"
-                  min={0.01} max={100} precision={2} value={displayedOptimization[field] ?? null}
-                  disabled={!isOptimizationEditable || !displayedOptimization.enforceWeightBalance}
-                  onChange={(value) => onChangeDraft(prev => ({
-                    ...prev, optimization: { ...prev.optimization, [field]: value },
-                  }))}
-                />
-              ))}
-            </Space>
           </Col>
         </Row>
       </Card>

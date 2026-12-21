@@ -46,7 +46,6 @@ from .spatial_validator import SpatialValidator
 from .packing_rules import resolve_can_rotate
 from .stacking import (
     effective_floor_capacity_cm2,
-    enforce_spatial_weight_balance_if_needed,
     sync_route_stacking_unloads,
     validate_stop_actions,
 )
@@ -374,16 +373,12 @@ class FleetRoutingSolver:
                             if remaining_seconds <= 0:
                                 routing_enumeration_completed = False
                                 break
-                            spatial = enforce_spatial_weight_balance_if_needed(
+                            spatial = validate_stop_actions(
                                 self.request.demo_stacking,
-                                validate_stop_actions(
-                                    self.request.demo_stacking,
-                                    vehicle,
-                                    actions,
-                                    max_time_seconds=min(1.5, remaining_seconds),
-                                    max_search_nodes=5000,
-                                ),
-                                cost_policy=self.request.policy,
+                                vehicle,
+                                actions,
+                                max_time_seconds=min(1.5, remaining_seconds),
+                                max_search_nodes=5000,
                             )
                             spatial_cache[spatial_key] = spatial
                         if spatial.violation_code == "PLACEMENT_SEARCH_LIMIT_REACHED":
@@ -1440,19 +1435,15 @@ class FleetRoutingSolver:
                 0.05,
                 vehicle_deadline - time.monotonic(),
             )
-            spatial = enforce_spatial_weight_balance_if_needed(
+            spatial = validate_stop_actions(
                 self.request.demo_stacking,
-                validate_stop_actions(
-                    self.request.demo_stacking,
-                    vehicle,
-                    stop_actions,
-                    max_time_seconds=min(
-                        2.0,
-                        spatial_remaining_seconds,
-                        max(0.05, vehicle_budget * 0.8),
-                    ),
+                vehicle,
+                stop_actions,
+                max_time_seconds=min(
+                    2.0,
+                    spatial_remaining_seconds,
+                    max(0.05, vehicle_budget * 0.8),
                 ),
-                cost_policy=self.request.policy,
             )
             cargo_conflict = route_stops_have_cargo_conflict(scheduled_stops, self.order_by_id)
             timeline_result: Optional[ScheduledTimelineResult] = None
@@ -1713,11 +1704,7 @@ class FleetRoutingSolver:
             evaluated = self._evaluate_resequence_candidate(
                 vehicle, vehicle_index, actions, sequence
             )
-            spatial = enforce_spatial_weight_balance_if_needed(
-                self.request.demo_stacking,
-                validate_stop_actions(self.request.demo_stacking, vehicle, actions),
-                cost_policy=self.request.policy,
-            )
+            spatial = validate_stop_actions(self.request.demo_stacking, vehicle, actions)
             if evaluated is None or not spatial.is_valid:
                 assigned_order_ids.difference_update(remaining_ids)
                 for allocation_id in remaining_ids:
@@ -2348,15 +2335,6 @@ class FleetRoutingSolver:
                 route.driver_id = phys_driver
                 route.driver_name = driver.full_name
                 route.driver_license_class = driver.license_class
-                step_balances = [
-                    st.weight_balance
-                    for st in (
-                        route.spatial_validation.step_states
-                        if route.spatial_validation is not None
-                        else ()
-                    )
-                    if getattr(st, "weight_balance", None) is not None
-                ]
                 route.cost = build_route_cost_breakdown(
                     self.request,
                     self.nodes,
@@ -2367,7 +2345,6 @@ class FleetRoutingSolver:
                     route.total_distance_km,
                     route.total_duration_minutes,
                     rest_breaks=getattr(route, "rest_breaks", ()),
-                    step_balances=step_balances,
                 )
 
     def _calculate_route_economic_metrics(
@@ -2534,16 +2511,12 @@ class FleetRoutingSolver:
             remaining_seconds = effective_deadline - time.monotonic()
             if remaining_seconds <= 0:
                 break
-            sp = enforce_spatial_weight_balance_if_needed(
+            sp = validate_stop_actions(
                 self.request.demo_stacking,
-                validate_stop_actions(
-                    self.request.demo_stacking,
-                    vehicle,
-                    cand_actions,
-                    max_time_seconds=min(1.5, remaining_seconds),
-                    max_search_nodes=5000,
-                ),
-                cost_policy=self.request.policy,
+                vehicle,
+                cand_actions,
+                max_time_seconds=min(1.5, remaining_seconds),
+                max_search_nodes=5000,
             )
             if sp.is_valid:
                 if best_valid is None or score < best_valid[0]:

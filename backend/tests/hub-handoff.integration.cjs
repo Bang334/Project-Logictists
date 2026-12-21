@@ -1285,19 +1285,15 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
       assert.deepEqual(arrivals[0], arrivals[1]);
       assert.equal(await db.executionEvent.count({ where: { tripStopId: startStop.id, eventType: 'warehouse.hub.arrived', actorUserId: driverAccount.id } }), 1);
       const firstDepartureKey = randomUUID();
-      if (mode === 'departure-shared') {
-        const early = await visit(startStop, 'depart', arrivals[0].version, 409, firstDepartureKey);
-        assert.equal(early.code, 'HUB_TRIP_DEPARTURE_TOO_EARLY');
-        const waiting = await db.trip.findUniqueOrThrow({ where: { id: trip.id } });
-        assert.equal(waiting.status, 'DISPATCHED');
-        assert.equal(waiting.actualStartTime, null);
-        assert.equal(waiting.version, arrivals[0].version);
-        assert.equal((await db.tripStop.findUniqueOrThrow({ where: { id: startStop.id } })).actualDepartureTime, null);
-      }
-      await reachScheduledStart(trip.id);
+      const plannedDeparture = (await db.trip.findUniqueOrThrow({ where: { id: trip.id } })).plannedStartTime;
+      if (mode !== 'departure-shared') await reachScheduledStart(trip.id);
       const started = await visit(startStop, 'depart', arrivals[0].version, 201, firstDepartureKey);
       if (mode === 'departure-shared') {
         assert.equal(started.status, 'IN_PROGRESS');
+        const early = await db.trip.findUniqueOrThrow({ where: { id: trip.id } });
+        assert.deepEqual(early.plannedStartTime, plannedDeparture);
+        assert.ok(early.actualStartTime && early.actualStartTime < plannedDeparture);
+        assert.deepEqual((await db.tripStop.findUniqueOrThrow({ where: { id: startStop.id } })).actualDepartureTime, early.actualStartTime);
         assert.equal((await db.order.findUniqueOrThrow({ where: { id: cancelOrder.id } })).status, 'ASSIGNED');
         assert.equal((await db.trip.findUniqueOrThrow({ where: { id: trip.id } })).version, started.version);
         assert.equal(await db.allocation.count({ where: { tripId: trip.id, orderItem: { orderId: cancelOrder.id }, releasedAt: null } }), 1);
