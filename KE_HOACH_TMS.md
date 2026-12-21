@@ -46,7 +46,7 @@
 
 > **Chốt 15/12/2026 — tiếp nhận và thanh toán tại kho.** Nhân viên kho cập nhật trạng thái đầy hoặc tiếp nhận bình thường. Điều phối viên xem tình trạng hai kho và đề xuất kho thay thế trong phạm vi 20 km đường bộ từ địa chỉ gửi hoặc nhận. Khách xác nhận kho và cước dự kiến trên app. Sau kiểm đếm, bill dùng cước cuối từ hàng thực nhận. Kho nguồn xác nhận đã thu đủ để đơn đủ điều kiện vào hàng chờ lập chuyến. Admin cấu hình biểu cước từ dự toán vận hành đã duyệt của chuyến tham chiếu. Đơn lưu biểu cước khi gửi đề xuất và dùng lại biểu cước đó để tính bill cuối. [Hợp đồng triển khai và nghiệm thu](docs/HUB_WAREHOUSE_BOOKING_PAYMENT.md).
 
-> **Cập nhật — bỏ thao tác báo kho đầy và mở lại tiếp nhận.** Màn hình nhân viên kho bỏ các thao tác này và Backend gỡ API cập nhật tình trạng tiếp nhận.
+> **Chốt — khôi phục báo kho đầy và mở lại tiếp nhận.** Nhân viên kho cập nhật tình trạng tiếp nhận trên Web tại kho được cấp. Admin xử lý đơn và phương án kho theo trạng thái đã ghi nhận. [Hợp đồng API](docs/HUB_WAREHOUSE_BOOKING_PAYMENT.md#web-và-api).
 
 > **Chốt 16/12/2026 — xác nhận phương án và thanh toán đơn liên kho.** Khách đồng ý phương án để đem hàng tới kho đã chốt hoặc tự hủy nếu từ chối. Hệ thống tính cước theo số đo thực tế và trả kết quả cho nhân viên kho báo khách. Nếu khách đồng ý và đã trả đủ, kho xác nhận thanh toán để đơn tự động đủ điều kiện lập chuyến. Nếu khách từ chối cước, kho hủy đơn giúp khách và bàn giao lại các kiện đã nhận. [Luồng cập nhật và tiêu chí nghiệm thu](#luong-xac-nhan-va-thanh-toan-don-lien-kho).
 

@@ -49,6 +49,36 @@ suite('Hub commands: PostgreSQL transactions and concurrent receipts', () => {
   }, 30000);
   afterAll(async () => { await db?.$disconnect(); });
 
+  it('updates receiving only at the assigned warehouse and records each status change once', async () => {
+    const role = await db.accessRole.findUniqueOrThrow({ where: { code: 'WAREHOUSE_OPERATOR' } });
+    const account = await db.user.create({ data: { username: 'receiving-test-' + randomUUID(), fullName: 'Warehouse fixture',
+      password: 'not-a-login-credential', role: 'STAFF', branchId, locationId: sourceId, roleScopes: { create: {
+        roleId: role.id, scopeType: 'LOCATION', branchId, locationId: sourceId,
+      } } } });
+    const session = await db.authSession.create({ data: { userId: account.id, expiresAt: new Date(Date.now() + 3600000) } });
+    const employee = await auth.authenticatePayload({ sub: account.id, sid: session.id });
+    const before = await warehouse.receivingStatus(employee, sourceId);
+    expect(before.full).toBe(false);
+    const body = { full: true, expectedUpdatedAt: before.updatedAt.toISOString() };
+    await expect(warehouse.setReceivingStatus(actor, sourceId, body, randomUUID())).rejects.toMatchObject({ status: 403 });
+    await expect(warehouse.setReceivingStatus(employee, destinationId, body, randomUUID())).rejects.toMatchObject({ status: 403 });
+
+    const keys = [randomUUID(), randomUUID()];
+    const competing = await Promise.allSettled(keys.map(id => warehouse.setReceivingStatus(employee, sourceId, body, id)));
+    expect(competing.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(competing.find(result => result.status === 'rejected')).toMatchObject({ reason: { status: 409 } });
+    const current = await warehouse.receivingStatus(employee, sourceId);
+    expect(current.full).toBe(true);
+    const winningKey = keys[competing.findIndex(result => result.status === 'fulfilled')];
+    await expect(warehouse.setReceivingStatus(employee, sourceId, body, winningKey))
+      .resolves.toEqual({ full: true, updatedAt: current.updatedAt.toISOString() });
+    await expect(warehouse.setReceivingStatus(employee, sourceId, { full: false, expectedUpdatedAt: current.updatedAt.toISOString() }, randomUUID()))
+      .resolves.toMatchObject({ full: false });
+    expect((await warehouse.receivingStatus(employee, sourceId)).full).toBe(false);
+    expect(await db.auditLog.count({ where: { entityType: 'Location', entityId: sourceId, action: 'WAREHOUSE_UPDATED', actorUserId: employee.id } })).toBe(2);
+    expect(await db.outboxEvent.count({ where: { aggregateType: 'Location', aggregateId: sourceId, eventType: 'WAREHOUSE_UPDATED' } })).toBe(2);
+  });
+
   it('blocks a cross-region province edit through both the API and a direct SQL write', async () => {
     const before = await db.location.findUniqueOrThrow({ where: { id: sourceId } });
     await expect(network.setProvince(actor, sourceId, { provinceCode: 'LD', expectedUpdatedAt: before.updatedAt.toISOString() }, randomUUID())).rejects.toMatchObject({ status: 409 });

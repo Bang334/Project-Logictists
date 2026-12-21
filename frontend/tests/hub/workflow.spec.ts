@@ -152,13 +152,35 @@ test('warehouse confirms a saved draft from the handoff row before payment', asy
   await expect(edit).toHaveCount(0);
 });
 
-test('warehouse staff can confirm a quoted bill without warehouse receiving controls', async ({ page }) => {
+test('warehouse staff can report a full warehouse and reopen receiving after reload', async ({ page }) => {
+  await fixture(page, true);
+  let status = { full: false, updatedAt: '2026-12-01T00:00:00.000Z' };
+  let writes = 0;
+  await page.route(`**/warehouses/${sourceId}/receiving-status`, async route => {
+    if (route.request().method() === 'PATCH') {
+      expect(route.request().headers()['idempotency-key']).toBeTruthy();
+      expect(route.request().postDataJSON()).toEqual({ full: !status.full, expectedUpdatedAt: status.updatedAt });
+      status = { full: !status.full, updatedAt: new Date(Date.parse(status.updatedAt) + 1000).toISOString() };
+      writes++;
+    }
+    await route.fulfill({ json: status });
+  });
+  await page.goto('/warehouses');
+  await expect(page.getByText('Tiếp nhận bình thường', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Xác nhận kho đầy' }).click();
+  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+  await expect(page.getByText('Kho đầy', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('Kho đầy', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Chuyển về bình thường' }).click();
+  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
+  await expect(page.getByText('Tiếp nhận bình thường', { exact: true })).toBeVisible();
+  expect(writes).toBe(2);
+});
+
+test('warehouse staff can confirm a quoted bill', async ({ page }) => {
   await fixture(page, true);
   let paidAt: string | null = null;
-  const receivingRequests: string[] = [];
-  page.on('request', request => {
-    if (new URL(request.url()).pathname.endsWith('/receiving-status')) receivingRequests.push(request.method());
-  });
   await page.route(`**/warehouses/${sourceId}/intake-invoices?**`, route => {
     const items = paidAt ? [{ id: orderId, orderNumber: 'HUB-PAY-QA', customerName: customer.name, amountVnd: 100000,
       paidAt, refusedAt: null, refusalReason: null, operatorName: 'NVK QA' }] : [];
@@ -188,8 +210,6 @@ test('warehouse staff can confirm a quoted bill without warehouse receiving cont
   await page.goto('/warehouses');
   const waiting = page.getByRole('row').filter({ hasText: 'HUB-WAIT-QUOTE' });
   await expect(waiting.getByText('Chờ điều phối báo cước')).toBeVisible();
-  await expect(page.getByRole('button', { name: /Xác nhận kho đầy|Chuyển về bình thường/ })).toHaveCount(0);
-  expect(receivingRequests).toEqual([]);
   await expect(waiting.getByRole('button', { name: 'Xác nhận thanh toán' })).toBeDisabled();
   await expect(waiting.getByRole('button', { name: 'Hủy do khách từ chối cước' })).toBeDisabled();
   await page.getByRole('searchbox', { name: 'Tìm mã đơn bàn giao' }).fill('HUB-PAY');
@@ -515,6 +535,9 @@ async function fixture(page: Page, warehouseRole: boolean, admin = !warehouseRol
       }
     }
     if (path === '/warehouses/network') return response(paged(warehouseRows));
+    if (path === `/warehouses/${sourceId}/receiving-status` && request.method() === 'GET') {
+      return response({ full: false, updatedAt: warehouseRows[0].updatedAt });
+    }
     if (path === '/customers/lookup') return response(paged([customer]));
     if (path === `/customers/${customerId}`) return response(customer);
     if (path === '/warehouses' && request.method() === 'GET') return response(paged([warehouseRows[0]]));
@@ -677,6 +700,7 @@ test('reuses the save command after a lost response and hides the saved package 
 
 test('loads an old monitoring URL with its supported filters only', async ({ page }) => {
   await fixture(page, false);
+  await page.addInitScript(id => sessionStorage.setItem('tms_branch:fixture-user', id), branchId);
   const queries: Record<string, string>[] = [];
   await page.route(url => url.pathname === '/trip-monitoring', route => {
     const params = new URL(route.request().url()).searchParams;
@@ -763,14 +787,16 @@ test('monitoring refreshes in the background without resetting the dispatcher li
 
 test('monitoring coalesces trip events while a list request is pending and clears revoked data', async ({ page }) => {
   await fixture(page, false);
+  await page.addInitScript(id => sessionStorage.setItem('tms_branch:fixture-user', id), branchId);
   let send: ((event: string) => void) | undefined;
   await page.routeWebSocket('wss://hub-api.test/socket.io/**', socket => {
     socket.send('0{"sid":"qa-engine","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}');
     socket.onMessage(raw => {
       if (typeof raw !== 'string') return;
       if (raw.startsWith('40')) socket.send('40{"sid":"qa-monitoring"}');
-      const join = /^42(\d+)\["join:branch"/.exec(raw);
+      const join = /^42(\d+)\["join:branch","([^"\n]+)"\]$/.exec(raw);
       if (join) {
+        expect(join[2]).toBe(branchId);
         send = event => socket.send('42' + JSON.stringify([event, { id: 'trip', version: 2 }]));
         socket.send(`43${join[1]}[{"ok":true}]`);
       }
@@ -948,22 +974,27 @@ test.describe('warehouse time with a UTC browser', () => {
 
 test('automatic dispatch counts drivers at the start time selected on screen', async ({ page }) => {
   await fixture(page, false);
+  await page.addInitScript(id => sessionStorage.setItem('tms_branch:fixture-user', id), branchId);
   await page.clock.setFixedTime(new Date('2026-12-13T03:00:00Z'));
   await page.route('https://hub-api.test/branches', route => route.fulfill({ json: [
     { id: branchId, code: 'HCM', name: 'Chi nhánh HCM', timezone: 'Asia/Ho_Chi_Minh', active: true },
   ] }));
+  const nextShift = '2026-12-13T23:00:00.000Z';
   const starts: string[] = [];
   await page.route(url => url.pathname === '/drivers/available', route => {
-    const at = new URL(route.request().url()).searchParams.get('at');
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get('branchId')).toBe(branchId);
+    const at = query.get('at');
     if (at) starts.push(at);
-    return route.fulfill({ json: at === '2026-12-14T01:00:00.000Z' ? [{ id: 'next-shift-driver' }] : [] });
+    return route.fulfill({ json: at === nextShift ? [{ id: 'next-shift-driver' }] : [] });
   });
   await page.goto('/dispatch-auto');
   const count = page.locator('.ant-card').filter({ hasText: 'Tài xế khả dụng' });
   await expect(count).toContainText(/1\s*tài xế/);
-  await expect(count.getByText('Trong ca lúc bắt đầu')).toBeVisible();
-  expect(starts).toContain('2026-12-14T01:00:00.000Z');
-  await page.getByLabel('Ngày, giờ khởi hành yêu cầu').click();
+  const start = page.getByLabel('Ngày, giờ khởi hành yêu cầu');
+  await expect(start).toHaveValue('14/12/2026 06:00');
+  expect(starts).toContain(nextShift);
+  await start.click();
   await page.getByText('Bây giờ', { exact: true }).click();
   await expect(count).toContainText(/0\s*tài xế/);
   expect(starts).toContain('2026-12-13T03:00:00.000Z');
@@ -1131,6 +1162,7 @@ test('order filters send warehouse/status/date criteria and reset paging with mo
 
 test('READY from another branch shows only its planning summary and opens it without requesting the original order', async ({ page }) => {
   await fixture(page, false);
+  await page.addInitScript(id => sessionStorage.setItem('tms_branch:fixture-user', id), branchId);
   const order: HubReadyOrder = {
     id: orderId, orderNumber: 'HUB-OTHER-BRANCH', branchId: warehouses[1].managingBranchId,
     totalPackages: 1, totalWeightKg: 1, totalVolumeM3: 0.001,
@@ -1152,7 +1184,7 @@ test('READY from another branch shows only its planning summary and opens it wit
   });
   await page.goto('/hub-orders');
   await page.getByText('Yêu cầu thuộc chi nhánh', { exact: true }).click();
-  await page.getByText('READY toàn mạng để ghép chuyến', { exact: true }).last().click();
+  await page.locator('.ant-select-dropdown:visible').getByText('Đơn sẵn sàng toàn mạng', { exact: true }).click();
   await expect(page.getByPlaceholder('Mã đơn', { exact: true })).toBeVisible();
   await expect(page.getByText('HUB-OTHER-BRANCH', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /Sửa bản khai|Hủy yêu cầu|Duyệt yêu cầu/ })).toHaveCount(0);
@@ -1625,12 +1657,17 @@ test('dashboard filters network incidents and opens the selected trip', async ({
   const common = { fetchedAt: '2026-12-06T08:00:00Z', openCount: 2, overdueCount: 1, observedStops: 3, lateStops: 1, emptyDistanceKm: null, actualCosts: null };
   const issue = { id: 'incident-1', kind: 'REJECTED', status: 'IN_PROGRESS', dueAt: '2026-12-06T06:00:00Z', assignee: { fullName: 'Điều phối A' },
     package: { packageCode: 'PKG-OVERDUE' }, stop: { address: 'Kho HCM', trip: { id: '00000000-0000-4000-8000-000000000099', tripNumber: 'TRIP-OVERDUE', managingBranch: { name: 'Chi nhánh HCM' } } } };
+  await page.route('https://hub-api.test/dashboard/branch-performance?*', route => route.fulfill({ json: {
+    branchId: null, fetchedAt: common.fetchedAt, branches: [],
+    totals: { orders: { total: 0, byStatus: [] }, finance: { budget: [], expenses: [], receipts: [], variance: [] } },
+  } }));
   await page.route('https://hub-api.test/dashboard/operations?*', route => {
     const overdue = new URL(route.request().url()).searchParams.get('incidents') === 'overdue';
     return route.fulfill({ json: { ...common, incidents: overdue ? [issue] : [issue, { ...issue, id: 'incident-2', dueAt: null, package: { packageCode: 'PKG-OPEN' } }] } });
   });
   await page.goto('/');
-  await page.getByRole('menuitem', { name: 'Tổng quan vận hành' }).click();
+  await page.getByRole('menuitem', { name: 'Tổng quan công ty' }).click();
+  await page.getByRole('button', { name: /Sự cố liên kho$/ }).click();
   await expect(page.getByRole('row', { name: /PKG-OPEN/ })).toBeVisible();
   await expect(page.getByText(/2\/3 có giờ đến thực tế/)).toBeVisible();
   await page.getByRole('button', { name: 'Quá hạn (1)', exact: true }).click();
@@ -2183,26 +2220,45 @@ test('warehouse confirms the checked unload sequence before departure', async ({
   await expect(page.getByText('Đã bàn giao · Chờ tài xế xác nhận rời kho trên ứng dụng.')).toBeVisible();
 });
 
-test('dispatcher workspace lists new driver reports and removes six legacy entries', async ({ page }) => {
+test('Admin sees new driver reports in the trip incident inbox and can acknowledge them', async ({ page }) => {
   await fixture(page, false);
   await page.clock.install();
-  let items: unknown[] = [];
-  await page.route('https://hub-api.test/hub/driver-incident-reports?*', route =>
-    route.fulfill({ json: { items, total: items.length, page: 1, pageSize: 25 } }));
-  await page.goto('/driver-incidents');
+  const tripId = '00000000-0000-4000-8000-000000000010';
+  const report = { id: 'field-report', tripId, kind: 'VEHICLE_BREAKDOWN', continuation: 'STOP_REQUIRED', note: 'Hỏng xe tại kho',
+    locationNote: 'Cổng kho HCM', trip: { tripNumber: 'TRIP-REPORT', managingBranchId: branchId, managingBranch: { name: 'Chi nhánh HCM' } },
+    status: 'OPEN', version: 1, observedAt: '2026-12-14T00:00:00Z', receivedAt: '2026-12-14T00:01:00Z',
+    acknowledgedAt: null as string | null, resolvedAt: null, latestDriverMessage: null as string | null,
+    assignment: { driver: { fullName: 'Tài xế QA' } }, vehicle: { plateNumber: '51C-012.34' } };
+  let reported = false;
+  await page.route('https://hub-api.test/hub/trip-incidents?*', route => {
+    expect(new URL(route.request().url()).searchParams.get('priority')).toBe('ACTIVE');
+    return route.fulfill({ json: { items: reported ? [report] : [], total: Number(reported), counts: {
+      open: Number(reported && report.status === 'OPEN'), acknowledged: Number(report.status === 'ACKNOWLEDGED'), resolved: 0, urgent: Number(reported),
+    } } });
+  });
+  await page.route(`**/hub/trips/${tripId}/trip-incidents/${report.id}/actions`, route => {
+    expect(route.request().headers()['idempotency-key']).toBeTruthy();
+    expect(route.request().postDataJSON()).toEqual({ action: 'ACKNOWLEDGE', version: 1, driverMessage: 'Chờ xe thay thế tại kho.' });
+    Object.assign(report, { status: 'ACKNOWLEDGED', version: 2, acknowledgedAt: '2026-12-14T00:02:00Z', latestDriverMessage: 'Chờ xe thay thế tại kho.' });
+    return route.fulfill({ status: 201, json: { id: report.id, status: report.status, version: report.version } });
+  });
+  await page.goto('/trips');
   const nav = page.getByRole('menu', { name: 'Danh mục chức năng' });
-  await expect(nav.getByRole('menuitem', { name: 'Sự cố phát sinh' })).toBeVisible();
-  for (const name of ['Demo lịch tài xế', 'Tổng quan vận hành', 'Cấu hình áp dụng', 'Tra cứu kho', 'Tra cứu xe và tài xế', 'Đơn vận chuyển hiện có']) {
-    await expect(nav.getByRole('menuitem', { name, exact: true })).toHaveCount(0);
-  }
-  await expect(page.getByText('Chưa có báo cáo sự cố từ tài xế')).toBeVisible();
-  items = [{ id: 'event', note: 'Đã phát hiện kiện bị móp', observedAt: null, occurredAt: '2026-12-14T00:00:00Z',
-    driverName: 'Tài xế QA', tripNumber: 'TRIP-REPORT', locationName: 'Kho HCM', packageCode: 'PKG-REPORT', orderNumber: 'HUB-REPORT' }];
-  await page.clock.fastForward(21000);
-  await expect(page.getByText('Đã phát hiện kiện bị móp')).toBeVisible();
-  await expect(page.getByText('Tài xế QA')).toBeVisible();
-  await expect(page.getByText('PKG-REPORT')).toBeVisible();
-  await expect(page.getByRole('columnheader', { name: 'Thao tác' })).toHaveCount(0);
+  await expect(nav.getByRole('menuitem', { name: 'Giám sát chuyến' })).toBeVisible();
+  await expect(nav.getByRole('menuitem', { name: 'Sự cố phát sinh' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Sự cố trong chuyến' }).click();
+  await expect(page).toHaveURL(/view=incidents/);
+  await expect(page.getByText('Không có sự cố nào đang chờ xử lý.')).toBeVisible();
+  reported = true;
+  await page.clock.fastForward(31000);
+  await expect(page.getByText(report.note)).toBeVisible();
+  await expect(page.getByText('Tài xế QA · 51C-012.34')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'TRIP-REPORT' })).toBeVisible();
+  await page.getByRole('button', { name: 'Tiếp nhận', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Phản hồi cho tài xế' }).fill('Chờ xe thay thế tại kho.');
+  await page.getByRole('button', { name: 'Gửi cho tài xế' }).click();
+  await expect(page.getByText('Đã tiếp nhận và gửi hướng xử lý cho tài xế.')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Sự cố trong chuyến' }).getByText('Chờ xe thay thế tại kho.')).toBeVisible();
 });
 
 test('Admin confirms actual costs only for a completed trip', async ({ page }) => {

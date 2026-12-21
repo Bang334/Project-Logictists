@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { ConfigProvider } from 'antd';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mapboxApi, tripsApi } from '../api/client';
 import DriverScheduleDemoPage from '../pages/DriverScheduleDemoPage';
@@ -64,6 +65,8 @@ beforeEach(() => {
   vi.mocked(tripsApi.applyDriverScheduleDemo).mockResolvedValue(first);
 });
 afterEach(cleanup);
+
+const schedule = () => within(screen.getByRole('region', { name: 'Sơ đồ lịch theo tài xế' }));
 
 it('requests all orders separately from rolling day one', async () => {
   render(<DriverScheduleDemoPage userId="dispatcher" />);
@@ -156,14 +159,14 @@ it('optimizes the next day with pending original orders even when no sample is s
   fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 1/ }));
   fireEvent.click(await screen.findByRole('button', { name: 'Áp dụng #1' }));
   expect(await screen.findByText('Đơn chờ phân')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: /Chốt kết quả ngày 1/ }));
-  fireEvent.click(screen.getByRole('button', { name: /Tối ưu ngày 2/ }));
-  const apply = await screen.findByRole('button', { name: /Áp dụng lịch ngày 2/ });
+  fireEvent.click(schedule().getByRole('button', { name: /Chốt kết quả ngày 1/ }));
+  fireEvent.click(schedule().getByRole('button', { name: /Tối ưu ngày 2/ }));
+  const apply = await schedule().findByRole('button', { name: /Áp dụng lịch ngày 2/ });
   expect(tripsApi.replanDriverScheduleDemo).toHaveBeenCalledWith({ day: 2, previousSnapshotId: first.snapshot_id,
     addedOrderIds: [] }, expect.any(AbortSignal), expect.any(Function));
   expect(tripsApi.applyDriverScheduleDemoDay).not.toHaveBeenCalled();
   fireEvent.click(apply);
-  expect(await screen.findByRole('button', { name: /Chốt kết quả ngày 2/ })).toBeInTheDocument();
+  expect(await schedule().findByRole('button', { name: /Chốt kết quả ngày 2/ })).toBeInTheDocument();
 });
 
 it('requests server cancellation and waits for confirmation before returning to the day-one plan', async () => {
@@ -203,12 +206,13 @@ it('reattaches to the saved replan after reload and restores its unapplied propo
   vi.mocked(tripsApi.applyDriverScheduleDemoDay).mockResolvedValue(proposal);
   render(<DriverScheduleDemoPage userId="dispatcher" />);
   fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục lượt trước' }));
-  const apply = await screen.findByRole('button', { name: /Áp dụng lịch ngày 2/ });
+  await screen.findByRole('region', { name: 'Sơ đồ lịch theo tài xế' });
+  const apply = await schedule().findByRole('button', { name: /Áp dụng lịch ngày 2/ });
   expect(tripsApi.resumeDriverScheduleDemoReplan).toHaveBeenCalledWith(id, expect.any(AbortSignal), expect.any(Function));
   expect(tripsApi.replanDriverScheduleDemo).not.toHaveBeenCalled();
   expect(tripsApi.applyDriverScheduleDemoDay).not.toHaveBeenCalled();
   fireEvent.click(apply);
-  expect(await screen.findByRole('button', { name: /Chốt kết quả ngày 2/ })).toBeInTheDocument();
+  expect(await schedule().findByRole('button', { name: /Chốt kết quả ngày 2/ })).toBeInTheDocument();
   expect(JSON.parse(localStorage.getItem('tms.driver-schedule-demo.v4.dispatcher') ?? '{}').replanJobId).toBeNull();
 });
 
@@ -248,7 +252,8 @@ it('adds sample orders on successive days, restores history, and reopens day 1 w
     .mockResolvedValueOnce(fourth).mockResolvedValueOnce(fifth);
   vi.mocked(tripsApi.applyDriverScheduleDemoDay).mockResolvedValueOnce(second).mockResolvedValueOnce(third)
     .mockResolvedValueOnce(fourth).mockResolvedValueOnce(fifth);
-  const page = render(<DriverScheduleDemoPage userId="dispatcher" />);
+  const demo = <ConfigProvider theme={{ token: { motion: false } }}><DriverScheduleDemoPage userId="dispatcher" /></ConfigProvider>;
+  const page = render(demo);
   expect(await screen.findByText(/500 đơn · 2.542 kiện/)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Ngày 1' })).toBeNull();
   expect(tripsApi.startDriverScheduleDemo).not.toHaveBeenCalled();
@@ -256,12 +261,15 @@ it('adds sample orders on successive days, restores history, and reopens day 1 w
   const apply = await screen.findByRole('button', { name: 'Áp dụng #1' });
   expect(screen.queryByRole('button', { name: 'Ngày 1' })).toBeNull();
   fireEvent.click(apply);
+  const calendar = () => within(screen.getByRole('region', { name: 'Các ngày trong lượt demo' }));
+  await screen.findByRole('region', { name: 'Sơ đồ lịch theo tài xế' });
   for (const day of [2, 3, 4, 5]) {
-    fireEvent.click(await screen.findByRole('button', { name: new RegExp(`Chốt kết quả ngày ${day - 1}`) }));
-    fireEvent.click(screen.getByRole('button', { name: 'Thêm MOI-01' }));
-    fireEvent.click(screen.getByRole('button', { name: new RegExp(`Tối ưu ngày ${day}`) }));
-    const applyDay = await screen.findByRole('button', { name: new RegExp(`Áp dụng lịch ngày ${day}`) });
-    expect(screen.getByRole('button', { name: `Ngày ${day}` })).toBeDisabled();
+    fireEvent.click(await schedule().findByText(`Chốt kết quả ngày ${day - 1}`, { exact: true }));
+    fireEvent.click(schedule().getByRole('button', { name: 'Thêm MOI-01' }));
+    fireEvent.click(schedule().getByText(`Tối ưu ngày ${day} (1 đơn mới)`, { exact: true }));
+    const applyDay = await schedule().findByText(`Áp dụng lịch ngày ${day}`, { exact: true });
+    expect(applyDay.closest('button')).toBeEnabled();
+    expect(calendar().getByRole('button', { name: `Ngày ${day}` })).toBeDisabled();
     fireEvent.click(applyDay);
     const changes = await screen.findByRole('region', { name: 'Đơn mới và đơn đổi lịch' });
     expect(await within(changes).findByText(`N${day}-MOI-01`)).toBeInTheDocument();
@@ -272,14 +280,13 @@ it('adds sample orders on successive days, restores history, and reopens day 1 w
   }
   expect(screen.getByText('Dự kiến giao ngày 5')).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: /Giao xong ngày|Dự kiến giao ngày/ })).toBeNull();
-  const scheduleRegion = screen.getByRole('region', { name: 'Sơ đồ lịch theo tài xế' });
-  expect(within(scheduleRegion).getByRole('button', { name: /Chốt kết quả ngày 5/ })).toBeInTheDocument();
+  expect(schedule().getByRole('button', { name: /Chốt kết quả ngày 5/ })).toBeInTheDocument();
   page.unmount();
-  render(<DriverScheduleDemoPage userId="dispatcher" />);
+  render(demo);
   expect(screen.queryByRole('button', { name: 'Ngày 1' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Tiếp tục lượt trước' }));
   expect(screen.getByText('Dự kiến giao ngày 5')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Ngày 2' }));
+  fireEvent.click(calendar().getByRole('button', { name: 'Ngày 2' }));
   expect(screen.getByText('Đã giao ngày 2')).toBeInTheDocument();
   expect(screen.getByText(/Toàn bộ hành trình nhiều ngày của từng tài xế \(đang xem Ngày 2\)/)).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: 'Giao xong ngày 2' })).toBeNull();

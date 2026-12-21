@@ -11,7 +11,7 @@ import { hubExecutionTripFilter, requireWarehouse, warehouseFilter } from './hub
 import { CreateServiceRouteDto, CreateWarehouseDto, CreateWarehouseReceiptDto, HubCancelDto, HubPageDto, HubRouteQueryDto, HubTimestampDto, HubVehicleDoorDto, IntakeExtraDto, ReceiptPackageDto, UpdateServiceRouteDto, UpdateWarehouseDto, UpdateWarehouseReceiptDto, VehicleCheckInDto, WarehouseVehiclesQueryDto, WarehouseStopsQueryDto, WarehouseReceiptsQueryDto } from './hub.dto';
 import { intakeHold, intakeJson, isSourceDamageReturn, readIntake, registerExtras, updateIntakeAfterReceipt } from './source-intake';
 import { excludedSourcePackages, sourceDamageEvidence, sourceDamageQuotes } from './source-intake-damage';
-import { ConfirmWarehousePaymentDto, HubVersionDto, WarehouseDestinationOrdersQueryDto, WarehouseFreightTariffDto, WarehouseInboundQueryDto, WarehouseInventoryQueryDto, WarehouseQueryDto } from './hub.dto';
+import { ConfirmWarehousePaymentDto, HubVersionDto, WarehouseDestinationOrdersQueryDto, WarehouseFreightTariffDto, WarehouseInboundQueryDto, WarehouseInventoryQueryDto, WarehouseQueryDto, WarehouseReceivingDto } from './hub.dto';
 import { calculateFreight, networkFreightPolicyId, readFreightSnapshot, referencedOperatingCost } from './freight-tariff';
 import { hasOptionalTopLoadProtection, TOP_LOAD_PROTECTION_CHARGE } from '../orders/top-load-protection';
 import { plainToInstance } from 'class-transformer';
@@ -116,6 +116,30 @@ export class WarehousesService {
   async receivingStatus(user: Principal, id: string) {
     const warehouse = await requireWarehouse(this.prisma, user, id, 'warehouses.read');
     return { full: warehouse.receivingFull, updatedAt: warehouse.updatedAt };
+  }
+
+  async setReceivingStatus(user: Principal, id: string, dto: WarehouseReceivingDto, key?: string) {
+    return this.commands.run(user, 'WAREHOUSE_RECEIVING_STATUS', key, { id, ...dto }, async (_tx, current) => {
+      if (!current.grants.some(grant => isWarehouseGrant(grant) && grant.locationId === id && grantAllows(grant, 'warehouses.receive'))) {
+        throw new ForbiddenException('Chỉ nhân viên được cấp kho mới có quyền cập nhật tình trạng tiếp nhận.');
+      }
+    }, async (tx, commandId, current) => {
+      await tx.$queryRaw`SELECT id FROM locations WHERE id=${id} FOR UPDATE`;
+      const warehouse = await requireWarehouse(tx, current, id, 'warehouses.receive');
+      if (warehouse.updatedAt.getTime() !== Date.parse(dto.expectedUpdatedAt)) {
+        throw new ConflictException({ code: 'WAREHOUSE_VERSION_CONFLICT', message: 'Kho đã thay đổi. Hãy kiểm tra lại tình trạng tiếp nhận trước khi xác nhận.' });
+      }
+      if (warehouse.receivingFull === dto.full) return hubJson({ full: dto.full, updatedAt: warehouse.updatedAt });
+
+      const updatedAt = nextProfileTimestamp(warehouse.updatedAt);
+      await tx.location.update({ where: { id }, data: { receivingFull: dto.full, updatedAt } });
+      await tx.auditLog.create({ data: { entityType: 'Location', entityId: id, action: 'WAREHOUSE_UPDATED',
+        actorUserId: current.id, performedBy: current.id,
+        changeSummary: { commandId, receivingFull: dto.full, previousReceivingFull: warehouse.receivingFull } } });
+      await this.outbox.enqueue({ aggregateType: 'Location', aggregateId: id, eventType: 'WAREHOUSE_UPDATED',
+        payload: { locationIds: [id] } }, tx);
+      return hubJson({ full: dto.full, updatedAt });
+    });
   }
 
   private async lockWarehouseForEdit(tx: Prisma.TransactionClient, current: Principal, id: string, version: string) {

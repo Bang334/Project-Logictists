@@ -13,6 +13,12 @@ export interface HubReviewFields {
   expectedAutomaticAmountVnd?: number;
 }
 const apiRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+function parseReceivingStatus(value: unknown) {
+  if (!apiRecord(value) || typeof value.full !== 'boolean' || typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt))) {
+    throw new Error('Tình trạng tiếp nhận kho không hợp lệ.');
+  }
+  return { full: value.full, updatedAt: value.updatedAt };
+}
 function parseWarehouseEnd(value: unknown) {
   if (!apiRecord(value) || typeof value.full !== 'boolean' || !Array.isArray(value.options)) throw new Error('Danh sách kho thay thế không hợp lệ.');
   const options = value.options.map((option: unknown) => {
@@ -67,6 +73,10 @@ export const hubApi = {
   warehouses: async (page = 1, pageSize = 25, search?: string) =>
     parseHubPage((await apiClient.get<unknown>('/warehouses', { params: { page, pageSize, search } })).data, parseWarehouse),
   network: async (page = 1, pageSize = 25) => parseHubPage((await apiClient.get<unknown>('/warehouses/network', { params: { page, pageSize } })).data, parseWarehouse),
+  receivingStatus: async (id: string) =>
+    parseReceivingStatus((await apiClient.get<unknown>(`/warehouses/${id}/receiving-status`)).data),
+  setReceivingStatus: async (id: string, body: { full: boolean; expectedUpdatedAt: string }, key: string) =>
+    parseReceivingStatus((await apiClient.patch<unknown>(`/warehouses/${id}/receiving-status`, body, command(key))).data),
   createWarehouse: async (body: WarehouseProfile & { branchId: string; code: string; provinceCode: string }, key: string) => parseWarehouse((await apiClient.post<unknown>('/warehouses', body, command(key))).data),
   updateWarehouse: async (id: string, body: WarehouseProfile & { expectedUpdatedAt: string }, key: string) =>
     parseWarehouse((await apiClient.patch<unknown>(`/warehouses/${id}`, body, command(key))).data),

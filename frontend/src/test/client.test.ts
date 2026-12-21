@@ -100,7 +100,7 @@ describe('tripsApi driver schedule replan', () => {
     try {
       const pending = tripsApi.replanDriverScheduleDemo(step);
       await vi.advanceTimersByTimeAsync(6000);
-      await expect(pending).resolves.toEqual(result);
+      await expect(pending).resolves.toEqual({ ...result, demo_new_orders: [] });
       expect(post).toHaveBeenCalledWith(path, step, { timeout: 30_000 });
       expect(post).toHaveBeenCalledTimes(1);
       expect(get.mock.calls).toEqual(Array.from({ length: 3 }, () => [`${path}/job-2`, { timeout: 30_000 }]));

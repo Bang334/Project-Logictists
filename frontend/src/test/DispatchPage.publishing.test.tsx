@@ -101,33 +101,29 @@ it('keeps load figures compact and shows failed validation as an error', async (
   expect(screen.queryByText(/0\.367369565/)).not.toBeInTheDocument();
 });
 
-it('builds a pickup-first draft and loads resources for the suggested warehouse and time window', async () => {
-  const pickup = { id: 'pickup', type: 'PICKUP', sequence: 1, locationId: 'source', latitude: 10.9, longitude: 106.7,
-    warehouseCode: 'SGN', warehouseName: 'Kho nguồn', address: 'Địa chỉ nguồn' };
-  const delivery = { ...pickup, id: 'delivery', type: 'DELIVERY', sequence: 2, locationId: 'destination',
-    warehouseCode: 'DAD', warehouseName: 'Kho đích', address: 'Địa chỉ đích', latitude: 11, longitude: 107.1 };
-  fixture.getOrders.mockResolvedValueOnce({ data: [{
-    id: 'order', orderNumber: 'DEMO-400-065', totalPackages: 2, totalWeightKg: 20, totalVolumeM3: 1,
-    stops: [pickup, delivery],
-  }] });
-  fixture.getVehicles.mockResolvedValue({ data: [] });
-  fixture.getManualDrivers.mockResolvedValueOnce({ data: [] });
-  render(<App><DispatchPage /></App>);
-  const order = await screen.findByRole('checkbox', { name: /DEMO-400-065/ });
-  expect(fixture.getManualDrivers).not.toHaveBeenCalled();
-  fireEvent.click(order);
-  await waitFor(() => expect(fixture.getManualDrivers).toHaveBeenCalledWith(
-    'branch-hcm', 'source', expect.any(String), expect.any(String),
-  ));
-  expect(screen.getByText('1. NHẬN')).toBeVisible();
-  expect(screen.getByText('2. GIAO')).toBeVisible();
-  expect(screen.getByRole('combobox', { name: 'Kho xuất phát' })).toBeEnabled();
-  expect(screen.getByRole('combobox', { name: 'Kho kết thúc' })).toBeEnabled();
-  fireEvent.click(screen.getByRole('button', { name: 'Đưa điểm 1 xuống sau' }));
-  expect(screen.getByText('1. NHẬN')).toBeVisible();
-  expect(screen.getByRole('button', { name: /Tạo chuyến/ })).toBeDisabled();
-  fixture.getVehicles.mockReset();
-  fixture.getManualDrivers.mockReset();
+it('opens the linked optimization plan for review without loading manual planning inputs', async () => {
+  const originalUrl = window.location.href;
+  window.history.replaceState(null, '', '/dispatch-publish?trip=linked');
+  const trip = { status: 'PLANNED', version: 2, approvedPlanVersion: 1, assignments: [], stops: [],
+    vehicle: { plateNumber: '51C-012.34', model: 'Xe tải', payloadCapacityKg: 5000, volumeCapacityM3: 27.6 },
+    totalDistanceKm: 12, totalDurationMinutes: 40 };
+  fixture.getTrips.mockResolvedValue({ data: [
+    { ...trip, id: 'latest', tripNumber: 'TRIP-LATEST' },
+    { ...trip, id: 'linked', tripNumber: 'TRIP-LINKED' },
+  ] });
+  try {
+    render(<App><DispatchPage publishView /></App>);
+    expect(await screen.findByRole('button', { name: /TRIP-LINKED/, pressed: true })).toBeVisible();
+    expect(screen.getByRole('button', { name: /TRIP-LATEST/, pressed: false })).toBeVisible();
+    expect(fixture.getLoadProfile).toHaveBeenCalledExactlyOnceWith('linked');
+    expect(screen.getByRole('button', { name: 'Phát hành lại chuyến' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /Tạo chuyến/ })).not.toBeInTheDocument();
+    expect(fixture.getOrders).not.toHaveBeenCalled();
+    expect(fixture.getVehicles).not.toHaveBeenCalled();
+    expect(fixture.getManualDrivers).not.toHaveBeenCalled();
+  } finally {
+    window.history.replaceState(null, '', originalUrl);
+  }
 });
 
 it('keeps publishing filters and branch map after realtime updates', async () => {

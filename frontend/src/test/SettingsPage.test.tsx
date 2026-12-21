@@ -364,9 +364,12 @@ it('hiển thị chế độ chỉ xem cho Điều phối viên và không hiệ
   expect(screen.getByText(/Cho phép kiện khác khách hàng/)).toBeInTheDocument();
 }, 15_000);
 
-it('kiểm tra quyền điều hướng tab settings cho tài khoản có settings.read', () => {
-  expect(canOpenTab(mockUser, 'settings', (p) => p === 'settings.read')).toBe(true);
-  expect(canOpenTab(mockUser, 'settings', () => false)).toBe(false);
+it('chỉ mở trang cấu hình cho Admin có quyền settings.read', () => {
+  const canRead = (permission: string) => permission === 'settings.read';
+  const admin: User = { ...mockUser, grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['settings.read'] }] };
+  expect(canOpenTab(admin, 'settings', canRead)).toBe(true);
+  expect(canOpenTab(admin, 'settings', () => false)).toBe(false);
+  expect(canOpenTab(mockUser, 'settings', canRead)).toBe(false);
 });
 
 it('ẩn ô ngân sách khởi đầu thủ công và tự suy diễn ~63% theo trần thời gian tối đa khi chọn Giới hạn trần cố định', async () => {

@@ -739,7 +739,7 @@ function WarehouseOperations({ warehouse, showHeading = true, readOnly = false }
   const scope = { branchId: warehouse.managingBranchId, locationId: warehouse.id };
   const canReceive = !readOnly && can('warehouses.receive', scope);
   const canRelease = !readOnly && can('warehouses.release', scope);
-  const canConfirmPayment = canReceive && !!user?.grants.some(grant => grant.role === 'WAREHOUSE_OPERATOR' &&
+  const canReceiveAtAssignedWarehouse = canReceive && !!user?.grants.some(grant => grant.role === 'WAREHOUSE_OPERATOR' &&
     grant.scopeType === 'LOCATION' && grant.locationId === warehouse.id && grant.branchId === warehouse.managingBranchId);
   const canReleaseAtAssignedWarehouse = canRelease && !!user?.grants.some(g => g.role === 'WAREHOUSE_OPERATOR' &&
     g.scopeType === 'LOCATION' && g.branchId === warehouse.managingBranchId && g.locationId === warehouse.id && g.permissions.includes('warehouses.release'));
@@ -764,12 +764,13 @@ function WarehouseOperations({ warehouse, showHeading = true, readOnly = false }
     return () => { socket.off('connect', join); socket.off('warehouse:updated', refresh); socket.off('hub:order-updated', refresh); };
   }, [warehouse.id]);
   return <Card title={showHeading ? `${warehouse.code} — ${warehouse.name}` : undefined}><Typography.Paragraph>{warehouse.address}</Typography.Paragraph>
+    {canReceiveAtAssignedWarehouse && <WarehouseReceivingStatus key={warehouse.id} warehouseId={warehouse.id} revision={revision} />}
     <Tabs activeKey={tab} onChange={nextTab => {
       if (nextTab !== 'stops') setTripPackageCode('');
       setTab(nextTab);
     }} destroyOnHidden items={[
       { key: 'inbound', label: 'Người gửi bàn giao', children:
-        <WarehouseInbound warehouse={warehouse} revision={revision} canReceive={canReceive} canConfirmPayment={canConfirmPayment}
+        <WarehouseInbound warehouse={warehouse} revision={revision} canReceive={canReceive} canConfirmPayment={canReceiveAtAssignedWarehouse}
           onReceipt={setReceipt} onChanged={refresh} manage={() => setReceiptQueueOpen(true)} openInventory={() => setInventoryOpen(true)} />
       },
       { key: 'temporary-orders', label: 'Đơn kho tạm', children: <WarehouseDestinationLookup warehouse={warehouse} revision={revision} view="temporary"
@@ -779,7 +780,7 @@ function WarehouseOperations({ warehouse, showHeading = true, readOnly = false }
           onFindTrip={code => { setTripPackageCode(code); setTab('stops'); }} /> },
       { key: 'stops', label: 'Chuyến tại kho', children: <WarehouseStops warehouse={warehouse} revision={revision} initialPackageCode={tripPackageCode}
         canReceive={canReceive} canRelease={canRelease} canReceiveCancellation={canReleaseAtAssignedWarehouse} onReceipt={setReceipt} /> },
-      ...(canConfirmPayment ? [{ key: 'intake-bills', label: 'Hóa đơn',
+      ...(canReceiveAtAssignedWarehouse ? [{ key: 'intake-bills', label: 'Hóa đơn',
         children: <WarehouseIntakeInvoices warehouse={warehouse} revision={revision} /> }] : []),
     ]} />
     <Modal title="Quản lý phiếu kiểm đếm" open={receiptQueueOpen} destroyOnHidden width={1120} footer={null} onCancel={() => setReceiptQueueOpen(false)}>
@@ -793,6 +794,34 @@ function WarehouseOperations({ warehouse, showHeading = true, readOnly = false }
       if (receipt?.order) setReceiptQueueOpen(true);
     }} />}
   </Card>;
+}
+
+function WarehouseReceivingStatus({ warehouseId, revision }: { warehouseId: string; revision: number }) {
+  const load = useCallback(() => hubApi.receivingStatus(warehouseId), [warehouseId]);
+  const status = useHubResource(load, revision);
+  const mutation = useHubMutation();
+  const current = status.data;
+
+  const change = async () => {
+    if (!current) return;
+    const body = { full: !current.full, expectedUpdatedAt: current.updatedAt };
+    const result = await mutation.run('warehouse-receiving-status', body, key => hubApi.setReceivingStatus(warehouseId, body, key));
+    if (result.ok || result.status === 409) status.reload();
+  };
+
+  return <Space wrap style={{ marginBottom: 12 }}>
+    <ResourceError error={status.error || mutation.error} reload={() => { mutation.clearError(); status.reload(); }} />
+    {status.loading && <Spin size="small" />}
+    {current && <>
+      <Tag color={current.full ? 'orange' : 'green'}>{current.full ? 'Kho đầy' : 'Tiếp nhận bình thường'}</Tag>
+      <Popconfirm title={current.full ? 'Mở lại tiếp nhận tại kho?' : 'Xác nhận kho đang đầy?'}
+        onConfirm={change} okText="Xác nhận" cancelText="Quay lại" disabled={mutation.saving || !!status.error}>
+        <Button loading={mutation.saving} disabled={!!status.error}>
+          {current.full ? 'Chuyển về bình thường' : 'Xác nhận kho đầy'}
+        </Button>
+      </Popconfirm>
+    </>}
+  </Space>;
 }
 
 const intakeMoney = (amount: number) => `${amount.toLocaleString('vi-VN')} ₫`;

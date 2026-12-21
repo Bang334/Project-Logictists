@@ -47,7 +47,9 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
   const [refresh, setRefresh] = useState(0), [securityEpoch, setSecurityEpoch] = useState(0);
   const [connected, setConnected] = useState(false), [paused, setPaused] = useState(false);
   const [blocked, setBlocked] = useState(false);
-  const [openSections, setOpenSections] = useState<string[]>([]);
+  const [openSections, setOpenSections] = useState<string[]>(() =>
+    query.has('incidentFilter') || query.has('incidentPage') ? ['incidents'] : [],
+  );
   const failures = useRef(0);
   const from = query.get('from') || '', to = query.get('to') || '';
   const validRange = Number.isFinite(Date.parse(from)) && Number.isFinite(Date.parse(to)) && Date.parse(from) < Date.parse(to) && Date.parse(to) - Date.parse(from) <= 366 * 86400000;

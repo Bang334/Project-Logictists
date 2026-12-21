@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mapboxApi } from '../api/client';
 import { fetchRealRoad } from '../utils/scheduleDemoMap';
@@ -280,12 +280,13 @@ describe('ScheduleDemoSimulationPanel', () => {
 
     expect(screen.getByText('3D xe 29H-111.11 bước 0')).toBeInTheDocument();
     expect(await screen.findByText('Tuyến đường bộ Valhalla')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('mock-mapbox')).toHaveAttribute('data-loading', 'false'));
 
     const playBtn = screen.getByRole('button', { name: /Mô phỏng xe/i });
     expect(playBtn).not.toBeDisabled();
     fireEvent.click(playBtn);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Chạy tới cuối tuyến' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Chạy tới cuối tuyến' }));
     expect(screen.getByText('3D xe 29H-111.11 bước 2')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Xem tất cả/i }));

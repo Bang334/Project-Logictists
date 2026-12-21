@@ -6,7 +6,7 @@ import { HubExecutionService } from './hub-execution.service';
 import { HubBreakdownReport, HubIncidentCommand, HubIncidentQuery, HubIncidentsService } from './hub-incidents.service';
 import { ConfirmHubServiceDto, ConfirmWarehouseReceiptDto, CreateHubOrderDto, CreateServiceRouteDto, CreateWarehouseDto,
   CreateWarehouseReceiptDto, HubCancelDto, HubOrderQueryDto, HubPageDto, HubRouteQueryDto, HubTimestampDto, HubVehicleDoorDto, HubVersionDto, LoadWarehouseStopDto, ReviewHubOrderDto, UpdateHubOrderDto, UpdateServiceRouteDto, UpdateWarehouseDto, UpdateWarehouseReceiptDto, VehicleCheckInDto, WarehouseVehicleLookupDto, WarehouseVehiclesQueryDto, WarehouseStopsQueryDto, WarehouseReceiptsQueryDto } from './hub.dto';
-import { ConfirmSourceDamageDto, ConfirmWarehousePaymentDto, HubWarehouseQuoteDto, IntakeDecisionDto, IntakeQuoteDto, WarehouseDestinationOrderQueryDto, WarehouseDestinationOrdersQueryDto, WarehouseFreightTariffDto, WarehouseInboundQueryDto, WarehouseInventoryQueryDto, WarehouseQueryDto } from './hub.dto';
+import { ConfirmSourceDamageDto, ConfirmWarehousePaymentDto, HubWarehouseQuoteDto, IntakeDecisionDto, IntakeQuoteDto, WarehouseDestinationOrderQueryDto, WarehouseDestinationOrdersQueryDto, WarehouseFreightTariffDto, WarehouseInboundQueryDto, WarehouseInventoryQueryDto, WarehouseQueryDto, WarehouseReceivingDto } from './hub.dto';
 
 @Controller('hub/driver-incident-reports')
 export class HubDriverIncidentReportsController {
@@ -76,6 +76,11 @@ export class WarehousesController {
   @Get(':id/receiving-status') @RequirePermission('warehouses.read')
   receivingStatus(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.receivingStatus(req.user, id);
+  }
+  @Patch(':id/receiving-status') @RequirePermission('warehouses.receive')
+  setReceivingStatus(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: WarehouseReceivingDto, @Headers('idempotency-key') key?: string) {
+    return this.service.setReceivingStatus(req.user, id, dto, key);
   }
   @Patch(':id') @RequirePermission('warehouses.manage')
   update(@Req() req: AuthRequest, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateWarehouseDto, @Headers('idempotency-key') key?: string) {
