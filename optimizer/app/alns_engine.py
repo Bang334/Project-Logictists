@@ -62,7 +62,6 @@ from .models import (
     SpatialValidationResult,
     StopAction,
     UnassignedOrder,
-    advance_past_curfews,
     can_driver_drive_vehicle,
 )
 from .planning_objective import calendar_salary_for_span, operational_late_penalty_for_stops

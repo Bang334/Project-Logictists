@@ -19,7 +19,6 @@ from .models import (
     OrderPair,
     StopAction,
     VehicleFloor,
-    advance_past_curfews,
 )
 from .spatial_validator import SpatialValidator
 from .packing_rules import resolve_can_rotate
@@ -54,9 +53,6 @@ def _can_serve_order_with_zero_travel_lower_bound(
         float(vehicle.available_start_sec),
         float(order.pickup_window_start_sec),
     )
-    pickup_arrival = advance_past_curfews(
-        pickup_arrival, p_svc, vehicle.payload_limit_kg, order.pickup_curfew_windows
-    )
     pickup_arrival = align_arrival_with_warehouse_hours(
         pickup_arrival, p_svc, order.pickup_location.operating_windows
     )
@@ -67,9 +63,6 @@ def _can_serve_order_with_zero_travel_lower_bound(
     delivery_arrival = max(
         pickup_arrival + p_svc,
         float(order.delivery_window_start_sec),
-    )
-    delivery_arrival = advance_past_curfews(
-        delivery_arrival, d_svc, vehicle.payload_limit_kg, order.delivery_curfew_windows
     )
     delivery_arrival = align_arrival_with_warehouse_hours(
         delivery_arrival, d_svc, order.delivery_location.operating_windows

@@ -69,6 +69,8 @@ function fixture(legacy = false) {
 }
 it.each([false, true])('one physical arrival, 26 loads and one departure (legacy=%s)', async legacy => {
   const f = fixture(legacy);
+  const tomorrow = new Date(Date.now() + 86400000);
+  f.trip.plannedStartTime = tomorrow;
   await f.arrive();
   const visit = f.rows.slice(0,12);
   expect(new Set(visit.map(s => s.actualArrivalTime?.getTime())).size).toBe(1);
@@ -85,6 +87,8 @@ it.each([false, true])('one physical arrival, 26 loads and one departure (legacy
   await f.load();
   expect(visit.flatMap(r => r.tasks).filter(t => t.actualQuantity === 1)).toHaveLength(26);
   await f.depart();
+  expect(f.trip.plannedStartTime).toEqual(tomorrow);
+  expect(f.rows[0].actualDepartureTime?.getTime()).toBeLessThan(tomorrow.getTime());
   expect(visit.every(r => r.actualDepartureTime)).toBe(true);
   expect(f.trip.status).toBe('IN_PROGRESS');
   await expect(f.arrive('24')).rejects.toThrow('Phải hoàn tất và rời điểm dừng trước');

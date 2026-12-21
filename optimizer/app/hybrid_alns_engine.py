@@ -59,7 +59,6 @@ from .hybrid_alns.stop_moves import (
 from .models import (
     FleetOptimizationRequest,
     FleetOptimizationResponse,
-    advance_past_curfews,
     UnassignedOrder,
     OrderPair,
     OptimizedRoute,
@@ -221,7 +220,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
     def _schedule_stops(
         self, v_idx: int, stops: List[ScheduledStop]
     ) -> Optional[Tuple[List[ScheduledStop], int, int]]:
-        """Schedule stops enforcing time windows, curfews, rest breaks and end-depot policy."""
+        """Schedule stops enforcing time windows, rest breaks and end-depot policy."""
         timeline = self._schedule_stops_detailed(v_idx, stops, apply_jit_start=False)
         if timeline is None:
             return None
@@ -5751,8 +5750,6 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         if order.delivery_service_time_sec is not None
                         else None
                     ),
-                    pickup_curfew_windows=list(order.pickup_curfew_windows),
-                    delivery_curfew_windows=list(order.delivery_curfew_windows),
                 )
             )
             node_id_to_index[pickup_key] = len(self.vehicles) + 2 * order_index

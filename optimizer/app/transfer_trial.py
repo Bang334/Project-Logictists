@@ -2,7 +2,7 @@
 
 from collections import Counter, defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import groupby
 from time import perf_counter
 from pydantic import Field
@@ -21,7 +21,6 @@ from .interprovincial import (
 from .models import (
     FleetOptimizationRequest,
     FleetOptimizationResponse,
-    CurfewWindow,
     FleetVehicle,
     LocationPoint,
     OptimizedRoute,
@@ -49,7 +48,6 @@ class TrialWarehouse(StrictContractModel):
     processing_seconds: int = Field(ge=0)
     max_dwell_seconds: int = Field(ge=0)
     fee_per_order_vnd: int = Field(ge=0)
-    curfews: tuple[CurfewWindow, ...]
 
 
 @dataclass(frozen=True)
@@ -60,6 +58,7 @@ class TransferMove:
     order_ids: tuple[str, ...]
     unload_after_pickups: bool = False
     receiver_hub_stop: int | None = None
+    deliver_before_next_pickup: bool = False
 
 
 @dataclass(frozen=True)
@@ -488,12 +487,12 @@ def _evaluate_transfer_core(
             continue
         first = _leg(
             order, "in", delivery_location=hub, delivery_window_start_sec=0,
-            delivery_service_time_sec=warehouse.unload_seconds, delivery_curfew_windows=list(warehouse.curfews),
+            delivery_service_time_sec=warehouse.unload_seconds,
         )
         second = _leg(
             order, "out", pickup_location=hub, pickup_window_start_sec=0,
             pickup_window_end_sec=order.delivery_window_end_sec,
-            pickup_service_time_sec=warehouse.load_seconds, pickup_curfew_windows=list(warehouse.curfews),
+            pickup_service_time_sec=warehouse.load_seconds,
         )
         legs.append((order, first, second))
         sub_orders.extend((first, second))
@@ -591,11 +590,20 @@ def _evaluate_transfer_core(
     positions[pickup_position:pickup_position] = [hub_node] * len(outbound_legs)
     orig_end_receiver = orig_ends[receiver_slot]
     end_nodes = [] if orig_end_receiver is None else [orig_end_receiver]
+    # A cheap edge late in the route may carry the transferred goods through
+    # several unrelated loads. A second trial can deliver before the next load.
+    first_drop = pickup_position + len(outbound_legs)
+    last_drop = len(stops)
+    if move.deliver_before_next_pickup:
+        last_drop = next((i for i in range(first_drop, len(stops))
+                          if stops[i].stop_type == "PICKUP"
+                          and location_identity(orders[_allocation(stops[i])].pickup_location) != hub_key),
+                         len(stops))
     for order, _, leg in legs:
         # Insert the customer drop beside the cheapest existing edge for that destination.
         target = nodes[order.id][1]
         edges = positions + end_nodes
-        slot = min(range(pickup_position + len(outbound_legs), len(stops) + 1), key=lambda i: (
+        slot = min(range(first_drop, last_drop + 1), key=lambda i: (
             delta[edges[i - 1]][target] + (
                 delta[target][edges[i]] - delta[edges[i - 1]][edges[i]]
                 if i < len(edges) else 0
@@ -603,6 +611,7 @@ def _evaluate_transfer_core(
         ))
         positions.insert(slot, target)
         stops.insert(slot, _stop_for(leg, "DELIVERY"))
+        last_drop += 1
 
     receiver_wrapped, receiver_tl_reason = engine.audit_route_timeline_with_reason(sub_receiver_slot, stops)
     if receiver_wrapped is None:
@@ -764,20 +773,22 @@ def search_transfers(
         if ends[slot] is not None:
             path.append(ends[slot])
         route_paths[idx] = path
-        visited = set()
         depot = location_identity(route.depot or request.vehicles[slot].depot)
         if depot in by_warehouse:
             receivers.append((idx, slot, by_warehouse[depot], slot, path, None))
-            visited.add(depot)
-        for anchor, stop in enumerate(route.stops[:-1]):
-            order = orders.get(_allocation(stop))
-            if order is None:
-                continue
+        previous = depot
+        for anchor, stop in enumerate(route.stops):
+            order = orders[_allocation(stop)]
             side = int(stop.stop_type == "DELIVERY")
             key = location_identity(order.delivery_location if side else order.pickup_location)
-            if key in by_warehouse and key not in visited:
+            # A later visit can meet the handoff window or have newly freed floor
+            # space. Within a visit, finish consecutive deliveries before loading.
+            following = route.stops[anchor + 1] if anchor + 1 < len(route.stops) else None
+            more_drops = (following is not None and following.stop_type == "DELIVERY"
+                          and location_identity(orders[_allocation(following)].delivery_location) == key)
+            if key in by_warehouse and not more_drops and (key != previous or side):
                 receivers.append((idx, slot, by_warehouse[key], nodes[order.id] + side, path[anchor + 1:], anchor))
-                visited.add(key)
+            previous = key
     groups = defaultdict(list)
     joint_drops = {}
     for sender, route in enumerate(base.routes):
@@ -891,7 +902,15 @@ def search_transfers(
         for after_pickups in (True, False):
             if (sender, receiver, hub_id, anchor, visit_ids, after_pickups) not in existing:
                 proposals.append((1, saving, TransferMove(sender, receiver, hub, visit_ids, after_pickups, anchor)))
-    proposals.sort(key=lambda entry: (entry[0], -entry[1]))
+    def priority(entry: tuple[int, float, TransferMove]) -> tuple[bool, int, float]:
+        tier, saving, move = entry
+        route = base.routes[move.receiver]
+        empty = move.receiver_hub_stop is None or route.stops[move.receiver_hub_stop].current_weight_kg == 0
+        # Prefer a free bed and visits that eliminate the entire delivery detour.
+        joint = len(move.order_ids) > 1 and saving > 0
+        return not (empty and joint), tier, -saving
+
+    proposals.sort(key=priority)
     verdicts = Counter(considered=len(proposals))
     best = None
     best_key: tuple[int, int, int, int, int] | None = None
@@ -925,15 +944,25 @@ def search_transfers(
                 base_objective_key=base_objective_key,
             )
             verdicts[outcome] += 1
+            if used_3d:
+                spatial_evals += 1
+            if (outcome in ("outbound_PLACEMENT_SEARCH_LIMIT_REACHED", "outbound_NO_FEASIBLE_LAYOUT",
+                            "outbound_FLOOR_AREA_EXCEEDED")
+                    and spatial_evals < spatial_budget_limit and perf_counter() < deadline):
+                trial, outcome, used_3d = _evaluate_transfer_core(
+                    request, base, replace(move, deliver_before_next_pickup=True), deadline,
+                    sender_spatial_cache=sender_spatial_cache, precomputed_ends=ends,
+                    resolved_avg_daily_km=avg_daily_km, base_objective_key=base_objective_key,
+                )
+                verdicts["early_drop_" + outcome] += 1
+                if used_3d:
+                    spatial_evals += 1
             if len(move.order_ids) == 1 and outcome in (
                 "outbound_FLOOR_AREA_EXCEEDED",
-                "outbound_PLACEMENT_SEARCH_LIMIT_REACHED",
                 "outbound_NO_FEASIBLE_LAYOUT",
                 "outbound_vehicle_or_warehouse",
             ):
                 failed_receiver_orders[rec_key].add(move.order_ids[0])
-            if used_3d:
-                spatial_evals += 1
             if trial is not None:
                 trial_key = plan_objective_first_key(trial.plan)
                 if best_key is None or trial_key < best_key:

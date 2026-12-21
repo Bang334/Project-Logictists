@@ -15,7 +15,6 @@ from ..interprovincial import (
     published_driving_intervals,
     schedule_route_timeline,
 )
-from ..models import advance_past_curfews
 from .cost_evaluator import calculate_route_cost
 from .models import (
     CargoItem,

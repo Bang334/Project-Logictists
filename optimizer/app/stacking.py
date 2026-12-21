@@ -541,7 +541,8 @@ class DemoStacks:
             "spatial_validation": layout,
         })
 
-    def improve_route_layout(self, stops: list[ScheduledStop], baseline: SpatialValidationResult, vehicle: VehicleFloor) -> SpatialValidationResult:
+    def improve_route_layout(self, stops: list[ScheduledStop], baseline: SpatialValidationResult,
+                             vehicle: VehicleFloor, *, max_seconds: float = 0.5) -> SpatialValidationResult:
         if not baseline.is_valid:
             return baseline
         ids = {item_id for stop in stops for item_id in stop.items_loaded}
@@ -560,8 +561,8 @@ class DemoStacks:
             address=stop.location_name, latitude=stop.latitude, longitude=stop.longitude,
             items_to_load=[self.cargo[item_id] for item_id in stop.items_loaded], items_to_unload=stop.items_unloaded,
         ) for index, stop in enumerate(stops)]
-        trial = DemoStacks(self.policy, [vehicle]).validate_stops(
-            SpatialValidator(vehicle, max_search_nodes=2000, max_time_seconds=0.5), actions,
+        trial = validate_stop_actions(
+            self.policy, vehicle, actions, max_search_nodes=2000, max_time_seconds=max_seconds,
         )
         if trial.is_valid and any(
             item.support_item_id and self.cargo[item.item_id].order_id != self.cargo[item.support_item_id].order_id

@@ -290,3 +290,36 @@ it('hides duplicate route selector when paired with map and places 3D canvas abo
 
   expect(screen.getByTestId('cargo-3d-visualizer')).toBeInTheDocument();
 }, 20_000);
+
+it('still defaults to 3D container view when the plan has no stacked items (single layer)', () => {
+  const floorOnlyPickup: FloorStepStateUI = {
+    ...pickup,
+    placed_items: [base],
+    current_weight_kg: base.weight_kg,
+    current_occupied_area_cm2: base.length_cm * base.width_cm,
+  };
+  const floorOnlyDelivery: FloorStepStateUI = {
+    ...delivery,
+    unload_sequence: [base.item_id],
+  };
+
+  render(
+    <FloorPackingVisualizer
+      stepStates={[floorOnlyPickup, floorOnlyDelivery]}
+      isValid={true}
+      selectedStepIndex={1}
+      vehicleDimensions={{ lengthCm: 400, widthCm: 200, heightCm: 150 }}
+    />,
+  );
+
+  expect(screen.getByText('Bố trí một lớp')).toBeInTheDocument();
+  expect(screen.getByTestId('cargo-3d-visualizer')).toBeInTheDocument();
+  expect(screen.queryByLabelText('Sơ đồ kiện trong thùng xe')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByText('2D Mặt sàn'));
+  expect(screen.queryByTestId('cargo-3d-visualizer')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Sơ đồ kiện trong thùng xe')).toBeInTheDocument();
+
+  fireEvent.click(screen.getByText('3D Thùng xe'));
+  expect(screen.getByTestId('cargo-3d-visualizer')).toBeInTheDocument();
+});

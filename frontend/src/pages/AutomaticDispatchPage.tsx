@@ -61,7 +61,7 @@ import {
   ReloadOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
-import { apiErrorMessage, branchesApi, driversApi, ordersApi, settingsApi, tripsApi, vehiclesApi, zonesApi, type AvailableDispatchOrdersSummary } from '../api/client';
+import { apiErrorMessage, branchesApi, driversApi, ordersApi, settingsApi, tripsApi, vehiclesApi, type AvailableDispatchOrdersSummary } from '../api/client';
 import { getRealtimeSocket } from '../api/realtime';
 import MapboxMap, { MAP_ROUTE_COLORS, MapMarker, type MapSimulationControls, type SimulationPositionSource } from '../components/MapboxMap';
 import FloorPackingVisualizer from '../components/FloorPackingVisualizer';
@@ -266,7 +266,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     : demoCases[0].id;
   const selectedScopeValue = demoScope ?? selectedBranchId;
   const [effectiveSettings, setEffectiveSettings] = useState<EffectiveSettings | null>(null);
-  const [restrictedZones, setRestrictedZones] = useState<import('../types').LoadRestrictionZone[]>([]);
   const [runningDemo, setRunningDemo] = useState<boolean>(false);
   const [demoProgress, setDemoProgress] = useState<DemoRunProgressUI | null>(null);
   const [demoPollFailed, setDemoPollFailed] = useState<boolean>(false);
@@ -467,25 +466,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       })
       .catch(() => {
         if (active) setEffectiveSettings(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [selectedBranchId, companyWide, scopeVersion]);
-
-  useEffect(() => {
-    if (!selectedBranchId || !zonesApi?.list) {
-      setRestrictedZones([]);
-      return;
-    }
-    let active = true;
-    zonesApi
-      .list(companyWide ? undefined : selectedBranchId)
-      .then((res) => {
-        if (active) setRestrictedZones((res.data || []).filter((z) => z.active));
-      })
-      .catch(() => {
-        if (active) setRestrictedZones([]);
       });
     return () => {
       active = false;
@@ -4099,7 +4079,6 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   onMarkerClick={selectMapMarker}
                   groupCoincidentStops={Boolean(currentActiveRoute)}
                   completedStopSequence={showSimulation ? activeStepIndex : 0}
-                  restrictedZones={pageMode === 'BRANCH' ? restrictedZones : []}
                 />
               </Card>
             </Col>

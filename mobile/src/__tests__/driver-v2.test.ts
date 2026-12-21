@@ -79,10 +79,14 @@ test("foreign assignment, wrong Trip, revoked assignment and duplicate active PR
   }
 });
 
-test("schedule/eligibility/online checks prevent unsafe Start, including stale CAS", async () => {
+test("accepted assignment can start before its scheduled departure", async () => {
   const { repo, primary, command } = setup();
   await expect(repo.submit(primary, command(primary, "START", "dv1-asgn-early")))
-    .rejects.toMatchObject({ code: "TOO_EARLY" });
+    .resolves.toMatchObject({ tripVersion: 2 });
+});
+
+test("schedule/eligibility/online checks prevent unsafe Start, including stale CAS", async () => {
+  const { repo, primary, command } = setup();
   await expect(repo.submit(primary, command(primary, "START", "dv1-asgn-unknown")))
     .rejects.toMatchObject({ code: "ELIGIBILITY_UNKNOWN" });
   await expect(repo.submit(primary, command(primary, "START", "dv1-asgn-occupied")))

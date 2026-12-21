@@ -18,8 +18,6 @@ import { recoveryOrdersReady, recoveryPackageReady, relayEndpoint, relayOrdersRe
 import { isFloorRotationLocked } from '../orders/package-orientations';
 import { Principal, TRIP_SCHEDULE_PUBLISH, tripFilter, requireBranch, assertCompanyPermission, assertPermission, hasCompanyPermission, hasPermission } from '../auth/access';
 import { ResourceAccess } from '../auth/resource-access.service';
-import { ZonesService } from '../zones/zones.service';
-import { expandZoneCurfewsRelativeToEpoch, ZoneCurfewRecord } from '../zones/geo.utils';
 import {
   BadGatewayException,
   BadRequestException,
@@ -379,7 +377,6 @@ export class TripsService {
     private access: ResourceAccess,
     @Optional() private settingsService?: SettingsService,
     @Optional() private jobControl?: OptimizationJobControlService,
-    @Optional() private zonesService?: ZonesService,
   ) {}
 
   private assertDriverCanOperateVehicle(
@@ -934,7 +931,6 @@ export class TripsService {
     const schedule = await this.manualServiceSchedule(
       stopWithItemsList, roadMatrix.durationsSeconds, plannedStart, plannedEnd, dto.driverId, planningTimezone,
     );
-    await this.assertManualCurfews(vehicle, stopWithItemsList, schedule, plannedStart, plannedEnd, branchId, planningTimezone);
 
     const spatialValidation = await this.validateSpatialPlan(
       vehicle,
@@ -1417,7 +1413,6 @@ export class TripsService {
     const schedule = await this.manualServiceSchedule(
       stopWithItems, matrix.durationsSeconds, plannedStart, plannedEnd, dto.driverId, planningTimezone, id,
     );
-    await this.assertManualCurfews(vehicle, stopWithItems, schedule, plannedStart, plannedEnd, branchId, planningTimezone);
     const spatial = await this.validateSpatialPlan(vehicle, stopWithItems, schedule, branchId, planningTimezone);
     const requiredDurationMinutes =
       route.durationMinutes +
@@ -2409,16 +2404,11 @@ export class TripsService {
       planningTimezone,
       ...(hubMode ? [new Date()] : []),
     );
-    const activeZones = this.zonesService
-      ? await this.zonesService.findActiveByBranch(branchId)
-      : [];
     const drivingRestPolicy = await this.manualDrivingRestPolicy(planningEpoch);
     const optimizerOrders = this.buildOptimizerOrders(
       orderedOrders,
       planningEpoch,
       INITIAL_PLANNING_DAYS * 86400,
-      activeZones,
-      planningTimezone,
       warehouses,
     );
     const matrixCoordinates: [number, number][] = [
@@ -2544,7 +2534,6 @@ export class TripsService {
     const orderScope = demoCohort ? {
       AND: [baseOrderScope, demoCohort, (await hubDispatchRouteFilters(this.prisma, new Date())).direct],
     } : baseOrderScope;
-    const zonesService = this.zonesService;
 
     const rollingDispatch = typeof dto === 'object' && dto.rollingDispatch === true;
     const reoptimizeRemaining = typeof dto === 'object' && dto.reoptimizeRemaining === true;
@@ -3095,17 +3084,10 @@ export class TripsService {
       }
       const horizonEndsAt = serviceDays[serviceDays.length - 1].endsAt;
       const horizonSeconds = Math.max(dayCount * 86400, serviceDays[serviceDays.length - 1].endSec);
-      const activeZones = zonesService
-        ? companyWide
-          ? (await Promise.all(companyBranches.map(item => zonesService.findActiveByBranch(item.id)))).flat()
-          : await zonesService.findActiveByBranch(branchId)
-        : [];
       const optimizerOrders = this.buildOptimizerOrders(
         orders,
         planningEpoch,
         horizonSeconds,
-        activeZones,
-        branch.timezone,
         activeWarehouses,
       );
       const departureDays = rollingDispatch ? serviceDays.slice(0, 1) : serviceDays;
@@ -3590,9 +3572,9 @@ export class TripsService {
               request: {
                 job_id: payload.job_id,
                 orders: demoStacking
-                  ? this.buildOptimizerOrders(readyOrders, planningEpoch, horizonSeconds, activeZones, branch.timezone, activeWarehouses)
+                  ? this.buildOptimizerOrders(readyOrders, planningEpoch, horizonSeconds, activeWarehouses)
                   : splitOversizedOrdersAcrossFleet(
-                    this.buildOptimizerOrders(readyOrders, planningEpoch, horizonSeconds, activeZones, branch.timezone, activeWarehouses),
+                    this.buildOptimizerOrders(readyOrders, planningEpoch, horizonSeconds, activeWarehouses),
                     baseVehicles,
                   ),
                 vehicles: vehiclesForDays(serviceDays),
@@ -4638,34 +4620,6 @@ export class TripsService {
     });
     if (departure + travel(stops.length + 1, stops.length + 2) > end.getTime()) throw new BadRequestException('Khung giờ chuyến không đủ cho phục vụ và di chuyển tới điểm cuối');
     return schedule;
-  }
-
-  private async assertManualCurfews(
-    vehicle: VehicleRecordWithType,
-    stops: DispatchStopWithItems[],
-    schedule: ReturnType<TripsService['serviceSchedule']>,
-    start: Date,
-    end: Date,
-    branchId: string,
-    timezone: string,
-  ) {
-    const zones = await this.zonesService?.findActiveByBranch(branchId) ?? [];
-    if (!zones.length) return;
-    const days = (end.getTime() - start.getTime()) / 86_400_000;
-    for (const [index, { orderStop }] of stops.entries()) {
-      const arrival = (schedule[index].plannedArrivalTime.getTime() - start.getTime()) / 1000;
-      const departure = (schedule[index].plannedDepartureTime.getTime() - start.getTime()) / 1000;
-      const windows = expandZoneCurfewsRelativeToEpoch(
-        zones, orderStop.latitude, orderStop.longitude, start, days, timezone,
-      );
-      if (windows.some(window =>
-        vehicle.vehicleTypeRecord.payloadCapacityKg > window.max_payload_kg + 1e-6 &&
-        arrival < window.end_sec &&
-        (departure > arrival ? departure > window.start_sec : arrival >= window.start_sec)
-      )) {
-        throw new BadRequestException(`Điểm dừng ${index + 1} nằm trong giờ cấm tải của xe`);
-      }
-    }
   }
 
   private async manualDrivingRestPolicy(at: Date) {
@@ -6399,13 +6353,10 @@ export class TripsService {
     orders: OrderWithStopsAndItems[],
     planningEpoch: Date,
     horizonSeconds = INITIAL_PLANNING_DAYS * 86400,
-    restrictionZones: readonly ZoneCurfewRecord[] = [],
-    timeZone = 'Asia/Ho_Chi_Minh',
     warehouses: readonly (LocationConstraintSource & { latitude: number; longitude: number })[] = [],
   ) {
     // A negative offset preserves the waiting time before this planning day.
     const orderedSeconds = (value: Date) => Math.floor((value.getTime() - planningEpoch.getTime()) / 1000);
-    const totalDays = Math.max(1, Math.ceil(horizonSeconds / 86400));
 
     return orders.flatMap((order) => {
       assertDispatchableOrder(order);
@@ -6479,18 +6430,6 @@ export class TripsService {
         grouped.set(key, bucket);
       }
 
-      const dCurfews =
-        restrictionZones.length > 0
-          ? expandZoneCurfewsRelativeToEpoch(
-              restrictionZones,
-              delivery.latitude,
-              delivery.longitude,
-              planningEpoch,
-              totalDays,
-              timeZone,
-            )
-          : [];
-
       const entries = [...grouped.entries()];
       return entries.map(([groupKey, bucket]) => {
         const optimizerOrderId =
@@ -6525,17 +6464,6 @@ export class TripsService {
         const readyBaseMs = hub
           ? Math.max(order.orderedAt.getTime(), bucket.latestReturnedAtMs)
           : order.orderedAt.getTime();
-        const pCurfews =
-          restrictionZones.length > 0
-            ? expandZoneCurfewsRelativeToEpoch(
-                restrictionZones,
-                pickupLocation.latitude,
-                pickupLocation.longitude,
-                planningEpoch,
-                totalDays,
-                timeZone,
-              )
-            : [];
 
         const deliveryWarehouseId =
           deliveryLocationSource?.id ?? delivery.locationId ?? undefined;
@@ -6571,8 +6499,6 @@ export class TripsService {
           delivery_window_end_sec: deliveryEnd,
           pickup_service_time_sec: pickup.serviceDurationMinutes * 60,
           delivery_service_time_sec: delivery.serviceDurationMinutes * 60,
-          ...(pCurfews.length > 0 ? { pickup_curfew_windows: pCurfews } : {}),
-          ...(dCurfews.length > 0 ? { delivery_curfew_windows: dCurfews } : {}),
           time_window_basis: 'SERVICE_START' as const,
           package_contract_version: '1' as const,
           ordered_at_sec: orderedSeconds(order.orderedAt),
@@ -6644,11 +6570,7 @@ export class TripsService {
       where: { active: true, type: LocationType.CENTRAL_WAREHOUSE },
       select: ROLLING_WAREHOUSE_SELECT,
     });
-    const service = this.zonesService;
-    const zones = service
-      ? (await Promise.all(branches.map(b => service.findActiveByBranch(b.id)))).flat()
-      : [];
-    return this.buildOptimizerOrders(fresh, scope.planningEpoch, horizon, zones, branches[0].timezone, warehouses);
+    return this.buildOptimizerOrders(fresh, scope.planningEpoch, horizon, warehouses);
   }
 
   private async buildRollingScheduleSeedRequest(storedSeed: unknown) {

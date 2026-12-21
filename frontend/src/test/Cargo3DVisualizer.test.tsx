@@ -125,7 +125,7 @@ describe('Cargo3DVisualizer', () => {
     expect(onSelect).toHaveBeenCalledWith('KIEN-B');
   });
 
-  it('renders Part A center-of-gravity HUD, 3D CG marker, and focused handling badges', () => {
+  it('renders Part A focused handling badges', () => {
     const partAItems: PlacedItemUI[] = [
       {
         ...stackedItems[0],

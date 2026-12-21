@@ -68,8 +68,6 @@ class OrderPair:
     split_group_id: Optional[str] = None
     pickup_service_time_sec: Optional[int] = None
     delivery_service_time_sec: Optional[int] = None
-    pickup_curfew_windows: List[object] = field(default_factory=list)
-    delivery_curfew_windows: List[object] = field(default_factory=list)
     _weight_cache_key: Optional[Tuple[int, int]] = field(default=None, init=False, repr=False, compare=False)
     _weight_cache_val: float = field(default=0.0, init=False, repr=False, compare=False)
     _volume_cache_key: Optional[Tuple[int, int]] = field(default=None, init=False, repr=False, compare=False)

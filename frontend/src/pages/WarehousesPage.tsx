@@ -310,9 +310,8 @@ function WarehouseInbound({ warehouse, revision, canReceive, canConfirmPayment, 
 const stopLabels: Record<string, string> = { DEPOT_START: 'Kho xuất phát', PICKUP: 'Lấy hàng', DELIVERY: 'Giao hàng', DEPOT_END: 'Điểm kết thúc' };
 const stopStatusLabels: Record<string, string> = { PENDING: 'Chờ xe đến', ARRIVED: 'Xe đã đến', COMPLETED: 'Hoàn tất tại điểm', SKIPPED: 'Đã bỏ qua' };
 const receiptStatusLabels = { DRAFT: 'Phiếu nháp', CONFIRMED: 'Đã xác nhận thực nhận', CANCELLED: 'Đã hủy' };
-function WarehouseVisitStatus({ stops, formatStopTime }: {
+function WarehouseVisitStatus({ stops }: {
   stops: WarehouseStop[];
-  formatStopTime: (value: string) => string;
 }) {
   const [stop] = stops;
   if (stops.every(row => row.status === 'COMPLETED' && row.actualDepartureTime)) {
@@ -336,9 +335,6 @@ function WarehouseVisitStatus({ stops, formatStopTime }: {
     if (stop.trip.departureDriverStatus === 'ASSIGNED') reason = 'Chờ tài xế nhận chuyến trên ứng dụng.';
     if (stop.trip.departureDriverStatus === 'REJECTED') reason = 'Tài xế đã từ chối. Chờ Điều phối viên đổi tài xế.';
     return <Typography.Text type="warning">{reason}</Typography.Text>;
-  }
-  if (stop.earliestDepartureAt && Date.parse(stop.earliestDepartureAt) > Date.now()) {
-    return <Typography.Text type="warning">Chưa đến giờ khởi hành · {formatStopTime(stop.earliestDepartureAt)}</Typography.Text>;
   }
   if (stop.gpsDeparture) return <Typography.Text type={stop.departureReadyAt ? 'success' : 'warning'}>
     {stop.departureReadyAt ? 'Được phép rời kho · Chờ GPS xác nhận xe đã rời' : 'Đã bàn giao · Chờ đủ điều kiện rời kho'}
@@ -583,7 +579,7 @@ export function WarehouseStops({ warehouse, revision, initialPackageCode = '', c
                 className={awaitingArrival ? 'warehouse-visit-awaiting-arrival' : undefined}
                 title={`Lượt ghé · Điểm ${stops[0].sequence ?? 'tại kho'}${stops.length > 1 ? `–${stops[stops.length - 1].sequence ?? ''}` : ''}`}>
                 <Space wrap style={{ marginBottom: 8 }}>
-                  <WarehouseVisitStatus stops={stops} formatStopTime={formatStopTime} />
+                  <WarehouseVisitStatus stops={stops} />
                 </Space>
                 {canReceive && row.trip.status !== 'COMPLETED' && remaining && <Space wrap style={{ marginBottom: 12 }}>
                   <Typography.Text type="secondary">Kiểm tra thực tế và sửa các kiện có sai lệch trước khi xác nhận.</Typography.Text>

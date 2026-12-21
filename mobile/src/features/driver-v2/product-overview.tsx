@@ -73,7 +73,7 @@ export function ProductTripOverview({ detail, loading, error, onBack, onRetry, o
             <View style={styles.stopText}>
               <Text style={ui.heading}>{activeStop.address}</Text>
               <Text style={ui.meta}>{stopTypeLabel(activeStop.stopType)} · {operation && taskHint(operation)}</Text>
-              {operation?.earliestDeparture && !operation.readiness ? <Text style={ui.meta}>Rời sớm nhất {displayTime(operation.earliestDeparture)}</Text> : !activeStop.actualArrivalTime && activeStop.plannedArrivalTime && <Text style={ui.meta}>Dự kiến {displayTime(activeStop.plannedArrivalTime)}</Text>}
+              {operation?.scheduledDeparture && !operation.readiness ? <Text style={ui.meta}>Dự kiến rời kho {displayTime(operation.scheduledDeparture)}</Text> : !activeStop.actualArrivalTime && activeStop.plannedArrivalTime && <Text style={ui.meta}>Dự kiến {displayTime(activeStop.plannedArrivalTime)}</Text>}
             </View>
           </View>
         </DriverSection>}

@@ -10,7 +10,6 @@ from .models import (
     LocationPoint,
     RestBreakRecord,
     ScheduledStop,
-    advance_past_curfews,
     can_driver_drive_vehicle,
 )
 
@@ -1462,7 +1461,7 @@ def schedule_route_timeline(
     initial_delivered_split_groups: Sequence[str] = (),
     insertion_timeline: Optional[InsertionTimeline] = None,
 ) -> ScheduledTimelineResult:
-    """Schedule a stop sequence enforcing time windows, curfews, warehouse hours,
+    """Schedule a stop sequence enforcing time windows, warehouse hours,
     dynamic handling + docking coalescing, open/custom end-depots, and driving rest breaks.
     """
     if not stops:
@@ -1553,11 +1552,6 @@ def schedule_route_timeline(
             )
             loc = _stop_location_object(order, stop.stop_type)
             op_windows = getattr(loc, "operating_windows", None)
-            curfews = (
-                order.pickup_curfew_windows
-                if stop.stop_type == "PICKUP"
-                else order.delivery_curfew_windows
-            )
             final_arrival = earliest_work_service(max(arr_after_drive, float(window_start)),
                                                   service_duration, state, rest_policy)
             latest_arrival = min(window_end, vehicle.available_end_sec)
@@ -1568,10 +1562,6 @@ def schedule_route_timeline(
                 if not math.isfinite(aligned):
                     final_arrival = aligned
                     break
-                if curfews:
-                    aligned = advance_past_curfews(
-                        aligned, service_duration, float(vehicle.payload_limit_kg), curfews,
-                    )
                 if op_windows:
                     aligned = align_arrival_with_warehouse_hours(aligned, service_duration, op_windows)
                 if aligned == final_arrival:

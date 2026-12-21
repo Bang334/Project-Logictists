@@ -14,7 +14,6 @@ vi.mock('../api/client', async (importOriginal) => {
     ordersApi: { ...original.ordersApi, getAvailableForDispatch: vi.fn().mockResolvedValue({ data: [] }) },
     vehiclesApi: { ...original.vehiclesApi, getAvailable: vi.fn().mockResolvedValue({ data: [] }) },
     driversApi: { ...original.driversApi, getAvailable: vi.fn().mockResolvedValue({ data: [] }) },
-    zonesApi: { ...original.zonesApi, list: vi.fn().mockResolvedValue({ data: [] }) },
     settingsApi: { ...original.settingsApi, getEffective: vi.fn().mockResolvedValue({ data: null }) },
     mapboxApi: { ...original.mapboxApi, getDrivingRouteThrough: vi.fn() },
     tripsApi: {

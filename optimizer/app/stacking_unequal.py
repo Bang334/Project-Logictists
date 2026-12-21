@@ -595,10 +595,23 @@ class _UnequalCycleSolver:
             self.failed_states.add(skey)
             return None
 
+        reusable: set[str] = set()
+        if after_unload and load_items:
+            _, above = _compute_children_and_above(after_unload)
+            for it in load_items:
+                if not self.budget.has_time():
+                    return None
+                if any(min(it.length_cm, it.width_cm) <= min(b.placed.length_cm, b.placed.width_cm)
+                       and max(it.length_cm, it.width_cm) <= max(b.placed.length_cm, b.placed.width_cm)
+                       and _ancestors_can_support(b, it, after_unload, above, self.unload_step,
+                                                  self.policy, self.vehicle.height_cm)
+                       for b in after_unload.values()):
+                    reusable.add(it.id)
         ordered_loads = sorted(
             load_items,
             key=lambda it: (
                 -self.unload_step.get(it.id, len(self.stops) + 1),
+                it.id not in reusable,
                 1 if it.cargo_kind == "FRAGILE" else 0,
                 1 if it.allow_upper_tier else 0,
                 -it.weight_kg,
@@ -664,17 +677,19 @@ class _UnequalCycleSolver:
 
         options: List[Tuple[Optional[str], Tuple[float, ...], float, float, float, float, float]] = []
         if item.allow_upper_tier and item.cargo_kind == "STANDARD":
+            incoming = {it.id for it in items}
             bases = sorted(
                 onboard.values(),
                 key=lambda bn: (
+                    bn.placed.item_id in incoming,
                     0 if (
                         tuple(sorted((round(bn.item.length_cm, 2), round(bn.item.width_cm, 2))))
                         == tuple(sorted((round(item.length_cm, 2), round(item.width_cm, 2))))
                     ) else 1,
                     self.unload_step.get(bn.placed.item_id, 999_999) - item_step,
+                    bn.placed.x,
                     bn.placed.length_cm * bn.placed.width_cm - item.length_cm * item.width_cm,
                     bn.tier,
-                    bn.placed.x,
                     bn.placed.item_id,
                 ),
             )
@@ -1305,7 +1320,7 @@ def _solve_cycle_greedy(
 
             best_cand: Optional[Tuple[float, float, float, float]] = None
             best_score = float("inf")
-            is_default_strategy = strategy == "default"
+            is_default_strategy = strategy in ("default", "reuse_decks")
             is_lane_left = strategy == "lane_y_left"
             for l_dim, w_dim in orients:
                 diff_y_cache: Dict[float, bool] = {}
@@ -1439,6 +1454,10 @@ def _solve_cycle_greedy(
                     ),
                     reverse=True,
                 )
+                # Try free deck space before loading new floor units in front
+                # of it. Defer floor placement until every pickup has tried.
+                use_existing = bool(onboard) and strategy == "reuse_decks"
+                pending_floor = []
                 for iid in ordered_load_ids:
                     item = cargo_by_id[iid]
                     if float(item.height_cm) > bed_h + _EPS:
@@ -1446,6 +1465,11 @@ def _solve_cycle_greedy(
                     onboard_weight += Decimal(str(item.weight_kg))
                     if onboard_weight > payload_limit + Decimal("0.01"):
                         return False, "Vượt tải trọng xe", None
+                    if use_existing and _try_stack_existing(item, delivery_stop[iid]):
+                        continue
+                    pending_floor.append(iid)
+                for iid in pending_floor:
+                    item = cargo_by_id[iid]
                     item_deliv = delivery_stop[iid]
                     if not (_try_stack_existing(item, item_deliv) or _try_place_floor(item, item_deliv)):
                         return False, "Không đủ chỗ xếp chồng hoặc diện tích sàn", None
@@ -1488,6 +1512,29 @@ def _solve_cycle_greedy(
         return True, "Hợp lệ", (snapshots, max_weight, max_area) if collect_snapshots else None
 
     res = _run_strategy("default")
+    if (collect_snapshots and len(set(pickup_stop.values())) > 1
+            and (has_time is None or has_time())):
+        reused = _run_strategy("reuse_decks")
+        if reused[0] and reused[2] is not None:
+            if res[2] is None or reused[2][2] < res[2][2]:
+                return reused
+            if reused[2][2] == res[2][2]:
+                # On equal peak area, prefer a layout using less floor space
+                # over all stops, then one reusing earlier pickups.
+                def deck_score(snapshots: Sequence[Tuple[int, Tuple[_PlacedNode, ...], Tuple[str, ...]]]) -> tuple[float, int]:
+                    area = 0.0
+                    reused_ids: set[str] = set()
+                    for _, nodes, _ in snapshots:
+                        for node in nodes:
+                            p = node.placed
+                            if p.support_item_id is None:
+                                area += p.length_cm * p.width_cm
+                            elif pickup_stop[p.support_item_id] < pickup_stop[p.item_id]:
+                                reused_ids.add(p.item_id)
+                    return area, -len(reused_ids)
+
+                if deck_score(reused[2][0]) < deck_score(res[2][0]):
+                    return reused
     if res[0]:
         return res
     if len(set(delivery_stop.values())) > 1 and res[1] in (

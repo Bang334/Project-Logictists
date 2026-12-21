@@ -36,7 +36,6 @@ from .models import (
     ScheduledStop,
     SpatialValidationResult,
     StopAction,
-    advance_past_curfews,
     can_driver_drive_vehicle,
 )
 from .packing_rules import resolve_can_rotate
@@ -180,22 +179,15 @@ class BaselineCostCalculator:
             physical_arrival = current_time + travel_seconds
             if action.stop_type == "PICKUP":
                 window_start, window_end = order.pickup_window_start_sec, order.pickup_window_end_sec
-                curfews = order.pickup_curfew_windows
             else:
                 window_start, window_end = order.delivery_window_start_sec, order.delivery_window_end_sec
-                curfews = order.delivery_curfew_windows
             loc_key_self = location_identity(
                 order.pickup_location if action.stop_type == "PICKUP" else order.delivery_location
             )
             service_time_sec, prev_loc_key = stop_effective_service_seconds(
                 order, action.stop_type, prev_loc_key or loc_key_self
             )
-            arrival = advance_past_curfews(
-                max(physical_arrival, float(window_start)),
-                service_time_sec,
-                vehicle.payload_limit_kg,
-                curfews,
-            )
+            arrival = max(physical_arrival, float(window_start))
             if arrival > window_end:
                 violations.append(f"TIME_WINDOW:{order.order_number} vượt khung phục vụ tại điểm {action.stop_type}")
             if arrival > vehicle.available_end_sec:

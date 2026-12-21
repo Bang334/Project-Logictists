@@ -209,7 +209,7 @@ export const FloorPackingVisualizer: React.FC<Props> = ({
   const activeState = effectiveStepStates[clampedStep];
   const hasStackedPlan = effectiveStepStates.some(state => state.placed_items.some(item => (item.z ?? 0) > 0));
   const isManualMode = manualMode && !hasStackedPlan && !isSimulating;
-  const viewMode: '3d' | '2d' = viewPreference ?? (hasStackedPlan ? '3d' : '2d');
+  const viewMode: '3d' | '2d' = viewPreference ?? '3d';
 
   // Danh sách kiện thực tế đang hiển thị cho bước hiện tại (ưu tiên bản chỉnh sửa mô phỏng nếu có)
   const isStepEdited = !isSimulating && Boolean(manualPlacedItemsByStep[clampedStep]);
@@ -679,7 +679,7 @@ export const FloorPackingVisualizer: React.FC<Props> = ({
         title={
           <Space>
             <InboxOutlined style={{ color: '#1677ff' }} />
-            <span>Mặt Sàn Thùng Xe 2D (Dynamic Floor Packing)</span>
+            <span>Sơ đồ xếp dỡ thùng xe 3D</span>
           </Space>
         }
         className="card-elevation"
@@ -958,6 +958,8 @@ export const FloorPackingVisualizer: React.FC<Props> = ({
                   setViewPreference('2d');
                   setIsPlaying(false);
                   setIsUnloadPlaying(false);
+                } else {
+                  setViewPreference(null);
                 }
               }}
               style={{
