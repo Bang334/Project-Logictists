@@ -16,6 +16,7 @@ export interface IntakeReview {
   damagedCount: number;
   amountVnd: number | null;
   receiptId: string;
+  damage?: { locationId: string; packageIds: string[]; shippableCount: number };
 }
 
 export function readIntake(value: Prisma.JsonValue | null): IntakeReview | null {
@@ -25,6 +26,9 @@ export function readIntake(value: Prisma.JsonValue | null): IntakeReview | null 
       typeof value.receivedCount !== 'number' || typeof value.damagedCount !== 'number' || typeof value.receiptId !== 'string' ||
       !(value.amountVnd === null || typeof value.amountVnd === 'number') ||
       ![value.missingPackageIds, value.extraPackageIds].every(ids => Array.isArray(ids) && ids.every(id => typeof id === 'string')) ||
+      (value.damage !== undefined && (!value.damage || typeof value.damage !== 'object' || Array.isArray(value.damage) ||
+        typeof value.damage.locationId !== 'string' || typeof value.damage.shippableCount !== 'number' ||
+        !Array.isArray(value.damage.packageIds) || !value.damage.packageIds.every(id => typeof id === 'string'))) ||
       !['AWAITING_QUOTE', 'AWAITING_CUSTOMER', 'AWAITING_SUPPLEMENT', 'AWAITING_FINAL_QUOTE', 'AWAITING_FINAL_CUSTOMER', 'ACCEPTED', 'CANCELLED'].includes(value.state)) {
     throw new ConflictException('Hồ sơ đối soát kiện không hợp lệ.');
   }
@@ -34,6 +38,12 @@ export function readIntake(value: Prisma.JsonValue | null): IntakeReview | null 
 
 export function intakeJson(review: IntakeReview): Prisma.InputJsonObject {
   return { ...review };
+}
+
+export function isSourceDamageReturn(value: Prisma.JsonValue, locationId: string, packageId: string) {
+  const review = readIntake(value);
+  return review?.state === 'ACCEPTED' && review.damage?.locationId === locationId &&
+    review.damage.packageIds.includes(packageId);
 }
 
 export function updateIntakeAfterReceipt(previous: IntakeReview | null, input: {
@@ -46,7 +56,8 @@ export function updateIntakeAfterReceipt(previous: IntakeReview | null, input: {
   const received = input.packages.filter(p => p.currentLocationId);
   const missingPackageIds = input.packages.filter(p => !p.currentLocationId).map(p => p.id);
   return {
-    state: previous ? missingPackageIds.length ? 'AWAITING_SUPPLEMENT' : 'AWAITING_FINAL_QUOTE' : 'AWAITING_QUOTE',
+    state: previous ? missingPackageIds.length ? 'AWAITING_SUPPLEMENT' : 'AWAITING_FINAL_QUOTE'
+      : missingPackageIds.length ? 'AWAITING_CUSTOMER' : 'AWAITING_QUOTE',
     declaredCount: previous?.declaredCount ?? input.declaredCount,
     priorAmountVnd: previous?.priorAmountVnd ?? input.priorAmountVnd,
     receiptId: input.receiptId,

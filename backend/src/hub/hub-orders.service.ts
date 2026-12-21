@@ -20,8 +20,9 @@ import { hubDispatchRouteFilters } from './hub-service-routes';
 import { acceptedReceipt } from './shop-visit-eta';
 import { predictShopArrivals, presentShopLiveTrips, readShopLiveTrips } from './shop-live-tracking';
 import { cancellationInstructions, checkCancellationLayouts, lockHubCancellation, prepareWarehouseUnload, releaseCancelledHubOrder } from './hub-order-cancellation';
-import { IntakeDecisionDto, IntakeQuoteDto } from './hub.dto';
-import { intakeJson, readIntake } from './source-intake';
+import { ConfirmSourceDamageDto, IntakeDecisionDto, IntakeQuoteDto } from './hub.dto';
+import { intakeJson, readIntake, type IntakeReview } from './source-intake';
+import { sourceDamageQuotes, type SourceDamageQuote } from './source-intake-damage';
 import { packageTotals } from '../orders/package-measurements';
 import { MapboxService } from '../mapbox/mapbox.service';
 import { nearbyWarehouseOptions, optionSelection, receivingWarehouse, requestedPoint } from './warehouse-options';
@@ -45,12 +46,15 @@ function customerCanCancel(order: HubOrderRecord) {
 
 function hubIntakeState(order: HubOrderRecord) {
   const payload = order.events[0]?.payload;
-  const warehouseId = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload.sourceReturnLocationId : null;
-  const packages = typeof warehouseId === 'string' ? order.items.flatMap(item => item.packages) : [];
+  const returnEvidence = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : null;
+  const warehouseId = returnEvidence?.sourceReturnLocationId;
+  const held = Array.isArray(returnEvidence?.sourceReturnPackageIds) ? new Set(returnEvidence.sourceReturnPackageIds) : null;
+  const packages = typeof warehouseId === 'string' ? order.items.flatMap(item => item.packages)
+    .filter(pkg => !held || held.has(pkg.id)) : [];
   const pendingPackageCount = packages.filter(pkg => pkg.status === 'RETURN_HELD').length;
   return {
     hubCustomerCanCancel: customerCanCancel(order),
-    hubWarehouseReturn: typeof warehouseId === 'string' ? {
+    hubWarehouseReturn: typeof warehouseId === 'string' && packages.length ? {
       warehouseId, status: pendingPackageCount ? 'PENDING' : 'RETURNED', pendingPackageCount,
       returnedPackageCount: packages.filter(pkg => pkg.status === 'CANCELLED').length,
     } : null,
@@ -60,6 +64,18 @@ function hubIntakeState(order: HubOrderRecord) {
 function serializeHubOrder(order: HubOrderRecord) {
   const { _count, ...record } = order;
   return { ...serializeOrder(record), ...hubIntakeState(order) };
+}
+
+function damageReview(order: HubOrderRecord, quote: SourceDamageQuote): IntakeReview {
+  const previous = readIntake(order.hubIntakeReview);
+  return {
+    state: quote.missingIds.length && previous ? previous.state : 'AWAITING_CUSTOMER',
+    declaredCount: quote.declaredCount, receivedCount: quote.receivedCount, damagedCount: quote.damaged.length,
+    priorAmountVnd: previous?.priorAmountVnd ?? String(order.hubEstimatedAmountVnd ?? order.totalAmount.toFixed(0)),
+    receiptId: quote.receiptId, missingPackageIds: quote.missingIds, extraPackageIds: previous?.extraPackageIds ?? [],
+    amountVnd: quote.amountVnd, damage: { locationId: quote.locationId, packageIds: quote.damaged.map(pkg => pkg.id),
+      shippableCount: quote.goodIds.length },
+  };
 }
 
 @Injectable()
@@ -117,8 +133,13 @@ export class HubOrdersService {
     return order;
   }
   async get(user: Principal, id: string) {
-    if (user.role === 'CUSTOMER') return this.prisma.$transaction(async tx => serializeHubOrder(await this.detail(tx, user, id)),
-      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    if (user.role === 'CUSTOMER') return this.prisma.$transaction(async tx => {
+      const order = await this.detail(tx, user, id);
+      const damage = order.status === 'CONFIRMED' && !order.hubPaidAt &&
+        order.items.some(item => item.packages.some(pkg => pkg.status === 'DAMAGED'))
+        ? (await sourceDamageQuotes(tx, [id])).get(id) : undefined;
+      return { ...serializeHubOrder(order), ...(damage ? { hubIntakeReview: intakeJson(damageReview(order, damage)) } : {}) };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     return this.prisma.$transaction(async tx => {
       const order = await this.detail(tx, user, id);
       const full = await this.fullOrderWarehouses(tx, [order]);
@@ -178,12 +199,16 @@ export class HubOrdersService {
   }
   private async emit(tx: Prisma.TransactionClient, id: string, user: Principal, commandId: string, eventType: string, payload: Prisma.InputJsonObject = {}) {
     const order = await this.detail(tx, user, id, 'orders.write');
-    await tx.orderEvent.create({ data: { orderId: id, commandId, actorUserId: user.id, eventType,
-      toStatus: order.status, payload: { ...payload, auditBranchIds: [order.branchId], reviewStatus: order.reviewStatus } } });
-    await this.outbox.enqueue({ aggregateType: 'Order', aggregateId: id, aggregateVersion: order.version,
-      eventType: 'HUB_ORDER_UPDATED', payload: { orderId: id, customerId: order.customerId,
-        locationIds: order.stops.flatMap(s => s.locationId ? [s.locationId] : []) } }, tx);
+    await this.recordOrderUpdate(tx, order, user.id, commandId, eventType, payload);
     return hubJson(serializeHubOrder(eventType === 'CANCELLED' ? await this.detail(tx, user, id, 'orders.write') : order));
+  }
+  private async recordOrderUpdate(tx: Prisma.TransactionClient, order: HubOrderRecord, actorUserId: string, commandId: string,
+    eventType: string, payload: Prisma.InputJsonObject) {
+    await tx.orderEvent.create({ data: { orderId: order.id, commandId, actorUserId, eventType,
+      toStatus: order.status, payload: { ...payload, auditBranchIds: [order.branchId], reviewStatus: order.reviewStatus } } });
+    await this.outbox.enqueue({ aggregateType: 'Order', aggregateId: order.id, aggregateVersion: order.version,
+      eventType: 'HUB_ORDER_UPDATED', payload: { orderId: order.id, customerId: order.customerId,
+        locationIds: order.stops.flatMap(s => s.locationId ? [s.locationId] : []) } }, tx);
   }
   async create(user: Principal, input: CreateHubOrderDto, key?: string) {
     return this.commands.run(user, 'HUB_ORDER_CREATE', key, input, async (tx, current) => { await this.canonical(tx, current, input); }, async (tx, commandId, current) => {
@@ -534,9 +559,13 @@ export class HubOrdersService {
       const order = await this.lock(tx, current, id, input.version);
       if (order.hubTariffSnapshot) throw new ConflictException('Đơn dùng biểu cước đã chốt. Cước đối soát được tính từ phiếu kho.');
       const review = readIntake(order.hubIntakeReview);
+      if (order.items.some(item => item.packages.some(pkg => pkg.status === 'DAMAGED'))) {
+        throw new ConflictException('Cước cho các kiện còn nguyên được tính tự động từ biểu cước, khi khách xử lý hư hỏng.');
+      }
       if (order.status !== 'CONFIRMED' || !review || !['AWAITING_QUOTE', 'AWAITING_CUSTOMER', 'AWAITING_FINAL_QUOTE', 'AWAITING_FINAL_CUSTOMER'].includes(review.state)) {
         throw new ConflictException('Đơn chưa ở bước gửi báo giá đối soát.');
       }
+      if (review.missingPackageIds.length) throw new ConflictException('Chờ khách bổ sung đủ kiện hoặc hủy đơn trước khi chốt cước.');
       const final = review.state === 'AWAITING_FINAL_QUOTE' || review.state === 'AWAITING_FINAL_CUSTOMER';
       const next = intakeJson({ ...review, state: final ? 'AWAITING_FINAL_CUSTOMER' : 'AWAITING_CUSTOMER', amountVnd: input.amountVnd });
       await tx.order.update({ where: { id }, data: { hubIntakeReview: next, version: { increment: 1 } } });
@@ -544,15 +573,112 @@ export class HubOrdersService {
     });
   }
 
+  async acceptRemainingAtWarehouse(user: Principal, locationId: string, id: string, input: ConfirmSourceDamageDto, key?: string) {
+    return this.commands.run(user, 'HUB_WAREHOUSE_ACCEPT_REMAINING', key, { locationId, id, ...input }, async (tx, current) => {
+      const warehouse = await requireWarehouse(tx, current, locationId, 'warehouses.receive');
+      if (!current.grants.some(grant => isWarehouseGrant(grant) && grant.locationId === locationId &&
+        grant.branchId === warehouse.managingBranchId && grantAllows(grant, 'warehouses.receive'))) {
+        throw new ForbiddenException('Chỉ nhân viên tại kho nguồn mới được ghi nhận sự đồng ý của khách.');
+      }
+    }, async (tx, commandId, current) => {
+      const where = { ...hubOrderWhere, id, stops: { some: { type: 'PICKUP', locationId } } } satisfies Prisma.OrderWhereInput;
+      if (!await tx.order.findFirst({ where, select: { id: true } })) throw new NotFoundException('Đơn không thuộc kho nguồn này.');
+      const tripIds = await lockHubCancellation(tx, id);
+      const order = await tx.order.findFirst({ where, include: hubOrderInclude });
+      if (!order) throw new NotFoundException('Đơn không thuộc kho nguồn này.');
+      const { version, status, hubFinalAmountVnd } = await this.applyDamageDecision(tx, order, input.version, tripIds, current, commandId,
+        'ACCEPT_REMAINING', input.acceptedAmountVnd, locationId);
+      return { id, version, status, amountVnd: hubFinalAmountVnd };
+    });
+  }
+
+  private async applyDamageDecision(tx: Prisma.TransactionClient, order: HubOrderRecord, version: number, tripIds: string[],
+    current: Principal, commandId: string, decision: 'ACCEPT_REMAINING' | 'CANCEL', acceptedAmountVnd?: number, warehouseId?: string) {
+    const id = order.id;
+    if (version !== order.version) throw new ConflictException({ code: 'ORDER_VERSION_CONFLICT', message: 'Yêu cầu đã thay đổi; tải lại.' });
+    if (tripIds.length || order.hubPaidAt || order.hubCancelReason || order.status !== 'CONFIRMED') {
+      throw new ConflictException('Đơn đã được phân chuyến, đã thanh toán hoặc không còn chờ xử lý hư hỏng.');
+    }
+    const quote = (await sourceDamageQuotes(tx, [id])).get(id);
+    if (!quote || (warehouseId && quote.locationId !== warehouseId)) {
+      throw new ConflictException({ code: 'HUB_INTAKE_DAMAGE_EVIDENCE_REQUIRED', message: 'Phiếu kho nguồn chưa xác nhận kiện hư hỏng.' });
+    }
+    const next = damageReview(order, quote);
+    const packages = order.items.flatMap(item => item.packages);
+    if (decision === 'CANCEL') {
+      if (packages.some(pkg => pkg.currentTripId || !['READY', 'DAMAGED', 'DRAFT'].includes(pkg.status))) {
+        throw new ConflictException('Vị trí hoặc trạng thái kiện đã thay đổi. Cần đối soát trước khi hủy.');
+      }
+      const held = packages.filter(pkg => pkg.currentLocationId === quote.locationId).map(pkg => pkg.id);
+      const pending = packages.filter(pkg => pkg.currentLocationId === null).map(pkg => pkg.id);
+      await tx.package.updateMany({ where: { id: { in: pending } }, data: { status: 'CANCELLED', version: { increment: 1 } } });
+      await tx.package.updateMany({ where: { id: { in: held } }, data: { status: 'RETURN_HELD', version: { increment: 1 } } });
+      const updated = await tx.order.update({ where: { id }, data: { status: 'CANCELLED', packageDataStatus: 'INTAKE_REVIEW',
+        hubIntakeReview: intakeJson({ ...next, state: 'CANCELLED' }), version: { increment: 1 } }, include: hubOrderInclude });
+      await this.recordOrderUpdate(tx, updated, current.id, commandId, 'CANCELLED', { reason: 'Khách hủy đơn sau khi kho ghi nhận kiện hư hỏng',
+        sourceDamageCancellation: true, sourceReturnLocationId: quote.locationId, sourceReturnPackageIds: held });
+      return tx.order.findUniqueOrThrow({ where: { id }, include: hubOrderInclude });
+    }
+    if (quote.missingIds.length) {
+      throw new ConflictException({ code: 'HUB_INTAKE_MISSING_PACKAGES', message: 'Đơn còn thiếu kiện. Hãy bổ sung đủ kiện hoặc hủy đơn.' });
+    }
+    if (quote.amountVnd === null || quote.amountVnd !== acceptedAmountVnd) {
+      throw new ConflictException({ code: 'HUB_INTAKE_PRICE_CHANGED', message: 'Chưa có cước cho kiện đủ điều kiện hoặc cước đã thay đổi. Hãy tải lại.' });
+    }
+    const goodIds = new Set(quote.goodIds);
+    const damagedIds = quote.damaged.map(pkg => pkg.id);
+    const totals = packageTotals(packages.filter(pkg => goodIds.has(pkg.id)));
+    // The trigger admits detach only after the accepted, unpaid decision is recorded in this transaction.
+    await tx.order.update({ where: { id }, data: { hubIntakeReview: intakeJson({ ...next, state: 'ACCEPTED' }), packageDataStatus: 'COMPLETE',
+      totalPackages: totals.totalPackages, totalWeightKg: Number(totals.weightG) / 1000, totalVolumeM3: Number(totals.volumeMm3) / 1e9,
+      totalAmount: quote.amountVnd, hubFinalAmountVnd: quote.amountVnd, hubTariffSnapshot: quote.tariffs, version: { increment: 1 } } });
+    await tx.package.updateMany({ where: { id: { in: damagedIds } }, data: { orderItemId: null, status: 'RETURN_HELD', version: { increment: 1 } } });
+    for (const item of order.items) {
+      const good = item.packages.filter(pkg => goodIds.has(pkg.id));
+      if (good.length === item.packages.length) continue;
+      if (!good.length) {
+        await tx.orderItem.delete({ where: { id: item.id } });
+      } else {
+        const line = packageTotals(good);
+        await tx.orderItem.update({ where: { id: item.id }, data: { quantity: line.totalPackages,
+          weightKg: Number(line.weightG) / 1000, volumeM3: Number(line.volumeMm3) / 1e9 } });
+      }
+    }
+    if (!quote.protectionVnd && order.charges[0]) {
+      await tx.orderCharge.update({ where: { id: order.charges[0].id }, data: { status: 'CANCELLED' } });
+    }
+    const updated = await tx.order.findUniqueOrThrow({ where: { id }, include: hubOrderInclude });
+    await this.recordOrderUpdate(tx, updated, current.id, commandId, 'HUB_INTAKE_DAMAGED_PACKAGES_EXCLUDED', {
+      sourceLocationId: quote.locationId, receiptId: quote.receiptId, amountVnd: quote.amountVnd, damagedPackageIds: damagedIds,
+      customerConsentRecordedAtWarehouse: !!warehouseId,
+      originalManifest: hubJson(order.items.map(({ packages: before, ...item }) => ({
+        ...item, packages: before.map(pkg => ({ id: pkg.id, code: pkg.packageCode })),
+      }))),
+    });
+    return updated;
+  }
+
   async resolveIntake(user: Principal, id: string, input: IntakeDecisionDto, key?: string) {
     return this.commands.run(user, 'HUB_INTAKE_DECISION', key, { id, ...input }, async (tx, current) => {
       if (current.role !== 'CUSTOMER') throw new ForbiddenException('Chỉ khách hàng của đơn được phản hồi.');
       await this.detail(tx, current, id, 'orders.write');
     }, async (tx, commandId, current) => {
+      const tripIds = input.decision === 'ACCEPT_REMAINING' || input.decision === 'CANCEL' ? await lockHubCancellation(tx, id) : [];
       const order = await this.lock(tx, current, id, input.version);
-      const review = readIntake(order.hubIntakeReview);
-      if (order.status !== 'CONFIRMED' || !review ||
-          !['AWAITING_CUSTOMER', 'AWAITING_FINAL_CUSTOMER', 'AWAITING_SUPPLEMENT', 'AWAITING_FINAL_QUOTE'].includes(review.state)) {
+      if (input.decision === 'ACCEPT_REMAINING' || (input.decision === 'CANCEL' &&
+        order.items.some(item => item.packages.some(pkg => pkg.status === 'DAMAGED')))) {
+        const updated = await this.applyDamageDecision(tx, order, input.version, tripIds, current, commandId,
+          input.decision, input.acceptedAmountVnd);
+        return hubJson(serializeHubOrder(updated));
+      }
+      const existingReview = readIntake(order.hubIntakeReview);
+      const legacyDamage = !existingReview && input.decision === 'SUPPLEMENT' &&
+        order.items.some(item => item.packages.some(pkg => pkg.status === 'DAMAGED'))
+        ? (await sourceDamageQuotes(tx, [id])).get(id) : undefined;
+      const review = existingReview ?? (legacyDamage ? damageReview(order, legacyDamage) : null);
+      if (order.hubPaidAt || order.status !== 'CONFIRMED' || !review ||
+          !(['AWAITING_CUSTOMER', 'AWAITING_FINAL_CUSTOMER', 'AWAITING_SUPPLEMENT', 'AWAITING_FINAL_QUOTE'].includes(review.state) ||
+            (review.state === 'AWAITING_QUOTE' && review.missingPackageIds.length))) {
         throw new ConflictException('Yêu cầu chênh lệch đã thay đổi hoặc chưa gửi cho khách.');
       }
       const packages = order.items.flatMap(item => item.packages);
@@ -561,7 +687,7 @@ export class HubOrdersService {
         throw new ConflictException('Đơn hoặc kiện đã được phân bổ. Cần kho đối soát lại.');
       }
       if (input.decision === 'SUPPLEMENT') {
-        if (review.state !== 'AWAITING_CUSTOMER' || !review.missingPackageIds.length || review.extraPackageIds.length) {
+        if (!['AWAITING_CUSTOMER', 'AWAITING_QUOTE'].includes(review.state) || !review.missingPackageIds.length || review.extraPackageIds.length) {
           throw new ConflictException('Bổ sung chỉ áp dụng khi còn thiếu kiện khai ban đầu và không có kiện dư.');
         }
         await tx.order.update({ where: { id }, data: { hubIntakeReview: intakeJson({ ...review, state: 'AWAITING_SUPPLEMENT', amountVnd: null }), version: { increment: 1 } } });
@@ -573,32 +699,21 @@ export class HubOrdersService {
         await tx.order.update({ where: { id }, data: { status: 'CANCELLED', hubIntakeReview: intakeJson({ ...review, state: 'CANCELLED' }), version: { increment: 1 } } });
         return this.emit(tx, id, current, commandId, 'CANCELLED', { reason: 'Khách hủy khi đối soát số kiện tại kho nguồn' });
       }
+      if (review.missingPackageIds.length || packages.some(pkg => !pkg.currentLocationId)) {
+        throw new ConflictException({ code: 'HUB_INTAKE_MISSING_PACKAGES', message: 'Đơn còn thiếu kiện. Hãy chờ bổ sung hoặc hủy để tạo đơn mới.' });
+      }
       if (!['AWAITING_CUSTOMER', 'AWAITING_FINAL_CUSTOMER'].includes(review.state) ||
           review.amountVnd === null || input.acceptedAmountVnd !== review.amountVnd) {
         throw new ConflictException({ code: 'HUB_INTAKE_PRICE_CHANGED', message: 'Cước đã thay đổi hoặc chưa được gửi. Hãy tải lại báo giá.' });
       }
       const sourceId = order.stops.find(stop => stop.type === 'PICKUP')?.locationId;
       const received = packages.filter(pkg => pkg.currentLocationId === sourceId);
-      const omitted = packages.filter(pkg => !pkg.currentLocationId);
-      if (!sourceId || !received.length || received.length + omitted.length !== packages.length ||
-          received.some(pkg => pkg.status !== 'READY' || pkg.cargoKind === 'FROZEN') || (review.state === 'AWAITING_FINAL_CUSTOMER' && omitted.length)) {
+      if (!sourceId || !received.length || received.length !== packages.length ||
+          received.some(pkg => pkg.status !== 'READY' || pkg.cargoKind === 'FROZEN')) {
         throw new ConflictException('Kiện thực nhận chưa đủ điều kiện vận chuyển.');
       }
       const originalManifest = hubJson(order.items.map(item => ({ id: item.id, description: item.description, packageType: item.packageType,
         quantity: item.quantity, packages: item.packages.map(pkg => ({ id: pkg.id, code: pkg.packageCode })) })));
-      if (omitted.length) {
-        const removedIds = omitted.map(pkg => pkg.id);
-        await tx.package.updateMany({ where: { id: { in: removedIds } }, data: { orderItemId: null, status: 'CANCELLED', version: { increment: 1 } } });
-        for (const item of order.items.filter(line => line.packages.some(pkg => removedIds.includes(pkg.id)))) {
-          const kept = item.packages.filter(pkg => !removedIds.includes(pkg.id));
-          if (!kept.length) await tx.orderItem.delete({ where: { id: item.id } });
-          else {
-            const totals = packageTotals(kept);
-            await tx.orderItem.update({ where: { id: item.id }, data: { quantity: kept.length, weightKg: Number(totals.weightG) / 1000,
-              volumeM3: Number(totals.volumeMm3) / 1e9 } });
-          }
-        }
-      }
       const totals = packageTotals(received);
       await tx.order.update({ where: { id }, data: {
         hubIntakeReview: intakeJson({ ...review, state: 'ACCEPTED' }), packageDataStatus: 'COMPLETE',

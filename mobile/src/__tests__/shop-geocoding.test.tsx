@@ -42,7 +42,7 @@ it("requires explicit lookup, disambiguation, then route selection", async () =>
   expect(screen.queryByText("Phương án được đề xuất")).toBeNull();
   await press("Vị trí B");
   expect(screen.getAllByText("Phương án được đề xuất")).toHaveLength(1);
-  expect(screen.getAllByText(/Tổng khoảng cách địa lý/)).toHaveLength(1);
+  expect(screen.queryByText(/Tổng khoảng cách địa lý/)).toBeNull();
   expect(select).not.toHaveBeenCalled();
   fireEvent.press(screen.getByText("Xác nhận cặp kho và tiếp tục"));
   expect(select).toHaveBeenCalledWith(expect.objectContaining({ sourceId: "HUB-CN" }));

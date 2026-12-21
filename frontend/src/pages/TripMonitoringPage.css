@@ -2,6 +2,10 @@
   min-width: 0;
 }
 
+.tms-page.trip-monitor {
+  animation: none;
+}
+
 .trip-monitor-header {
   align-items: center;
 }
@@ -109,6 +113,7 @@
 }
 
 .trip-monitor-list {
+  container: trip-monitor-list / inline-size;
   border: 1px solid var(--tms-border);
   border-radius: 16px;
   background: var(--tms-surface);
@@ -215,6 +220,16 @@
 
 .trip-monitor-table .ant-pagination {
   margin-inline: 16px;
+}
+
+@container trip-monitor-list (width < 965px) {
+  .trip-monitor-table .ant-table-content {
+    overflow-x: auto;
+  }
+
+  .trip-monitor-table .ant-table-content > table {
+    min-width: 965px;
+  }
 }
 
 .trip-monitor-warning {

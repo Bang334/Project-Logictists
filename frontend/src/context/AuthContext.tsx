@@ -18,16 +18,22 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 const BRANCH_STORAGE_KEY = 'tms_branch_id';
 
-// Role grants and permissions are unordered. A different database row order
-// must not remount the whole workspace when the session is renewed.
-function profileKey(profile: User) {
+function accessScopeKey(profile: User): string {
   return JSON.stringify({
-    ...profile,
+    id: profile.id,
+    role: profile.role,
+    companyScope: profile.companyScope,
+    locationId: profile.locationId ?? null,
+    branches: profile.branches.map(branch => branch.id).sort(),
+    warehouses: [...(profile.warehouseIds ?? [])].sort(),
     permissions: [...profile.permissions].sort(),
-    warehouseIds: profile.warehouseIds && [...profile.warehouseIds].sort(),
-    grants: profile.grants.map(grant => JSON.stringify({
-      ...grant, permissions: [...grant.permissions].sort(),
-    })).sort(),
+    grants: profile.grants.map(grant => JSON.stringify([
+      grant.role,
+      grant.scopeType,
+      grant.branchId,
+      grant.locationId ?? null,
+      [...grant.permissions].sort(),
+    ])).sort(),
   });
 }
 
@@ -66,16 +72,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setToken(null); setUser(null); userRef.current = null; setBranch(undefined); branchRef.current = undefined; setLoading(false);
   }, [invalidate]);
   const acceptProfile = useCallback((profile: User, accessToken?: string) => {
-    const firstProfile = userRef.current === null;
-    if (!userRef.current || profileKey(userRef.current) !== profileKey(profile)) invalidate();
-    userRef.current = profile; setUser(profile);
-    const savedBranch = firstProfile ? sessionStorage.getItem(`tms_branch:${profile.id}`) : null;
-    let next = firstProfile && savedBranch ? (savedBranch === 'ALL' ? undefined : savedBranch) : branchRef.current;
+    const previous = userRef.current;
+    const savedBranch = !previous ? sessionStorage.getItem(`tms_branch:${profile.id}`) : null;
+    let next = savedBranch ? (savedBranch === 'ALL' ? undefined : savedBranch) : branchRef.current;
     if (next && !profile.branches.some(b => b.id === next)) {
       sessionStorage.removeItem(`tms_branch:${profile.id}`);
       clear(); setError('Chi nhánh đang chọn không còn được cấp. Vui lòng đăng nhập lại và chọn phạm vi hợp lệ.'); return;
     }
     if (!next && !profile.companyScope && profile.branches.length === 1) next = profile.branches[0].id;
+    // A session refresh can return the same access in a different order.
+    if (!previous || accessScopeKey(previous) !== accessScopeKey(profile) || next !== branchRef.current) invalidate();
+    userRef.current = profile; setUser(profile);
     branchRef.current = next; setBranch(next);
     sessionStorage.setItem(`tms_branch:${profile.id}`, next || 'ALL');
     if (next) sessionStorage.setItem(BRANCH_STORAGE_KEY, next);

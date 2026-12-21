@@ -59,7 +59,13 @@ export function parseWarehouseDestinationOrderRow(value: unknown) {
     typeof value.custodyCount !== 'number' || !Number.isSafeInteger(value.expectedCount) || !Number.isSafeInteger(value.custodyCount) ||
     value.custodyCount < 0 || value.expectedCount < value.custodyCount) throw new Error('Danh sách đơn đến kho không hợp lệ.');
   const { orderNumber, expectedCount, custodyCount } = value;
-  return { orderNumber, expectedCount, custodyCount };
+  const row = { orderNumber, expectedCount, custodyCount };
+  const { collection } = value;
+  if (collection === undefined) return { ...row, collection: undefined };
+  if (!hubRecord(collection) || !text(collection.orderId) ||
+    typeof collection.version !== 'number' || !Number.isSafeInteger(collection.version) || collection.version < 1 ||
+    expectedCount <= 0 || custodyCount !== expectedCount) throw new Error('Thông tin bàn giao tại kho đích không hợp lệ.');
+  return { ...row, collection: { orderId: collection.orderId, version: collection.version } };
 }
 
 export function parseWarehouseDestinationOrder(value: unknown) {
@@ -84,6 +90,7 @@ export function parseWarehouseDestinationOrder(value: unknown) {
   return { orderNumber, role, state, expectedCount, receivedCount, custodyCount, packages };
 }
 export const handoffStepLabels = {
+  DAMAGE_REVIEW: 'Chờ khách quyết định về kiện hư hỏng',
   COUNT: 'Chờ kho kiểm đếm',
   AWAITING_QUOTE: 'Chờ điều phối báo cước',
   AWAITING_CUSTOMER: 'Chờ khách xử lý chênh lệch',
@@ -99,6 +106,7 @@ export interface InboundOrder {
   intakeSupplement?: boolean;
   payment?: { version: number; amountVnd: number | null };
   canCancelAtWarehouse?: boolean;
+  damageReview?: { version: number; packages: { id: string; packageCode: string }[]; shippableCount: number; missingCount: number; amountVnd: number | null };
   id: string;
   orderNumber: string;
   customer: { name: string };
@@ -282,6 +290,21 @@ export function parseInbound(v: unknown): InboundOrder {
   });
   const canCancelAtWarehouse = v.canCancelAtWarehouse;
   if (canCancelAtWarehouse !== undefined && typeof canCancelAtWarehouse !== 'boolean') throw new Error('Thông tin hủy tại kho không hợp lệ');
+  const damage = v.damageReview;
+  let damageReview: InboundOrder['damageReview'];
+  if (damage !== undefined) {
+    if (!hubRecord(damage) || !positiveInteger(damage.version) || !Array.isArray(damage.packages) || !damage.packages.length ||
+        !(damage.shippableCount === 0 || positiveInteger(damage.shippableCount)) ||
+        !(damage.missingCount === 0 || positiveInteger(damage.missingCount)) ||
+        !(damage.amountVnd === null || positiveInteger(damage.amountVnd))) {
+      throw new Error('Thông tin đối soát kiện hư hỏng không hợp lệ');
+    }
+    damageReview = { version: damage.version, amountVnd: damage.amountVnd, shippableCount: damage.shippableCount,
+      missingCount: damage.missingCount, packages: damage.packages.map(pkg => {
+      if (!hubRecord(pkg) || !text(pkg.id) || !text(pkg.packageCode)) throw new Error('Thông tin kiện hư hỏng không hợp lệ');
+      return { id: pkg.id, packageCode: pkg.packageCode };
+    }) };
+  }
   if (handoffStep !== undefined && (typeof handoffStep !== 'string' || !Object.prototype.hasOwnProperty.call(handoffStepLabels, handoffStep))) {
     throw new Error('Trạng thái bàn giao không hợp lệ');
   }
@@ -303,6 +326,7 @@ export function parseInbound(v: unknown): InboundOrder {
     draftReceipts,
     ...(payment === undefined ? {} : { payment: payment as NonNullable<InboundOrder['payment']> }),
     canCancelAtWarehouse,
+    damageReview,
     packages: v.packages.map(parseWarehousePackage),
   };
 }

@@ -91,7 +91,7 @@ export function createShopHubAdapter(transport: HubTransport) {
           }),
         ]);
         const result = order(data, customerId);
-        const expected = { ACCEPT: "ACCEPTED", CANCEL: "CANCELLED", SUPPLEMENT: "AWAITING_SUPPLEMENT" };
+        const expected = { ACCEPT: "ACCEPTED", ACCEPT_REMAINING: "ACCEPTED", CANCEL: "CANCELLED", SUPPLEMENT: "AWAITING_SUPPLEMENT" };
         ensure(result.id === id && result.version === input.version + 1 &&
           result.status === (input.decision === "CANCEL" ? "CANCELLED" : "CONFIRMED") &&
           result.intake?.state === expected[input.decision] &&

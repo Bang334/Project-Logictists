@@ -184,8 +184,11 @@ export class IntakeQuoteDto extends HubVersionDto {
   @IsInt() @Min(0) @Max(999999999) amountVnd!: number;
 }
 export class IntakeDecisionDto extends HubVersionDto {
-  @IsIn(['ACCEPT', 'SUPPLEMENT', 'CANCEL']) decision!: 'ACCEPT' | 'SUPPLEMENT' | 'CANCEL';
+  @IsIn(['ACCEPT', 'ACCEPT_REMAINING', 'SUPPLEMENT', 'CANCEL']) decision!: 'ACCEPT' | 'ACCEPT_REMAINING' | 'SUPPLEMENT' | 'CANCEL';
   @IsOptional() @IsInt() @Min(0) @Max(999999999) acceptedAmountVnd?: number;
+}
+export class ConfirmSourceDamageDto extends HubVersionDto {
+  @IsInt() @Min(1) @Max(999999999) acceptedAmountVnd!: number;
 }
 export class CreateWarehouseReceiptDto {
   @IsEnum(WarehouseReceiptType) receiptType!: WarehouseReceiptType;

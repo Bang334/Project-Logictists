@@ -343,7 +343,8 @@ function DetailContent({ order, reload, onEdit, confirming, setConfirming, outda
     </ShopCard>
     {order.live?.intake && state.phase === "ACTIVE" && <IntakeCard orderId={order.id}
       review={order.live.intake} version={order.live.version} session={state.session}
-      busy={confirming} setBusy={setConfirming} outdated={outdated} stale={stale} reload={reload} />}
+      busy={confirming} setBusy={setConfirming} outdated={outdated} stale={stale} reload={reload}
+      createOrder={() => router.navigate("/shop/create")} />}
     {order.live?.reviewNote && <ShopCard>
       <Text style={styles.heading}>Ghi chú của điều phối</Text>
       <Text style={styles.body}>{order.live.reviewNote}</Text>
