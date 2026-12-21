@@ -34,6 +34,31 @@ export function matchesDemoStackingPolicy(current: ReturnType<typeof readDemoSta
       (current.max_top_load_percent ?? 30);
 }
 
+/**
+ * Keeps only supported `demo_stacking` fields when forwarding persisted
+ * LoadPlan/Trip JSON snapshots to the strict Python contract.
+ */
+export function sanitizeDemoStackingPolicy(raw: unknown): ReturnType<typeof readDemoStackingPolicy> | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const maxTiers = typeof obj.max_tiers === 'number' && Number.isFinite(obj.max_tiers) ? obj.max_tiers : 3;
+  const liftClearance = typeof obj.lift_clearance_cm === 'number' && Number.isFinite(obj.lift_clearance_cm)
+    ? obj.lift_clearance_cm
+    : 5;
+  const ownerMode = obj.owner_mode === 'SAME_CUSTOMER' ? 'SAME_CUSTOMER' : 'ANY_CUSTOMER';
+  const maxTopLoadPercent = typeof obj.max_top_load_percent === 'number' && Number.isFinite(obj.max_top_load_percent)
+    ? obj.max_top_load_percent
+    : 30;
+  return {
+    max_tiers: maxTiers,
+    lift_clearance_cm: liftClearance,
+    owner_mode: ownerMode,
+    max_top_load_percent: maxTopLoadPercent,
+  };
+}
+
 export function assertDemoStackSupports(
   placements: Placements,
   packageByCargoId: ReadonlyMap<string, StackPackage>,

@@ -2,7 +2,7 @@ import { App } from 'antd';
 import { AxiosHeaders } from 'axios';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
-import { mapboxApi, tripsApi } from '../api/client';
+import { mapboxApi, ordersApi, tripsApi } from '../api/client';
 import AutomaticDispatchPage from '../pages/AutomaticDispatchPage';
 import type { FleetOptimizationResultUI, OptimizationCandidateSummaryUI, OptimizedRouteUI } from '../types';
 
@@ -66,6 +66,18 @@ afterEach(() => {
   cleanup();
   authScope.branchId = undefined;
   authScope.companyScope = false;
+});
+
+it('tải lại đơn đủ điều kiện khi quay lại tab điều phối', async () => {
+  authScope.companyScope = true;
+  const orders = vi.mocked(ordersApi.getAvailableForDispatch);
+  orders.mockClear();
+  await act(async () => { render(<App><AutomaticDispatchPage /></App>); });
+  const initial = orders.mock.calls.length;
+  expect(initial).toBeGreaterThan(0);
+  await act(async () => { fireEvent.focus(window); });
+  expect(orders).toHaveBeenCalledTimes(initial + 1);
+  expect(orders).toHaveBeenLastCalledWith('ALL', 'HUB_TO_HUB', 'AUTOMATIC', { limit: 2000 });
 });
 
 it.each([

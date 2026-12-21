@@ -7,7 +7,6 @@ import { Action, Card, Screen, styles } from "../../../driver-readonly/ui";
 import type { Camera } from "./geometry";
 import { packageSteps, stepGuide, canonicalUnload, loadStep, sequenceFor, unloadPreview, type LoadingPlan } from "./model";
 import { LoadingPlanRenderer } from "./renderer";
-import type { WeightBalance } from "./published-spatial";
 import { useLoadingPlan } from "./use-loading-plan";
 import { compactReference } from "../../../shared/format-reference";
 import { DriverHeader } from "../product-ui";
@@ -85,7 +84,7 @@ export function LoadingPlanViewer({ plan, back, live, refresh, initialSequence }
   const [focus, setFocus] = useState(false);
   const [full, setFull] = useState(false);
   const [picker, setPicker] = useState(false);
-  const [balance, setBalance] = useState(false);
+  const [bedDimensionsOpen, setBedDimensionsOpen] = useState(false);
   const [geometry, setGeometry] = useState(false);
   const [limit, setLimit] = useState(8);
   const [remaining, setRemaining] = useState(false);
@@ -319,11 +318,8 @@ export function LoadingPlanViewer({ plan, back, live, refresh, initialSequence }
         </>}
       </Card>}
       {live && !preview && <>
-        <Action label="Cân bằng và kích thước thùng" onPress={() => setBalance(!balance)} />
-        {balance && <>
-          <Text style={styles.meta}>Khoang xe · {dimensions(current.scene.vehicleCm)}</Text>
-          <BalanceSummary balance={current.step.weightBalance} />
-        </>}
+        <Action label="Kích thước thùng" onPress={() => setBedDimensionsOpen(!bedDimensionsOpen)} />
+        {bedDimensionsOpen && <Text style={styles.meta}>Khoang xe · {dimensions(current.scene.vehicleCm)}</Text>}
         <Text style={styles.meta}>{current.scene.boxes.length} kiện · {current.totalKg} kg · {
           current.totalM3.toLocaleString("vi-VN", { maximumFractionDigits: 3 })
         } m³ sau bước này</Text>
@@ -377,35 +373,6 @@ const planStyles = StyleSheet.create({
   legendText: { ...driverTheme.type.label, color: "#C5D6F1" },
   highlight: { ...driverTheme.type.label, color: "#FEF08A" },
 });
-
-function BalanceSummary({ balance }: { balance?: WeightBalance | null }) {
-  const labels = { EMPTY: "Khoang trống", BALANCED: "Cân bằng", MODERATE: "Lệch vừa", IMBALANCED: "Lệch nhiều" };
-  const metric = (value: number | null, unit: string) => value === null ? "Chưa có dữ liệu" :
-    value.toLocaleString("vi-VN", { maximumFractionDigits: 2 }) + " " + unit;
-  return <Card>
-    <Text accessibilityRole="header" style={styles.heading}>Cân bằng tải theo kế hoạch</Text>
-    {balance ? <>
-      <View style={[planStyles.metric, {
-        backgroundColor: balance.status === "BALANCED" ? driverTheme.colors.successSurface :
-          balance.status === "IMBALANCED" ? driverTheme.colors.dangerSurface :
-            balance.status === "MODERATE" ? driverTheme.colors.warningSurface : driverTheme.colors.neutralSurface,
-        flexBasis: "auto",
-      }]}><Text style={styles.body}>{labels[balance.status]}</Text></View>
-      <View style={planStyles.metrics}>
-        {([
-          ["Trọng tâm X", balance.cgXMm, "mm"],
-          ["Trọng tâm Y", balance.cgYMm, "mm"],
-          ["Lệch ngang", balance.lateralImbalancePercent, "%"],
-          ["Lệch dọc", balance.longitudinalImbalancePercent, "%"],
-          ["Tổng tải hàng", balance.totalWeightKg, "kg"],
-        ] as const).map(([label, value, unit]) => <View key={label} style={planStyles.metric}>
-          <Text style={styles.meta}>{label}</Text>
-          <Text style={styles.body}>{metric(value, unit)}</Text>
-        </View>)}
-      </View>
-    </> : <Text style={styles.meta}>Chưa có dữ liệu cân bằng tải cho bước này.</Text>}
-  </Card>;
-}
 
 function Sequence({ plan, action, onOpen, parcelCode, live }: {
   live: boolean;

@@ -138,7 +138,7 @@ it('shows the 2D unload exit path during unload replay and advances with auto-un
   }
 });
 
-it('displays weight balance, CG marker, Part A badges, updates balance on unload, and locks rotation for LWH-only items', () => {
+it('displays Part A badges and locks rotation for LWH-only items', () => {
   const lockedFragile: PlacedItemUI = {
     item_id: 'LOCKED-BOX',
     order_id: 'order-a',
@@ -203,9 +203,6 @@ it('displays weight balance, CG marker, Part A badges, updates balance on unload
     />,
   );
 
-  expect(screen.getByTestId('floor-weight-balance-bar')).toHaveTextContent('Lệch tải cao');
-  expect(screen.getByTestId('floor-2d-cg')).toBeInTheDocument();
-
   screen.getAllByText('Xem kiện con').forEach((btn) => fireEvent.click(btn));
   expect(screen.getByText('Dễ vỡ')).toBeInTheDocument();
   expect(screen.getByText('Cấm đè')).toBeInTheDocument();
@@ -230,10 +227,7 @@ it('displays weight balance, CG marker, Part A badges, updates balance on unload
   );
 
   fireEvent.click(screen.getByText('Xem dỡ từ đầu'));
-  expect(screen.getByTestId('floor-weight-balance-bar')).toHaveTextContent('Lệch tải cao');
-
   fireEvent.click(screen.getByText('Dỡ kiện tiếp theo'));
-  expect(screen.getByTestId('floor-weight-balance-bar')).toHaveTextContent('Cân bằng tốt');
 }, 20_000);
 
 it('hides duplicate route selector when paired with map and places 3D canvas above KPI summary', () => {
@@ -294,9 +288,5 @@ it('hides duplicate route selector when paired with map and places 3D canvas abo
   expect(screen.getByText(/Lọc đơn trên xe/)).toBeInTheDocument();
   expect(screen.getByText('Còn 2 kiện trên xe')).toBeInTheDocument();
 
-  const canvasEl = screen.getByTestId('cargo-3d-visualizer');
-  const balanceEl = screen.getByTestId('floor-weight-balance-bar');
-  expect(
-    Boolean(canvasEl.compareDocumentPosition(balanceEl) & Node.DOCUMENT_POSITION_FOLLOWING),
-  ).toBe(true);
+  expect(screen.getByTestId('cargo-3d-visualizer')).toBeInTheDocument();
 }, 20_000);

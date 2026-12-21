@@ -86,13 +86,9 @@ function makeCompanyRow(overrides: Record<string, unknown> = {}) {
     maxOptimizationTimeSeconds: 120,
     hybridSeedCount: null,
     dispatchPreparationMinutes: 20,
-    unassignedOrderPenaltyVnd: BigInt(1_000_000_000),
-    maxRoutesPerDay: null,
-    demoAllowOverride: true,
     overrideCostPenalty: false,
     fuelPricePerLiter: 23_500,
     monthlyWorkingMinutes: 10_560,
-    cargoHoldingCostVndPerTonHour: 0,
     workStartTime: '08:00',
     workEndTime: '17:00',
     deliveryGraceDays: 2,
@@ -136,9 +132,6 @@ describe('SettingsService & TMS DB Policy Integration', () => {
       defaultSearchBudgetSeconds: 15,
       maxOptimizationTimeSeconds: 180,
       hybridSeedCount: 3,
-      unassignedOrderPenaltyVnd: BigInt(2_000_000_000),
-      maxRoutesPerDay: null,
-      demoAllowOverride: false,
     };
 
     const prisma = {
@@ -292,11 +285,6 @@ describe('SettingsService & TMS DB Policy Integration', () => {
       }),
     ).toThrow(BadRequestException);
 
-    await expect(service.updateCompanySettings(
-      { expectedVersion: 1, optimization: { enforceWeightBalance: true } },
-      admin,
-    )).rejects.toThrow(BadRequestException);
-
     await expect(
       service.updateCompanySettings(
         {
@@ -436,7 +424,7 @@ describe('SettingsService & TMS DB Policy Integration', () => {
     );
   });
 
-  it('TripsService reads stacking ANY_CUSTOMER & maxRoutesPerDay from DB even without env vars (NODE_ENV=production)', async () => {
+  it('TripsService reads stacking ANY_CUSTOMER from DB even without env vars (NODE_ENV=production)', async () => {
     const prevNodeEnv = process.env.NODE_ENV;
     const prevTiers = process.env.TMS_DEMO_STACK_MAX_TIERS;
     process.env.NODE_ENV = 'production';
@@ -454,7 +442,6 @@ describe('SettingsService & TMS DB Policy Integration', () => {
         workEndTime: '17:00',
         fuelPricePerLiter: 23_500,
         monthlyWorkingMinutes: 10_560,
-        cargoHoldingCostVndPerTonHour: 0,
         deliveryGraceDays: 2,
         lateDeliveryPenaltyMode: LateDeliveryPenaltyMode.NONE,
         lateDeliveryPenaltyValue: 0,
@@ -477,12 +464,6 @@ describe('SettingsService & TMS DB Policy Integration', () => {
         stackingLiftClearanceMm: 50,
         defaultSearchBudgetSeconds: 18,
         maxOptimizationTimeSeconds: 90,
-        unassignedOrderPenaltyVnd: BigInt(1_500_000_000),
-        maxRoutesPerDay: 4,
-        enforceWeightBalance: true,
-        weightBalancePenaltyVndPerPercent: 500,
-        maxLateralImbalancePercent: 12,
-        maxLongitudinalImbalancePercent: 20,
       });
 
       const prisma = {
@@ -663,16 +644,10 @@ describe('SettingsService & TMS DB Policy Integration', () => {
       expect(sentPayload.policy).toMatchObject({
         cargo_detour_fixed_vnd_per_km: 500,
         cargo_detour_value_rate_per_km: 0.00001,
-        enforce_weight_balance: true,
-        weight_balance_penalty_vnd_per_percent: 0,
-        max_lateral_imbalance_percent: 12,
-        max_longitudinal_imbalance_percent: 20,
         unassigned_order_penalty_vnd: 1_000_000_000,
         late_delivery_penalty_mode: 'NONE',
         late_delivery_penalty_value: 0,
       });
-      expect(sentPayload.policy.cargo_holding_cost_vnd_per_ton_hour).toBeUndefined();
-      expect(sentPayload.policy.max_routes_per_day).toBeUndefined();
       expect(prisma.optimizationJob.update).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: 'job-1' },
@@ -759,7 +734,6 @@ describe('SettingsService & TMS DB Policy Integration', () => {
       late_delivery_penalty_mode: 'FIXED_PER_DAY',
       late_delivery_penalty_value: 80_000,
     });
-    expect(demoPayload.policy_overrides.cargo_holding_cost_vnd_per_ton_hour).toBeUndefined();
   });
 
   it.each([
@@ -775,7 +749,6 @@ describe('SettingsService & TMS DB Policy Integration', () => {
       lateDeliveryPenaltyValue: 150_000,
       fuelPricePerLiter: 23_500,
       monthlyWorkingMinutes: 10_560,
-      cargoHoldingCostVndPerTonHour: 0,
       workStartTime: '08:00',
       workEndTime: '17:00',
     };

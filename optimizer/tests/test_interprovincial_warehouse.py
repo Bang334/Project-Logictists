@@ -1512,52 +1512,6 @@ def test_order_splitting_preserves_warehouse_metadata_and_toll_matrix() -> None:
         assert part.items[0].cargo_group == "MACHINERY"
 
 
-def test_3d_weight_balance_enforcement() -> None:
-    veh = FleetVehicle(
-        id="V-BAL",
-        plate_number="29H-BAL01",
-        length_cm=600,
-        width_cm=240,
-        height_cm=220,
-        payload_limit_kg=10_000,
-        depot=_wh("WH-1", "Kho 1", 21.03, 105.85, "VN-HN", "Hà Nội"),
-        fuel_consumption_liters_per_100_km=20,
-        fixed_operating_cost_vnd=1_000_000,
-    )
-    heavy_corner_item = CargoItem(
-        id="IT-CORNER",
-        order_id="O-BAL",
-        length_cm=100,
-        width_cm=80,
-        height_cm=100,
-        weight_kg=2_000.0,
-        can_rotate=False,
-        cargo_kind="STANDARD",
-    )
-    actions = [
-        StopAction(stop_id="WH-1", sequence=1, stop_type="PICKUP", items_to_load=[heavy_corner_item]),
-        StopAction(stop_id="WH-2", sequence=2, stop_type="DELIVERY", items_to_unload=["IT-CORNER"]),
-    ]
-
-    # Default policy keeps enforce_weight_balance=False -> backward compatible pass
-    default_pol = DemoStackingPolicy(max_tiers=3, lift_clearance_cm=5.0, owner_mode="ANY_CUSTOMER")
-    res_default = validate_stop_actions(default_pol, veh, actions)
-    assert res_default.is_valid is True
-
-    # Strict weight balance policy detects off-center load at (x=0, y=0) inside 600x240 bed
-    strict_pol = DemoStackingPolicy(
-        max_tiers=3,
-        lift_clearance_cm=5.0,
-        owner_mode="ANY_CUSTOMER",
-        enforce_weight_balance=True,
-        max_lateral_imbalance_percent=10.0,
-        max_longitudinal_imbalance_percent=10.0,
-    )
-    res_strict = validate_stop_actions(strict_pol, veh, actions)
-    assert res_strict.is_valid is False
-    assert res_strict.violation_code == "WEIGHT_BALANCE_EXCEEDED"
-
-
 def test_virtual_pruning_preserves_bipartite_driver_coverage() -> None:
     wh_hn = _wh("WH-HN", "Kho HN", 21.03, 105.85, "VN-HN", "Hà Nội")
     wh_dn = _wh("WH-DN", "Kho ĐN", 16.05, 108.20, "VN-DN", "Đà Nẵng")

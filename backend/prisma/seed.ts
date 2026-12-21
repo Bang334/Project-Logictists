@@ -4,8 +4,8 @@ import { seedCentralBranchData, seedDemoDepot } from './seed-central';
 
 const prisma = new PrismaClient();
 
-// The 15,000 VND/ton-hour and 20% full-payload fuel surcharge values below
-// are demo data only. Production values must be calibrated from fuel logs and policy.
+// The 20% full-payload fuel surcharge value below is demo data only.
+// Production values must be calibrated from fuel logs and policy.
 async function main() {
   console.log('🚀 Đang khởi tạo Master Data thực tế vào Supabase PostgreSQL...');
 
@@ -15,7 +15,6 @@ async function main() {
     update: {
       fuelPricePerLiter: 23800,
       monthlyWorkingMinutes: 10560,
-      cargoHoldingCostVndPerTonHour: 15000,
     },
     create: {
       code: 'BRANCH-HAN',
@@ -27,7 +26,6 @@ async function main() {
       timezone: 'Asia/Ho_Chi_Minh',
       fuelPricePerLiter: 23800,
       monthlyWorkingMinutes: 10560,
-      cargoHoldingCostVndPerTonHour: 15000,
     },
   });
 
@@ -36,7 +34,6 @@ async function main() {
     update: {
       fuelPricePerLiter: 23500,
       monthlyWorkingMinutes: 10560,
-      cargoHoldingCostVndPerTonHour: 15000,
     },
     create: {
       code: 'BRANCH-DAD',
@@ -48,7 +45,6 @@ async function main() {
       timezone: 'Asia/Ho_Chi_Minh',
       fuelPricePerLiter: 23500,
       monthlyWorkingMinutes: 10560,
-      cargoHoldingCostVndPerTonHour: 15000,
     },
   });
 
@@ -57,7 +53,6 @@ async function main() {
     update: {
       fuelPricePerLiter: 24000,
       monthlyWorkingMinutes: 10560,
-      cargoHoldingCostVndPerTonHour: 15000,
     },
     create: {
       code: 'BRANCH-SGN',
@@ -69,7 +64,6 @@ async function main() {
       timezone: 'Asia/Ho_Chi_Minh',
       fuelPricePerLiter: 24000,
       monthlyWorkingMinutes: 10560,
-      cargoHoldingCostVndPerTonHour: 15000,
     },
   });
 

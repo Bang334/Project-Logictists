@@ -116,58 +116,6 @@ def test_inprogress_evaluator_rejects_unpicked_item_taller_than_vehicle():
     assert placed is None
 
 
-def test_validate_spatial_endpoint_uses_validate_stop_actions_weight_balance():
-    client = TestClient(app)
-    payload = {
-        'vehicle': {
-            'id': 'V1',
-            'plate_number': '51C-001',
-            'length_cm': 400.0,
-            'width_cm': 200.0,
-            'height_cm': 200.0,
-            'payload_limit_kg': 2000.0,
-        },
-        'demo_stacking': {
-            'max_tiers': 3,
-            'lift_clearance_cm': 5.0,
-            'owner_mode': 'ANY_CUSTOMER',
-            'enforce_weight_balance': True,
-            'max_lateral_imbalance_percent': 100.0,
-            'max_longitudinal_imbalance_percent': 1.0,
-        },
-        'stops': [
-            {
-                'stop_id': 'D',
-                'sequence': 1,
-                'stop_type': 'PICKUP',
-                'items_to_load': [
-                    {
-                        'id': 'I1',
-                        'order_id': 'O1',
-                        'length_cm': 50.0,
-                        'width_cm': 50.0,
-                        'height_cm': 50.0,
-                        'weight_kg': 500.0,
-                        'cargo_kind': 'FRAGILE',
-                    }
-                ],
-                'items_to_unload': [],
-            },
-            {
-                'stop_id': 'C',
-                'sequence': 2,
-                'stop_type': 'DELIVERY',
-                'items_to_load': [],
-                'items_to_unload': ['I1'],
-            },
-        ],
-    }
-    resp = client.post('/validate-spatial', json=payload)
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body['is_valid'] is False
-
-
 def test_schedule_manual_applies_start_time_of_day_sec():
     client = TestClient(app)
     payload = {

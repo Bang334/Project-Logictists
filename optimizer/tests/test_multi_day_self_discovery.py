@@ -18,9 +18,9 @@ from app.models import (
 )
 from app.multi_start import MultiStartFleetOptimizer, _estimate_hybrid_lower_bound_days
 from app.packing_rules import (
-    build_floor_balance_context,
-    score_candidate_balance_and_fragility,
-    score_candidate_balance_and_fragility_ctx,
+    build_floor_fragility_context,
+    score_candidate_fragility,
+    score_candidate_fragility_ctx,
 )
 
 
@@ -180,18 +180,18 @@ def test_alns_repair_greedy_screened_respects_deadline_and_prefers_early_days() 
     assert set(expired_missing) == {o.id for o in engine.orders}
 
 
-def test_floor_balance_context_matches_legacy_score() -> None:
+def test_floor_fragility_context_matches_legacy_score() -> None:
     placed = [
         PlacedItem(item_id="a", order_id="o1", x=0.0, y=10.0, length_cm=80.0, width_cm=60.0, height_cm=50.0, weight_kg=120.0, cargo_kind="STANDARD"),
         PlacedItem(item_id="b", order_id="o2", x=90.0, y=85.0, length_cm=70.0, width_cm=50.0, height_cm=40.0, weight_kg=40.0, cargo_kind="FRAGILE"),
     ]
     kind_map = {p.item_id: p.cargo_kind or "UNCLASSIFIED" for p in placed}
-    ctx = build_floor_balance_context(
+    ctx = build_floor_fragility_context(
         [(p.x, p.y, p.length_cm, p.width_cm, p.weight_kg, kind_map[p.item_id]) for p in placed],
         240.0,
     )
     for cand_kind, cand_weight, cy in (("STANDARD", 200.0, 82.0), ("FRAGILE", 20.0, 72.0)):
-        legacy = score_candidate_balance_and_fragility(
+        legacy = score_candidate_fragility(
             cand_x=90.0,
             cand_y=cy,
             cand_l=60.0,
@@ -203,7 +203,7 @@ def test_floor_balance_context_matches_legacy_score() -> None:
             floor_length_cm=600.0,
             floor_width_cm=240.0,
         )
-        fast = score_candidate_balance_and_fragility_ctx(
+        fast = score_candidate_fragility_ctx(
             ctx,
             cand_x=90.0,
             cand_y=cy,

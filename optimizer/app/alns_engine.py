@@ -66,7 +66,7 @@ from .models import (
     can_driver_drive_vehicle,
 )
 from .planning_objective import calendar_salary_for_span, operational_late_penalty_for_stops
-from .packing_rules import calculate_route_weight_balance_penalty_vnd, resolve_can_rotate
+from .packing_rules import resolve_can_rotate
 from .route_costing import (
     bind_request_grace_context,
     calculate_driver_cost,
@@ -78,7 +78,6 @@ from .request_preprocessor import split_infeasible_orders_across_fleet
 from .hybrid_alns.packing_checker import bounded_spatial_fallback
 from .spatial_validator import SpatialValidator
 from .stacking import (
-    enforce_spatial_weight_balance_if_needed,
     fast_validate_stacked_route,
     sync_route_stacking_unloads,
     validate_stop_actions,
@@ -1680,14 +1679,11 @@ class ALNSFleetOptimizer:
         validator_kwargs: Dict[str, Any] = {"max_search_nodes": 20_000}
         if max_time_seconds is not None:
             validator_kwargs["max_time_seconds"] = max_time_seconds
-        res = validate_stop_actions(
+        return validate_stop_actions(
             self.request.demo_stacking,
             self.vehicles[vehicle_index],
             actions,
             **validator_kwargs,
-        )
-        return enforce_spatial_weight_balance_if_needed(
-            self.request.demo_stacking, res, cost_policy=self.policy
         )
 
     @staticmethod
@@ -1714,12 +1710,10 @@ class ALNSFleetOptimizer:
                     return None
                 states.append(step.model_copy(update={"step_index": len(states) + 1}))
         audits = [trip.spatial_validation for trip in trips]
-        imbalance = [a.max_lateral_imbalance_percent for a in audits if a.max_lateral_imbalance_percent is not None]
         return SpatialValidationResult(
             is_valid=True, step_states=states, demo_stacking=audits[0].demo_stacking,
             max_weight_kg=max(a.max_weight_kg for a in audits),
             max_area_cm2=max(a.max_area_cm2 for a in audits),
-            max_lateral_imbalance_percent=max(imbalance, default=None),
         )
 
     def _economic_nodes(self) -> List[Dict[str, Any]]:
@@ -1934,16 +1928,6 @@ class ALNSFleetOptimizer:
             list(timeline.rest_breaks) if timeline is not None else (),
             getattr(self.policy, "driving_rest_policy", None),
         )
-        step_balances = [
-            st.weight_balance
-            for st in (spatial_res.step_states if spatial_res is not None else ())
-            if getattr(st, "weight_balance", None) is not None
-        ]
-        weight_balance_penalty_vnd = calculate_route_weight_balance_penalty_vnd(
-            step_balances,
-            self.policy,
-            getattr(self.request, "demo_stacking", None),
-        )
         total_driving_sec = (
             timeline.total_driving_sec
             if timeline is not None
@@ -1965,7 +1949,6 @@ class ALNSFleetOptimizer:
             driver_trip_pay_vnd=0,
             toll_cost_vnd=toll_cost_vnd,
             overnight_allowance_vnd=overnight_allowance_vnd,
-            weight_balance_penalty_vnd=weight_balance_penalty_vnd,
             total_cost_vnd=(
                 fuel_cost
                 + v.fixed_operating_cost_vnd
@@ -1973,7 +1956,6 @@ class ALNSFleetOptimizer:
                 + late_penalty
                 + toll_cost_vnd
                 + overnight_allowance_vnd
-                + weight_balance_penalty_vnd
             ),
         )
         end_location = resolve_vehicle_end_location(v, formatted_stops, order_by_id)

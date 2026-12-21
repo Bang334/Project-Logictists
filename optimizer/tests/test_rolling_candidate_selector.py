@@ -329,3 +329,40 @@ def test_oversized_oldest_hub_soft_splits_by_lane_instead_of_starving_behind_sma
     )
     chosen = {order.id for order in selected}
     assert {'hcm-dad-1', 'hcm-dad-2', 'dad-backhaul-hcm'}.issubset(chosen)
+
+
+def test_crew_selection_charges_shared_lane_and_return_once_and_checks_priority():
+    from app.rolling_crew_selection import CrewBudget, select_by_crew_work
+
+    base = comparison_request()
+    vehicle = base.vehicles[0].model_copy(update={'return_to_depot': True, 'end_depot': None,
+                                                'payload_limit_kg': 1000})
+    depot = vehicle.depot
+    other = depot.model_copy(update={'latitude': depot.latitude + 0.1, 'id': 'other'})
+    template = base.orders[0].model_copy(update={
+        'pickup_service_time_sec': 30, 'delivery_service_time_sec': 30,
+        'pickup_window_end_sec': 999999, 'delivery_window_end_sec': 999999,
+    })
+    a = _make_order(template, 'a', depot, other, ordered_at_sec=0, item_count=1)
+    b = _make_order(template, 'b', depot, other, ordered_at_sec=1, item_count=1)
+    back = _make_order(template, 'back', other, depot, ordered_at_sec=2, item_count=1)
+    heavy = _make_order(template, 'heavy', depot, other, ordered_at_sec=3, item_count=2,
+                        weight_per_item_kg=600)
+    urgent = b.model_copy(update={'pickup_window_end_sec': 7200})
+
+    def choose(orders, seconds, cap=10, required=()):
+        nodes = [0] + [node for o in orders for node in ((1, 0) if o.id == 'back' else (0, 1))]
+        matrix = [[abs(x - y) * 1000 for y in nodes] for x in nodes]
+        result = select_by_crew_work(
+            orders, set(required), [CrewBudget(0, vehicle, seconds, False, 0)], matrix,
+            {o.id: 1 + 2 * i for i, o in enumerate(orders)}, base.policy.model_copy(update={'late_delivery_penalty_mode': 'NONE'}),
+            86400, cap, 100,
+        )
+        return [o.id for o in result]
+
+    assert choose([a, b, back], 2180) == ['a', 'b', 'back']
+    assert choose([a, b, back], 2179) == ['a', 'b']
+    assert choose([a, heavy], 4060, 1) == ['heavy']
+    assert choose([a, urgent, heavy], 4060, 1) == ['b']
+    assert choose([a, urgent, heavy], 60, 1, ['a']) == ['a']
+    assert choose([a, heavy], 2059) == []

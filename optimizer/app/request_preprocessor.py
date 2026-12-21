@@ -22,10 +22,9 @@ from .models import (
     advance_past_curfews,
 )
 from .spatial_validator import SpatialValidator
-from .packing_rules import resolve_can_rotate, resolve_weight_balance_thresholds
+from .packing_rules import resolve_can_rotate
 from .stacking import (
     effective_floor_capacity_cm2,
-    enforce_spatial_weight_balance_if_needed,
     validate_stop_actions,
 )
 
@@ -774,9 +773,6 @@ class _CargoFitProbe:
         self.stacking_cache_tag = (
             request.demo_stacking.model_dump_json() if request.demo_stacking else None
         )
-        self.enforce_weight_balance, _, _ = resolve_weight_balance_thresholds(
-            request.demo_stacking, request.policy
-        )
         self.owner_matters = bool(
             request.demo_stacking is not None
             and getattr(request.demo_stacking, "owner_mode", "ANY_CUSTOMER") != "ANY_CUSTOMER"
@@ -878,20 +874,16 @@ class _CargoFitProbe:
                 items_to_unload=[item.id for item in items],
             ),
         ]
-        result = enforce_spatial_weight_balance_if_needed(
+        result = validate_stop_actions(
             self.request.demo_stacking,
-            validate_stop_actions(
-                self.request.demo_stacking,
-                vehicle,
-                stops,
-                max_search_nodes=2_500,
-                max_time_seconds=(
-                    _MAX_LAYOUT_CHECK_SECONDS
-                    if remaining is None
-                    else min(_MAX_LAYOUT_CHECK_SECONDS, remaining)
-                ),
+            vehicle,
+            stops,
+            max_search_nodes=2_500,
+            max_time_seconds=(
+                _MAX_LAYOUT_CHECK_SECONDS
+                if remaining is None
+                else min(_MAX_LAYOUT_CHECK_SECONDS, remaining)
             ),
-            cost_policy=self.request.policy,
         )
         # A search limit leaves feasibility unknown. It must neither force an
         # extra order trip nor count as a verified packing for a split bin.
@@ -912,7 +904,7 @@ class _CargoFitProbe:
             if not is_order_compatible_with_vehicle_and_warehouses(order, veh):
                 continue
             checked_geometries.add(g_key)
-            if not self.enforce_weight_balance and _quick_single_tier_shelf_fits(
+            if _quick_single_tier_shelf_fits(
                 order.items, veh, self.request.demo_stacking
             ):
                 return True

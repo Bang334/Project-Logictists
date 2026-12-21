@@ -74,11 +74,6 @@ function validateDraft(
   draft: SettingsDraftState,
 ): string | null {
   const checkOptimization = scopeType === 'COMPANY' || draft.overrides.optimization;
-  if (checkOptimization && draft.optimization.enforceWeightBalance &&
-    draft.optimization.maxLateralImbalancePercent == null &&
-    draft.optimization.maxLongitudinalImbalancePercent == null) {
-    return 'Nhập ít nhất một ngưỡng lệch tải khi bật giới hạn bắt buộc.';
-  }
   if (
     checkOptimization &&
     draft.optimization.stopMode === 'FIXED_CEILING' &&

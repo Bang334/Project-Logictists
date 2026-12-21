@@ -5,7 +5,7 @@ import { getRealtimeSocket } from '../api/realtime';
 import { useAuth } from '../context/AuthContext';
 import { HubOrder, HubOrderInput, HubReadyOrder } from '../types/hub';
 import { useHubMutation, useHubResource } from '../utils/useHubResource';
-import { isFloorRotationLocked } from '../utils/weightBalance';
+import { isFloorRotationLocked } from '../utils/packageOrientation';
 import AssignedWarehouseSelect from '../components/AssignedWarehouseSelect';
 import WarehouseSelect from '../components/WarehouseSelect';
 import CustomerSelect from '../components/CustomerSelect';

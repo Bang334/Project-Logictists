@@ -114,15 +114,7 @@ def fetch_valhalla_matrix(
 
 def _resimulate_baseline_routes(payload: dict) -> tuple[int, int]:
     """Refresh stored baseline route stop timestamps so they remain timeline-consistent."""
-    raw_req = dict(payload['request'])
-    if isinstance(raw_req.get('policy'), dict):
-        raw_policy = dict(raw_req['policy'])
-        raw_policy.pop('cargo_holding_cost_vnd_per_ton_hour', None)
-        if raw_policy.get('late_delivery_penalty_mode') == 'PERCENT_ORDER_VALUE_PER_DAY':
-            raw_policy['late_delivery_penalty_mode'] = 'NONE'
-            raw_policy['late_delivery_penalty_value'] = 0
-        raw_req['policy'] = raw_policy
-    req = FleetOptimizationRequest.model_validate({'job_id': 'rebuild-replay', **raw_req})
+    req = FleetOptimizationRequest.model_validate({'job_id': 'rebuild-replay', **payload['request']})
     vehicles_by_id = {v.id: (i, v) for i, v in enumerate(req.vehicles)}
     drivers_by_slot = {(d.source_driver_id or d.id, d.service_day_index): d for d in req.drivers}
     orders_by_id = {o.id: o for o in req.orders}

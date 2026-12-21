@@ -56,15 +56,6 @@ function resolveOptimizationSettingsFromRow(
           : fallback.planningMode,
     dispatchPreparationMinutes:
       row?.dispatchPreparationMinutes ?? fallback.dispatchPreparationMinutes,
-    enforceWeightBalance: row?.enforceWeightBalance ?? fallback.enforceWeightBalance,
-    maxLateralImbalancePercent:
-      row?.enforceWeightBalance == null
-        ? fallback.maxLateralImbalancePercent
-        : row.maxLateralImbalancePercent ?? null,
-    maxLongitudinalImbalancePercent:
-      row?.enforceWeightBalance == null
-        ? fallback.maxLongitudinalImbalancePercent
-        : row.maxLongitudinalImbalancePercent ?? null,
   };
 }
 
@@ -318,14 +309,6 @@ export function assertSettingsInvariants(params: {
   costPenalty: CostPenaltySettings;
 }): void {
   const { optimization, costPenalty } = params;
-  if (optimization.enforceWeightBalance &&
-    optimization.maxLateralImbalancePercent == null &&
-    optimization.maxLongitudinalImbalancePercent == null) {
-    throw new BadRequestException({
-      code: 'MISSING_WEIGHT_BALANCE_LIMIT',
-      message: 'Nhập ít nhất một ngưỡng lệch tải khi bật giới hạn bắt buộc',
-    });
-  }
   if (optimization.defaultSearchBudgetSeconds > optimization.maxTimeSeconds) {
     throw new BadRequestException({
       code: 'INVALID_OPTIMIZATION_BUDGET',
@@ -433,13 +416,6 @@ export function buildCompanySeedCreateData(
     earlyStopPatience: d.optimization.earlyStopPatience,
     convergencePatienceSeconds: d.optimization.convergencePatienceSeconds ?? null,
     dispatchPreparationMinutes: d.optimization.dispatchPreparationMinutes,
-    unassignedOrderPenaltyVnd: null,
-    maxRoutesPerDay: null,
-    enforceWeightBalance: d.optimization.enforceWeightBalance,
-    weightBalancePenaltyVndPerPercent: 0,
-    maxLateralImbalancePercent: d.optimization.maxLateralImbalancePercent,
-    maxLongitudinalImbalancePercent: d.optimization.maxLongitudinalImbalancePercent,
-    demoAllowOverride: true,
     overrideCostPenalty: false,
     fuelPricePerLiter: d.costPenalty.fuelPricePerLiter,
     monthlyWorkingMinutes: d.costPenalty.monthlyWorkingMinutes,

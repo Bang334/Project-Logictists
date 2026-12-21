@@ -169,10 +169,6 @@ class CostPolicy:
     demo_stacking: Optional[object] = None
     driving_rest_policy: Optional[object] = None
     toll_matrix_vnd: Optional[List[List[float]]] = None
-    weight_balance_penalty_vnd_per_percent: int = 0
-    enforce_weight_balance: bool = False
-    max_lateral_imbalance_percent: Optional[float] = None
-    max_longitudinal_imbalance_percent: Optional[float] = None
     out_of_region_order_penalty_vnd: int = 250_000
     calendar_work_minutes_by_day: Dict[int, float] = field(default_factory=dict)
     calendar_payroll_by_span: Dict[int, int] = field(default_factory=dict)
@@ -222,7 +218,6 @@ class RouteCostBreakdown:
     late_delivery_penalty_vnd: int = 0
     toll_cost_vnd: int = 0
     overnight_allowance_vnd: int = 0
-    weight_balance_penalty_vnd: int = 0
     total_cost_vnd: int = 0
 
 

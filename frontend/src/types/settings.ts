@@ -29,9 +29,6 @@ export interface OptimizationSettings {
   hybridSeedCount: number;
   planningMode?: OptimizationPlanningMode;
   dispatchPreparationMinutes: number;
-  enforceWeightBalance?: boolean;
-  maxLateralImbalancePercent?: number | null;
-  maxLongitudinalImbalancePercent?: number | null;
 }
 
 export interface CostPenaltySettings {
@@ -191,12 +188,8 @@ export const SETTING_FIELD_LABELS: Record<string, string> = {
   'optimization.earlyStopPatience': 'Ngưỡng dừng sớm',
   'optimization.convergencePatienceSeconds': 'Trần dừng sớm pha ALNS (giây)',
   'optimization.dispatchPreparationMinutes': 'Thời gian chuẩn bị trước khi xuất phát (phút)',
-  'optimization.unassignedOrderPenaltyVnd': 'Phạt đơn không xếp được (VNĐ)',
-  'optimization.maxRoutesPerDay': 'Giới hạn số chuyến / ngày',
-  'optimization.demoAllowOverride': 'Cho phép ghi đè trong màn hình Demo',
   'costPenalty.fuelPricePerLiter': 'Giá nhiên liệu (VNĐ/lít)',
   'costPenalty.monthlyWorkingMinutes': 'Số phút làm việc / tháng',
-  'costPenalty.cargoHoldingCostVndPerTonHour': 'Phí lưu kho trên xe (VNĐ/tấn·giờ)',
   'costPenalty.workStartTime': 'Giờ bắt đầu ca',
   'costPenalty.workEndTime': 'Giờ kết thúc ca',
   'costPenalty.deliveryGraceDays': 'Số ngày ân hạn giao hàng',

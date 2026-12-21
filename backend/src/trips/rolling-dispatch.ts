@@ -374,6 +374,107 @@ type OrderGroupEntry = {
   pointKeys: string[];
 };
 
+type CrewBudget = { seconds: number; overnight: boolean };
+
+// Estimate a departure wave. The optimizer still owns the detailed route,
+// crew, package splits, driving breaks and 3D checks.
+function selectByCrewWork(
+  entries: OrderGroupEntry[], groups: Map<string, Order[]>, budgets: Map<Vehicle, CrewBudget>,
+  matrix: RollingRoadMatrix, options: RollingDispatchSizingOptions, limits: FleetScaledRollingCaps,
+  coordinates: Set<string>,
+): string[] {
+  type Leg = { from: string; to: string; kg: number; volume: number; emptyReturn?: boolean };
+  const radius = options.hubClusterRadiusSec ?? DEFAULT_HUB_RADIUS_SEC;
+  const crews = Array.from(budgets, ([vehicle, budget]) => ({
+    vehicle, ...budget, handlingLeft: budget.seconds, depot: coordinateKey(vehicle.depot), legs: [] as Leg[],
+  }));
+  const accepted = new Set<string>();
+  let packages = 0;
+  const maximumWeight = Math.max(...crews.map(c => c.vehicle.payload_limit_kg));
+  const maximumVolume = Math.max(...crews.map(c => volumeCm3(c.vehicle)));
+  const work = entries.map(entry => {
+    const parts = groups.get(entry.id)!;
+    const volume = parts.reduce((sum, part) => sum + (part.items ?? []).reduce((v, it) => v + volumeCm3(it), 0), 0);
+    const handling = Math.max(60, parts.reduce((sum, part) =>
+      sum + part.pickup_service_time_sec + part.delivery_service_time_sec, 0));
+    const needsSplit = entry.weightKg > maximumWeight || (maximumVolume > 0 && volume > maximumVolume);
+    return { entry, parts, volume, handling, needsSplit };
+  });
+  const age = (entry: OrderGroupEntry) => entry.orderedAtSec === undefined
+    ? Math.floor(entry.rankIndex / AGE_BUCKET_SIZE) : Math.floor(entry.orderedAtSec / AGE_PRIORITY_BUCKET_SEC);
+  work.sort((a, b) => Number(b.entry.isRequired) - Number(a.entry.isRequired)
+    || Number(b.entry.isUrgent) - Number(a.entry.isUrgent)
+    || age(a.entry) - age(b.entry) || Number(b.needsSplit) - Number(a.needsSplit)
+    || a.entry.rankIndex - b.entry.rankIndex);
+
+  for (const { entry, parts, volume, handling } of work) {
+    if (accepted.size >= limits.orderCap) break;
+    const extra = new Set(entry.pointKeys.filter(key => !coordinates.has(key)));
+    if (packages + entry.packages > limits.packageCap || coordinates.size + extra.size > limits.matrixPointCap) {
+      if (entry.isRequired) break;
+      continue;
+    }
+    const { pickupKey: from, deliveryKey: to, weightKg: kg } = entry;
+    const direct = lookupRoadDurationSec(matrix, from, to);
+    const choices = crews.flatMap(crew => {
+      const { vehicle, depot } = crew;
+      if (!parts.every(part => isOrderCompatibleWithVehicle(part, vehicle))) return [];
+      const capacity = volumeCm3(vehicle);
+      const fits = (leg: Leg) => leg.from === from &&
+        leg.kg + kg <= vehicle.payload_limit_kg && (!capacity || leg.volume + volume <= capacity);
+      let shared = crew.legs.find(leg => leg.to === to && fits(leg));
+      const approach = lookupRoadDurationSec(matrix, depot, from);
+      const back = vehicle.return_to_depot === false ? 0 :
+        lookupRoadDurationSec(matrix, to, vehicle.end_depot ? coordinateKey(vehicle.end_depot) : depot);
+      if (approach === null || direct === null || back === null) return [];
+      const loads = Math.max(1, Math.ceil(kg / vehicle.payload_limit_kg), capacity ? Math.ceil(volume / capacity) : 1);
+      let detour = 0;
+      if (!shared) {
+        const empty = crew.legs.find(leg => leg.emptyReturn && fits(leg));
+        const original = empty && lookupRoadDurationSec(matrix, from, empty.to);
+        if (empty && original != null && direct + back - original <= radius) {
+          shared = empty;
+          detour = Math.max(0, direct + back - original);
+        }
+      }
+      const cost = handling + (shared ? detour : (approach + direct + back) * loads);
+      return [{ crew, shared, cost, approach, loads }];
+    });
+    // Allow an overnight departure to finish later, but don't send a distant
+    // idle crew past a closer depot just to fill the current candidate list.
+    const nearest = choices.reduce((best, c) => Math.min(best, c.approach), Infinity);
+    const best = choices.filter(c => {
+      if (c.crew.handlingLeft < handling) return false;
+      if (c.shared) return c.crew.overnight || c.crew.seconds >= c.cost;
+      if (c.approach > nearest + radius) return false;
+      return c.crew.seconds >= c.cost || (c.crew.overnight && c.crew.seconds >= c.approach + handling);
+    })
+      .sort((a, b) => Number(!!b.shared) - Number(!!a.shared) ||
+        a.cost - b.cost || b.crew.seconds - a.crew.seconds)[0];
+    if (!best && !entry.isRequired && !entry.isUrgent) continue;
+    if (best) {
+      const { crew, shared, cost, loads } = best;
+      crew.seconds -= cost;
+      crew.handlingLeft -= handling;
+      if (shared) {
+        shared.emptyReturn = false;
+        shared.to = to;
+        shared.kg += kg;
+        shared.volume += volume;
+      } else if (loads === 1) {
+        crew.legs.push({ from, to, kg, volume });
+        if (crew.vehicle.return_to_depot !== false && !crew.vehicle.end_depot && to !== crew.depot) {
+          crew.legs.push({ from: to, to: crew.depot, kg: 0, volume: 0, emptyReturn: true });
+        }
+      }
+    }
+    accepted.add(entry.id);
+    packages += entry.packages;
+    for (const key of extra) coordinates.add(key);
+  }
+  return entries.filter(e => accepted.has(e.id)).map(e => e.id);
+}
+
 export function sizeRollingDispatch(
   orders: readonly Order[],
   vehicles: readonly Vehicle[],
@@ -387,6 +488,7 @@ export function sizeRollingDispatch(
   })).sort((a, b) => a.matches.length - b.matches.length);
   const usedDrivers = new Set<Driver>();
   const matchedVehicles: Vehicle[] = [];
+  const crewBudgets = new Map<Vehicle, CrewBudget>();
   let crewSeconds = 0;
   const shiftEndSec = options.shiftEndSec;
   const maxDailyDrivingSec = options.maxDailyDrivingSec ?? 36_000;
@@ -397,6 +499,7 @@ export function sizeRollingDispatch(
     if (!driver) continue;
     usedDrivers.add(driver);
     matchedVehicles.push(vehicle);
+    const previousSeconds = crewSeconds;
     const availEnd = Math.min(driver.available_end_sec, vehicle.available_end_sec);
     const windowSec = Math.max(0, availEnd - vehicle.available_start_sec);
     if (shiftEndSec !== undefined) {
@@ -413,6 +516,10 @@ export function sizeRollingDispatch(
     } else {
       crewSeconds += windowSec;
     }
+    if (crewSeconds > previousSeconds) crewBudgets.set(vehicle, {
+      seconds: crewSeconds - previousSeconds,
+      overnight: Boolean(driver.allows_overnight && shiftEndSec !== undefined && availEnd > shiftEndSec),
+    });
   }
 
   if (!matchedVehicles.length) return { estimatedOrderCount: 0, orderIds: [] };
@@ -555,10 +662,12 @@ export function sizeRollingDispatch(
   const small = automatic && entries.length <= 30 && totalEntryPackages <= 151;
   const searchProfile: RollingSearchProfile | undefined = small && matchedVehicles.length === 3
     ? 'SMALL_THREE' : small && matchedVehicles.length === 4 ? 'SMALL_FOUR' : undefined;
-  const { orderCap, packageCap, matrixPointCap } = computeFleetScaledRollingCaps({
+  const useCrewWork = automatic && options.candidateMultiplier === undefined && options.roadMatrix &&
+    options.shiftEndSec !== undefined && options.nextDispatchSec !== undefined;
+  const limits = computeFleetScaledRollingCaps({
     matchedCrewCount: matchedVehicles.length,
-    estimatedOrderCount,
-    candidateMultiplier: options.candidateMultiplier ??
+    estimatedOrderCount: useCrewWork ? entries.length : estimatedOrderCount,
+    candidateMultiplier: useCrewWork ? 1 : options.candidateMultiplier ??
       (automatic && searchProfile !== 'SMALL_THREE'
         ? CONVERGENCE_CANDIDATE_MULTIPLIER : ROLLING_CANDIDATE_MULTIPLIER),
     requiredOrderCount: requiredOrderIds.size,
@@ -566,9 +675,15 @@ export function sizeRollingDispatch(
     explicitMaxPackages: options.maxPackages,
     routingProvider: options.routingProvider,
   });
+  const { orderCap, packageCap, matrixPointCap } = limits;
   const coordinates = new Set(vehicles.flatMap(vehicle => [
     coordinateKey(vehicle.depot), ...(vehicle.end_depot ? [coordinateKey(vehicle.end_depot)] : []),
   ]));
+  if (useCrewWork && options.roadMatrix) {
+    if (!crewBudgets.size) return { estimatedOrderCount: 0, orderIds: [] };
+    const orderIds = selectByCrewWork(entries, byOrder, crewBudgets, options.roadMatrix, options, limits, coordinates);
+    return { estimatedOrderCount: orderIds.length, orderIds, ...(searchProfile ? { searchProfile } : {}) };
+  }
 
   const baseCoordinates = new Set(coordinates);
   const hubRadiusKm = options.hubClusterRadiusKm ?? DEFAULT_HUB_CLUSTER_RADIUS_KM;

@@ -41,7 +41,6 @@ function estimateOptimizerTrip(cost: OptimizedRouteResult['cost'] | undefined) {
       modelAdjustments: {
         CARGO_HOLDING: validCost(cost.cargo_holding_cost_vnd) ? cost.cargo_holding_cost_vnd : null,
         LATE_DELIVERY: validCost(cost.late_delivery_penalty_vnd) ? cost.late_delivery_penalty_vnd : null,
-        WEIGHT_BALANCE: validCost(cost.weight_balance_penalty_vnd) ? cost.weight_balance_penalty_vnd : null,
       },
     },
   };

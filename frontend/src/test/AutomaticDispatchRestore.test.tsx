@@ -234,6 +234,15 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(tripsApi.applyAutomaticOptimization).not.toHaveBeenCalled();
   });
 
+  it('opens lk200 in the rolling file demo without running operational dispatch', async () => {
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(null));
+    render(<App><AutomaticDispatchPage /></App>);
+    fireEvent.mouseDown(await screen.findByRole('combobox', { name: 'Chọn chi nhánh điều phối tự động' }));
+    fireEvent.click(await screen.findByText('Bộ liên kho 200 đơn · 38 kho · 24 xe và 24 tài xế'));
+    expect(await screen.findByText('Demo file lk200 của admin-1')).toBeInTheDocument();
+    expect(tripsApi.runAutomaticOptimization).not.toHaveBeenCalled();
+  });
+
   it('opens the new rolling 500-order 20-warehouse 30-crew dataset from the scope dropdown without touching operational data', async () => {
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(null));
     render(<App><AutomaticDispatchPage /></App>);

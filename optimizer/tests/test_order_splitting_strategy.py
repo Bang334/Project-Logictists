@@ -17,7 +17,7 @@ def _build_split_request(
     *,
     vehicle_specs: list[tuple[str, float, float, float, float]],
     item_specs: list[tuple[str, float, float, float, float]],
-    enforce_weight_balance: bool = False,
+    allowed_orientations: list[str] | None = None,
     duplicate_orders: int = 1,
 ) -> FleetOptimizationRequest:
     depot = LocationPoint(id="depot", name="Kho Trung Tam", latitude=10.8, longitude=106.6)
@@ -67,6 +67,7 @@ def _build_split_request(
                 width_cm=w_cm,
                 height_cm=h_cm,
                 weight_kg=kg,
+                allowed_orientations=allowed_orientations,
             )
             for iid, kg, l_cm, w_cm, h_cm in item_specs
         ]
@@ -97,7 +98,6 @@ def _build_split_request(
         policy=CostPolicy(
             fuel_price_per_liter_vnd=22_000,
             monthly_working_minutes=12_480,
-            enforce_weight_balance=enforce_weight_balance,
         ),
         distance_matrix_meters=[[0.0 if i == j else 25_000.0 for j in range(n_nodes)] for i in range(n_nodes)],
         duration_matrix_seconds=[[0.0 if i == j else 1_800.0 for j in range(n_nodes)] for i in range(n_nodes)],
@@ -204,7 +204,7 @@ def test_tight_combo_falls_back_gracefully_when_discrete_item_weights_require_la
 
 
 def test_fit_cache_shares_results_across_identical_orders_with_distinct_ids(monkeypatch):
-    # With enforce_weight_balance=True, shelf fast-path is disabled so validate_stop_actions runs;
+    # Explicit allowed_orientations bypasses shelf fast-path so validate_stop_actions runs;
     # 30 identical orders with different order_id/customer_id must reuse fit_cache and call validator only ONCE!
     req = _build_split_request(
         vehicle_specs=[
@@ -216,7 +216,7 @@ def test_fit_cache_shares_results_across_identical_orders_with_distinct_ids(monk
             ("p2", 500, 100, 100, 70),
             ("p3", 500, 100, 100, 70),
         ],
-        enforce_weight_balance=True,
+        allowed_orientations=["LWH", "WLH"],
         duplicate_orders=30,
     )
 

@@ -536,7 +536,7 @@ describe('assertFleetOptimizationBatchResult', () => {
     ).toThrow('chưa được sắp xếp theo objective tăng dần');
   });
 
-  it('validates Part A weight_balance, max_lateral_imbalance_percent, and placement handling fields', () => {
+  it('validates Part A cargo handling fields', () => {
     const result = validResult();
     const placed: Record<string, unknown> = {
       item_id: 'pkg-1',
@@ -564,47 +564,14 @@ describe('assertFleetOptimizationBatchResult', () => {
       area_utilization_percent: 30,
       is_valid: true,
       package_access_paths: [],
-      weight_balance: {
-        total_weight_kg: 100,
-        cg_x_cm: 120,
-        cg_y_cm: 95,
-        cg_x_percent: 40,
-        cg_y_percent: 47.5,
-        lateral_offset_cm: -5,
-        longitudinal_offset_cm: -30,
-        lateral_imbalance_percent: 5,
-        longitudinal_imbalance_percent: 20,
-        left_weight_kg: 52.5,
-        right_weight_kg: 47.5,
-        front_weight_kg: 60,
-        rear_weight_kg: 40,
-        status: 'BALANCED',
-      },
     };
-    (result.routes[0].spatial_validation as Record<string, unknown>).max_lateral_imbalance_percent = 5;
     (result.routes[0].spatial_validation.step_states as Array<Record<string, unknown>>) = [step];
 
     expect(() => assertFleetOptimizationResult(result)).not.toThrow();
 
-    (step.weight_balance as Record<string, unknown>).status = 'UNKNOWN_STATUS';
-    expect(() => assertFleetOptimizationResult(result)).toThrow('weight_balance.status');
-
-    (step.weight_balance as Record<string, unknown>).status = 'BALANCED';
     placed.cargo_kind = 'INVALID_KIND';
     expect(() => assertFleetOptimizationResult(result)).toThrow('cargo_kind');
   });
-});
-
-it('accepts an explicitly unknown lateral imbalance from the Python contract', () => {
-  const result = validResult();
-  Object.assign(result.routes[0].spatial_validation, { max_lateral_imbalance_percent: null });
-  expect(() => assertFleetOptimizationResult(result)).not.toThrow();
-});
-
-it.each([-1, NaN, Infinity, 'unknown'])('rejects invalid lateral imbalance %s', value => {
-  const result = validResult();
-  Object.assign(result.routes[0].spatial_validation, { max_lateral_imbalance_percent: value });
-  expect(() => assertFleetOptimizationResult(result)).toThrow('max_lateral_imbalance_percent');
 });
 
 it('accepts null when the optimizer omitted optional benchmark calculation', () => {

@@ -12,6 +12,16 @@ Khung 22:00–06:00 là thời gian ngủ bắt buộc theo cấu hình demo, á
 
 Trong khoảng chờ tại kho, phần trùng giờ ngủ được ghi nhận là nghỉ đêm, phần còn lại mới là chờ. Không dịch giấc ngủ sang 21:15–05:15 để giao lúc 05:15. Khi tính ngày tiếp theo từ lịch cũ, hệ thống giữ các thao tác đã chạy, điểm xe đang đi tới và vị trí kiện đang chở. Nếu một thao tác tương lai rơi vào giờ ngủ, hệ thống tính lại giờ từ điểm đó và dùng lịch đã chỉnh làm đầu vào cho ALNS. Ảnh chụp gốc được giữ nguyên. Nếu phần đã chạy hoặc bàn giao trung chuyển đã chốt vi phạm khung ngủ, hoặc không còn cửa sổ hợp lệ sau khi dời giờ, lượt tính báo lỗi cụ thể.
 
+### Đơn phát sinh khi tiếp tục một đợt điều phối liên kho
+
+Mốc nhận đơn là thời điểm tạo lượt tối ưu ngày 1 (`OptimizationJob.createdAt`). Khi mở ngày 2, bấm **Cập nhật đơn mới** hoặc bắt đầu tính ngày 2, hệ thống đọc các đơn tạo sau mốc này trong phạm vi đã cấp quyền. Chỉ lấy đơn liên kho đủ điều kiện điều phối, loại các mã định danh đã có trong dữ liệu ngày 1 và tính lại ma trận đường bộ. Đơn mới vào danh sách chờ cùng đơn cũ, vẫn chịu giới hạn chọn đơn và kiểm tra lịch, tải, xếp dỡ. Không thay đổi chuyến đã khóa. Lượt đang chạy dùng dữ liệu tại thời điểm bắt đầu. Bộ demo từ file vẫn dùng đơn mô phỏng.
+
+### Chọn đơn theo cặp xe và tài xế, cập nhật 21/12/2026
+
+Khi tự hội tụ và không đặt thời gian tìm kiếm cố định, demo cuốn chiếu dùng cùng cách chọn đơn với `selectByCrewWork` của điều phối tự động. Quy tắc này thay các hệ số ×4 và ×3 trong những ghi chú cũ bên dưới. Mỗi cặp xe và tài xế có quỹ thời gian riêng. Với chuyến được phép qua đêm, ước lượng có thể mở rộng tới 1,7 lần thời gian lái trong ngày theo chính sách, có xét giờ còn lại trong tuần. Lịch thực tế vẫn phải qua kiểm tra giờ lái và nghỉ.
+
+Xét đơn bắt buộc, đơn khẩn rồi đến nhóm chờ lâu. Trong cùng nhóm hai giờ, ưu tiên đơn cần tách do khối lượng hoặc thể tích. Ước tính giờ chạy và bốc dỡ, ghép đơn cùng cặp kho nếu còn tải và thể tích, xét chiều về nếu đi vòng thêm tối đa 75 phút. Đơn chưa chọn tiếp tục chờ. Từ ngày 2, các phương án dùng chung tập chờ đã chọn. Nếu chỉ có chuyến đang chạy, bộ chèn đơn kiểm tra phần lịch còn điều chỉnh được. Chế độ đặt thời gian cố định giữ cách chọn theo giới hạn tìm kiếm. Nút **Tối ưu tất cả** vẫn xét toàn bộ.
+
 ### Demo lịch tài xế từ ngày 2, cập nhật 19/12/2026
 
 Từ ngày 2, chọn ứng viên một lần trước khi ghép chuyến. Trần bằng ba lần năng lực ước tính của ngày, bao gồm các đơn cũ phải bảo toàn trong đợt. Khi có đơn cũ mở lại, dùng số đơn bắt buộc làm ước tính theo quy tắc ngày 17/12. Ví dụ với 73 đơn mở lại và 258 đơn chờ, xét 219 đơn gồm 73 đơn cũ và 146 đơn chờ. 112 đơn còn lại tiếp tục chờ. Bước chèn cuối không lấy thêm đơn ngoài tập đã chọn.
@@ -77,6 +87,12 @@ Giới hạn 151 kiện lấy theo mẫu lớn hơn trong [đối chiếu 30 đ�
 - Backend truyền `week_start_sec` là số giây từ gốc thời gian kế hoạch tới 00:00 thứ Hai đầu tuần chứa gốc. Nếu gốc nằm giữa tuần thì giá trị âm. Bộ giải có thể suy ra mốc từ các ca liên tiếp có `calendar_week_index` đổi tuần trong dữ liệu cũ. Nếu dữ liệu cũ thiếu cả hai thông tin thì ngày 0 được coi là thứ Hai.
 
 ## Quy tắc điều phối cuốn chiếu đã chốt ngày 05/12/2026
+
+**Cập nhật 20/12/2026 — Chọn ứng viên theo từng kíp xe.** Khi chạy hội tụ tự động có ma trận thời gian đường bộ, giờ kết ca và mốc điều phối tiếp theo, bộ chọn dùng quỹ giờ của từng cặp xe và tài xế tương thích. Mỗi đơn gốc được xét cùng tất cả các phần. Ưu tiên đơn bắt buộc, đơn khẩn rồi nhóm tuổi đơn. Trong cùng nhóm tuổi, xét đơn vượt tải hoặc vượt thể tích xe lớn nhất trước. Giới hạn số kiện và điểm ma trận vẫn áp dụng.
+
+Đơn cùng cặp kho có thể dùng chung chặng khi ước tính còn tải và thể tích. Đơn xuất phát từ kho vừa giao có thể tận dụng chiều về nếu thời gian đi vòng nằm trong bán kính thời gian gom kho. Từng đơn vẫn tiêu tốn thời gian phục vụ. Kíp được phép qua đêm có thể bắt đầu chuyến dài khi còn đủ giờ đến kho lấy và phục vụ. Các ước tính này chỉ chọn đầu vào. Optimizer tiếp tục kiểm tra lịch, nghỉ, xếp dỡ 3D, tách kiện và chi phí. Số ứng viên khác số đơn dự kiến giao xong trong ngày.
+
+Chế độ có ngân sách thời gian cố định, cấu hình hệ số tường minh hoặc thiếu dữ liệu ma trận hay mốc ca vẫn dùng cách ước tính theo tổng công việc của đội xe.
 
 **20/12/2026 — Đơn quá thể tích ở vòng ALNS đầu.** Savings được phép trả phương án thiếu đơn. Khi chuyển sang ALNS, tổng số đơn vẫn gồm các đơn chờ tách. Với ca 112 đơn, lần sửa đầu phải xếp đủ 112 đơn gốc. Nếu có đơn vượt thể tích thùng lớn nhất, các lượt tìm kiếm thử chia theo kiện với số phần khác nhau, ưu tiên chèn vào chặng xe trống rồi xét chặng còn đủ chỗ. Khi cần gỡ đơn lân cận để chèn lại, ngưỡng ba đơn còn thiếu tính theo đơn gốc.
 
@@ -157,6 +173,8 @@ Phạm vi hiện hỗ trợ cụm điểm giao ngay sau điểm khóa, tới tr�
 Khi có kết quả cuốn chiếu, nút **Tối ưu theo đợt** đổi thành **Demo tối ưu ngày 2**. Nút này mở màn demo với lịch ngày 1 lấy từ phương án đang xem. Bấm **Tối ưu ngày 2** trong demo mới chạy bộ giải cho tồn đơn và ca xe, tài xế đã được chụp khi chạy lượt gốc. Chọn một chuyến trong lịch để xem bản đồ và sơ đồ xếp dỡ 3D khi đủ dữ liệu. Áp dụng lịch ngày tiếp theo chỉ cập nhật phiên mô phỏng. Lượt cũ chưa ghi snapshot tiếp nối hoặc phương án có thay đổi đoạn còn lại của chuyến đang chạy cần một lượt tối ưu mới đủ dữ liệu trước khi có thể mô phỏng.
 
 Nút **Demo đơn mới** ở ngày 2 hiển thị 10 đơn phát sinh mẫu. Mỗi đơn có từ 3 đến 7 kiện, gồm thùng đế rộng, kiện dài hẹp và hộp nhỏ nhẹ có thể xếp lên tầng trên khi đủ tải đỉnh và lối thao tác. Bấm **Thêm 10 đơn** để đưa cả lô vào hàng chờ của phiên. Mẫu dùng các điểm nhận và giao từ snapshot với mã đơn, mã kiện riêng. Bộ giải xét đủ 10 ứng viên này cùng các đơn chờ được chọn và phần lịch cũ còn sửa được. Đơn mẫu chưa có tuyến hợp lệ vẫn nằm trong danh sách chờ của đề xuất.
+
+Hệ thống tìm cặp kho có sẵn trong dữ liệu gốc theo thứ tự xe ghé trong phần lịch chưa khóa của ca ngày 2, bỏ qua chuyến có trung chuyển. Ưu tiên hai kho liên tiếp và phân bổ mẫu trên nhiều chuyến. Khi xe quay lại kho đã ghé, hệ thống xét chặng liền kề nếu xe có lấy thêm hàng tại kho vừa rời. Trong các chặng tương đương, ưu tiên chiều về rồi đến chặng chở ít kiện. Nếu thiếu cặp kho thì dùng lại các cặp phù hợp, nếu không tìm thấy cặp nào thì dùng mẫu theo thứ tự đơn gốc. Bộ giải vẫn quyết định xe, tài xế và cách xếp hàng.
 
 Trong **Điều phối tự động**, khi chưa có phương án cuốn chiếu hợp lệ, nút **Xem demo lịch tài xế** cạnh **Tối ưu theo đợt** mở phiên demo dùng dữ liệu mẫu và lưu tiến độ mô phỏng riêng. Bấm **Quay lại điều phối** để trở về phạm vi và phương án đang xem. Chọn **Tối ưu ngày 1** để xếp đơn trong năng lực ca khởi hành đầu tiên. Bộ phát lại 267 đơn và 1.993 kiện dùng `deploy_267_orders.json`; tệp `schedule_demo_267_replay.json.gz` cung cấp ma trận Valhalla và cấu hình xe, tài xế, ca làm của bộ này. Demo ước lượng tập ứng viên từ giờ làm còn lại của các cặp xe–tài xế và thời gian di chuyển, xử lý hàng. Bộ giải trả tối đa ba phương án đã kiểm tra đủ kiện của từng đơn được phân và bố trí xếp dỡ.
 

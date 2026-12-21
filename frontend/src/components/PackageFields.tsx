@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Button, Card, Checkbox, Col, Form, Input, InputNumber, Row, Select, Space, Typography } from 'antd';
 import type { OrderLineInput, PackageInput } from '../types/orders';
 import { cargoKindLabels } from '../types/orders';
-import { isFloorRotationLocked } from '../utils/weightBalance';
+import { isFloorRotationLocked } from '../utils/packageOrientation';
 export const blankPackage = () => ({ lengthMm: undefined, widthMm: undefined, heightMm: undefined, weightG: undefined, cargoKind: 'STANDARD' as const, allowUpperTier: true, noTopLoadRequested: false });
 const required = [{ required: true, message: 'Vui lòng nhập trường này' }];
 export default function PackageFields({ index, maxPackages = 500 }: { index: number; maxPackages?: number }) {

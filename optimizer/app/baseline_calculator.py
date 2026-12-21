@@ -39,7 +39,7 @@ from .models import (
     advance_past_curfews,
     can_driver_drive_vehicle,
 )
-from .packing_rules import resolve_can_rotate, resolve_weight_balance_thresholds
+from .packing_rules import resolve_can_rotate
 from .planning_objective import (
     calendar_salary_for_span,
     operational_late_penalty_for_stops,
@@ -49,7 +49,6 @@ from .route_costing import bind_request_grace_context, build_route_cost_breakdow
 from .spatial_validator import SpatialValidator
 from .stacking import (
     effective_floor_capacity_cm2,
-    enforce_spatial_weight_balance_if_needed,
     sync_route_stacking_unloads,
     validate_stop_actions,
 )
@@ -378,21 +377,13 @@ class BaselineCostCalculator:
                 )
             )
             if needs_recheck:
-                enforce_wb, _, _ = resolve_weight_balance_thresholds(
-                    self.request.demo_stacking, self.request.policy
-                )
-                raw_spatial = validate_stop_actions(
+                self._spatial_cache[cache_key] = validate_stop_actions(
                     self.request.demo_stacking,
                     vehicle,
                     actions,
                     max_search_nodes=spatial_max_search_nodes,
                     max_time_seconds=time_limit,
-                    skip_unequal_if_equal_valid=not enforce_wb,
-                )
-                self._spatial_cache[cache_key] = enforce_spatial_weight_balance_if_needed(
-                    self.request.demo_stacking,
-                    raw_spatial,
-                    cost_policy=self.request.policy,
+                    skip_unequal_if_equal_valid=True,
                 )
                 self._spatial_cache_budget[cache_key] = (
                     float(time_limit) if time_limit is not None else float("inf"),
@@ -440,15 +431,6 @@ class BaselineCostCalculator:
         self, route: _EvaluatedRoute, driver: DriverOption,
         start_node_index: int, return_to_depot: bool,
     ) -> RouteCostBreakdown:
-        step_balances = [
-            st.weight_balance
-            for st in (
-                route.spatial_validation.step_states
-                if route.spatial_validation is not None
-                else ()
-            )
-            if getattr(st, "weight_balance", None) is not None
-        ]
         return build_route_cost_breakdown(
             self.request,
             self.nodes,
@@ -461,7 +443,6 @@ class BaselineCostCalculator:
             start_node_index=start_node_index,
             return_to_depot=return_to_depot,
             rest_breaks=route.rest_breaks,
-            step_balances=step_balances,
         )
 
     def _unavailable_direct(self, reason: str) -> BenchmarkMetric:

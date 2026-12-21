@@ -1,4 +1,4 @@
-import { choices, ensure, integer, list, object, text, unique } from "../../hub-live/checks";
+import { ensure, integer, list, object, text, unique } from "../../hub-live/checks";
 import type { Vector } from "./geometry";
 import type { PlannedPlacement } from "./model";
 
@@ -8,27 +8,6 @@ export type PublishedPath = {
   pointsMm: readonly Vector[];
   blockerPackageIds: readonly string[];
 };
-
-const statuses = ["EMPTY", "BALANCED", "MODERATE", "IMBALANCED"] as const;
-const bounded = (value: unknown, limit: number) => {
-  if (value == null || typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > limit) return null;
-  return value;
-};
-
-export function readWeightBalance(value: unknown, vehicleMm: Vector) {
-  try {
-    const row = object(value);
-    return {
-      status: choices(row.status, statuses), cgXMm: bounded(row.cgXMm, vehicleMm[0]),
-      cgYMm: bounded(row.cgYMm, vehicleMm[1]), totalWeightKg: bounded(row.totalWeightKg, Number.MAX_SAFE_INTEGER),
-      lateralImbalancePercent: bounded(row.lateralImbalancePercent, 100),
-      longitudinalImbalancePercent: bounded(row.longitudinalImbalancePercent, 100),
-    };
-  } catch {
-    return null;
-  }
-}
-export type WeightBalance = NonNullable<ReturnType<typeof readWeightBalance>>;
 
 function readPath(value: unknown, placements: ReadonlyMap<string, PlannedPlacement>, vehicleMm: Vector): PublishedPath {
   const row = object(value);

@@ -38,7 +38,6 @@ from ..planning_objective import (
     has_daily_resource_slots_for_fleet,
     resolve_operational_late_daily_weight_vnd,
 )
-from ..packing_rules import resolve_weight_balance_thresholds
 from ..models import (
     advance_past_curfews,
     materialize_road_matrix,
@@ -5241,51 +5240,42 @@ class HybridALNSSolver:
         )
         if self.has_verified_plan and self.initial_solution is not None:
             demo_stacking = getattr(self.policy, "demo_stacking", None)
-            enforce_wb, max_lat_wb, max_lon_wb = resolve_weight_balance_thresholds(
-                demo_stacking, self.policy
-            )
-            wb_rate = int(getattr(self.policy, "weight_balance_penalty_vnd_per_percent", 0) or 0)
-            if not enforce_wb and wb_rate == 0:
-                stacking_key = (
-                    None
-                    if demo_stacking is None
-                    else (
-                        demo_stacking.max_tiers,
-                        demo_stacking.lift_clearance_cm,
-                        demo_stacking.owner_mode,
-                        getattr(demo_stacking, "max_top_load_percent", 30),
-                    )
+            stacking_key = (
+                None
+                if demo_stacking is None
+                else (
+                    demo_stacking.max_tiers,
+                    demo_stacking.lift_clearance_cm,
+                    demo_stacking.owner_mode,
+                    getattr(demo_stacking, "max_top_load_percent", 30),
                 )
-                for r in self.initial_solution.routes:
-                    if not r.stops:
-                        continue
-                    rv = r.vehicle
-                    stops_sig = tuple(
-                        (
-                            st.stop_type,
-                            st.order_id or "",
-                            tuple(st.items_loaded),
-                            tuple(st.items_unloaded),
-                        )
-                        for st in r.stops
+            )
+            for r in self.initial_solution.routes:
+                if not r.stops:
+                    continue
+                rv = r.vehicle
+                stops_sig = tuple(
+                    (
+                        st.stop_type,
+                        st.order_id or "",
+                        tuple(st.items_loaded),
+                        tuple(st.items_unloaded),
                     )
-                    for als in (True, False):
-                        pk = (
-                            float(rv.length_cm),
-                            float(rv.width_cm),
-                            float(rv.height_cm),
-                            float(rv.payload_limit_kg),
-                            rv.door_position,
-                            getattr(rv, "door_width_cm", None),
-                            stacking_key,
-                            enforce_wb,
-                            max_lat_wb,
-                            max_lon_wb,
-                            wb_rate,
-                            als,
-                            stops_sig,
-                        )
-                        self._packing_cache[pk] = (True, "", 0)
+                    for st in r.stops
+                )
+                for als in (True, False):
+                    pk = (
+                        float(rv.length_cm),
+                        float(rv.width_cm),
+                        float(rv.height_cm),
+                        float(rv.payload_limit_kg),
+                        rv.door_position,
+                        getattr(rv, "door_width_cm", None),
+                        stacking_key,
+                        als,
+                        stops_sig,
+                    )
+                    self._packing_cache[pk] = (True, "")
         if use_initial_directly:
             sol_pure_greedy = self.initial_solution
         else:

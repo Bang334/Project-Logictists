@@ -63,26 +63,11 @@ class CycleCachingSpatialValidator(SpatialValidator):
             self._check_cycle_deadline()
             return result
 
-        total_weight = 0.0
-        moment = 0.0
-        for placed in current_placed:
-            weight = float(placed.weight_kg or 0.0)
-            if weight > 0:
-                total_weight += weight
-                moment += weight * (placed.y + placed.width_cm / 2.0)
-        candidate_weight = max(0.0, float(item.weight_kg or 0.0))
-        total_weight += candidate_weight
-        half_width = self.floor_width / 2.0 if self.floor_width > 0 else 1.0
-
-        def score(*, cand_y: float, cand_w: float, **_kwargs) -> tuple[float, float]:
+        def score(**_kwargs) -> float:
             self._check_cycle_deadline()
-            center = (
-                (moment + candidate_weight * (cand_y + cand_w / 2.0)) / total_weight
-                if total_weight > 1e-6 else half_width
-            )
-            return round(abs(center - half_width) / half_width, 4), 0.0
+            return 0.0
 
-        with patch.object(spatial_validator, "score_candidate_balance_and_fragility", score):
+        with patch.object(spatial_validator, "score_candidate_fragility", score):
             result = super()._candidate_placements(*args)
         self._check_cycle_deadline()
         return result

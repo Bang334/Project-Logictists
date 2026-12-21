@@ -155,8 +155,6 @@ describe('Cargo3DVisualizer', () => {
       />,
     );
 
-    expect(screen.getByTestId('cargo-3d-cg')).toBeInTheDocument();
-    expect(screen.getByText(/Trọng tâm:/)).toBeInTheDocument();
     expect(screen.getByText('Dễ vỡ')).toBeInTheDocument();
     expect(screen.getByText('Cấm đè')).toBeInTheDocument();
     expect(screen.getByText('Khóa xoay 90°')).toBeInTheDocument();

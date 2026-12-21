@@ -39,7 +39,7 @@ describe('Backend bugfix regressions', () => {
     expect(resSubSec[0]).toEqual({ start_sec: 0, end_sec: 3 * 3600, max_payload_kg: 1000 });
   });
 
-  it('extracts tollCostVnd, overnightAllowanceVnd, and weightBalancePenaltyVnd in fallback and benchmark modes', () => {
+  it('extracts tollCostVnd and overnightAllowanceVnd in fallback and benchmark modes', () => {
     const fromRoutesOnly = extractCandidateCostBreakdown({
       routes: [
         {
@@ -52,7 +52,6 @@ describe('Backend bugfix regressions', () => {
             late_delivery_penalty_vnd: 10_000,
             toll_cost_vnd: 35_000,
             overnight_allowance_vnd: 150_000,
-            weight_balance_penalty_vnd: 8_000,
           },
         } as never,
       ],
@@ -65,7 +64,6 @@ describe('Backend bugfix regressions', () => {
       lateDeliveryPenaltyVnd: 10_000,
       tollCostVnd: 35_000,
       overnightAllowanceVnd: 150_000,
-      weightBalancePenaltyVnd: 8_000,
     });
   });
 

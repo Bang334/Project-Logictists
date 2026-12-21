@@ -1,7 +1,4 @@
 import type { PackageHandling } from './orders';
-import type { WeightBalanceMetrics } from '../utils/weightBalance';
-
-export type { WeightBalanceMetrics };
 
 export interface User {
   role?: 'ADMIN' | 'DISPATCHER' | 'STAFF' | 'CUSTOMER' | 'DRIVER';
@@ -362,7 +359,6 @@ export interface FloorStepStateUI {
   floor_area_cm2: number;
   weight_utilization_percent: number;
   area_utilization_percent: number;
-  weight_balance?: WeightBalanceMetrics | null;
   is_valid: boolean;
   unload_sequence?: string[];
   package_access_paths?: PackageAccessPathUI[];
@@ -381,7 +377,6 @@ export interface SpatialValidationUI {
   error_message?: string;
   max_weight_kg: number;
   max_area_cm2: number;
-  max_lateral_imbalance_percent?: number;
   step_states: FloorStepStateUI[];
 }
 
@@ -432,7 +427,6 @@ export interface RouteCostBreakdownUI {
   total_cost_vnd: number;
   toll_cost_vnd?: number;
   overnight_allowance_vnd?: number;
-  weight_balance_penalty_vnd?: number;
   transfer_fee_vnd?: number;
   split_fee_vnd?: number;
 }
@@ -750,7 +744,6 @@ export interface CandidateCostBreakdownUI {
   cargoHoldingCostVnd: number;
   lateDeliveryPenaltyVnd: number;
   overnightAllowanceVnd?: number;
-  weightBalancePenaltyVnd?: number;
   transferFeeVnd?: number;
   splitFeeVnd?: number;
 }

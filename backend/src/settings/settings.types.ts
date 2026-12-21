@@ -22,9 +22,6 @@ export interface OptimizationSettings {
   hybridSeedCount: number;
   planningMode: OptimizationPlanningMode;
   dispatchPreparationMinutes: number;
-  enforceWeightBalance: boolean;
-  maxLateralImbalancePercent: number | null;
-  maxLongitudinalImbalancePercent: number | null;
 }
 
 export interface CostPenaltySettings {
@@ -137,9 +134,6 @@ export const COMPANY_SETTING_DEFAULTS: {
     hybridSeedCount: 0,
     planningMode: 'ECONOMY',
     dispatchPreparationMinutes: 20,
-    enforceWeightBalance: false,
-    maxLateralImbalancePercent: null,
-    maxLongitudinalImbalancePercent: null,
   },
   costPenalty: {
     fuelPricePerLiter: 23_500,

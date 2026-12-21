@@ -46,7 +46,6 @@ import {
   WarningOutlined,
 } from '@ant-design/icons';
 import { FloorStepStateUI, PlacedItemUI, Vehicle, OptimizedRouteUI } from '../types';
-import { computeWeightBalance, getWeightBalanceMeta } from '../utils/weightBalance';
 import { computeCargoStackingMetrics, formatKgVi } from '../utils/cargo3d';
 import { MAP_ROUTE_COLORS } from './MapboxMap';
 import Cargo3DVisualizer from './Cargo3DVisualizer';
@@ -251,21 +250,6 @@ export const FloorPackingVisualizer: React.FC<Props> = ({
   const currentPlacedItems = showingUnload ? previousPlacements.filter(item => !unloadedIds.has(item.item_id)) : plannedPlacedItems;
   const nextUnloadId = showingUnload ? unloadSequence[completedUnloads] : undefined;
   const currentWeightKg = currentPlacedItems.reduce((sum, item) => sum + item.weight_kg, 0);
-  const currentWeightBalance = useMemo(
-    () =>
-      !showingUnload && !isStepEdited && activeState?.weight_balance
-        ? activeState.weight_balance
-        : computeWeightBalance(currentPlacedItems, bedLength, bedWidth),
-    [
-      showingUnload,
-      isStepEdited,
-      activeState?.weight_balance,
-      currentPlacedItems,
-      bedLength,
-      bedWidth,
-    ],
-  );
-  const weightBalanceMeta = getWeightBalanceMeta(currentWeightBalance.status);
   const heights = [...new Set(currentPlacedItems.map(item => item.z ?? 0))].sort((a, b) => a - b);
   const visibleHeight = !isSimulating && selectedHeight !== undefined && heights.includes(selectedHeight) ? selectedHeight : undefined;
 
@@ -1593,34 +1577,6 @@ export const FloorPackingVisualizer: React.FC<Props> = ({
               CỬA SAU BỐC DỠ
             </text>
           </g>
-          {currentPlacedItems.length > 0 && (() => {
-            const cgSvgX = bedStartX + currentWeightBalance.cg_x_cm * scaleX;
-            const cgSvgY = bedStartY + currentWeightBalance.cg_y_cm * scaleY;
-            const centerLineY = bedStartY + (bedWidth / 2) * scaleY;
-            return (
-              <g pointerEvents="none" data-testid="floor-2d-cg">
-                <line
-                  x1={bedStartX}
-                  y1={centerLineY}
-                  x2={bedStartX + bedLength * scaleX}
-                  y2={centerLineY}
-                  stroke="rgba(148, 163, 184, 0.4)"
-                  strokeWidth="1"
-                  strokeDasharray="4,4"
-                />
-                <circle
-                  cx={cgSvgX}
-                  cy={cgSvgY}
-                  r="6"
-                  fill="#ffffff"
-                  stroke={weightBalanceMeta.strokeColor}
-                  strokeWidth="2.5"
-                />
-                <line x1={cgSvgX - 10} y1={cgSvgY} x2={cgSvgX + 10} y2={cgSvgY} stroke={weightBalanceMeta.strokeColor} strokeWidth="1.5" />
-                <line x1={cgSvgX} y1={cgSvgY - 10} x2={cgSvgX} y2={cgSvgY + 10} stroke={weightBalanceMeta.strokeColor} strokeWidth="1.5" />
-              </g>
-            );
-          })()}
         </svg>
 
         {/* Chú thích thông tin trực quan nổi dưới góc sơ đồ */}
@@ -1662,7 +1618,7 @@ export const FloorPackingVisualizer: React.FC<Props> = ({
       )}
 
       {/* ============================================================ */}
-      {/* THÔNG TIN CHI TIẾT XẾP DỠ & TRỌNG TÂM BÊN DƯỚI KHUNG VẼ      */}
+      {/* THÔNG TIN CHI TIẾT XẾP DỠ BÊN DƯỚI KHUNG VẼ                */}
       {/* ============================================================ */}
       {(hasStackedPlan || orderGroups.length > 0) && (
         <div
@@ -1822,44 +1778,6 @@ export const FloorPackingVisualizer: React.FC<Props> = ({
           </Space>
         </Card>
       )}
-
-      {/* Thanh trạng thái cân bằng trọng tâm (CG) */}
-      <div
-        data-testid="floor-weight-balance-bar"
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 8,
-          backgroundColor: '#f8fafc',
-          border: '1px solid #e2e8f0',
-          borderRadius: 6,
-          padding: '6px 10px',
-          marginTop: 10,
-          marginBottom: 8,
-          fontSize: 12,
-        }}
-      >
-        <Space size={8} wrap>
-          <span style={{ color: '#475569', fontWeight: 600 }}>Cân bằng trọng tâm (CG):</span>
-          <Tag color={weightBalanceMeta.tagColor} style={{ margin: 0 }}>
-            {weightBalanceMeta.label}
-          </Tag>
-          <span style={{ color: '#334155' }}>
-            Lệch trái/phải: <b>{currentWeightBalance.lateral_imbalance_percent}%</b>
-          </span>
-          <span style={{ color: '#64748b' }}>
-            Trái {currentWeightBalance.left_weight_kg} kg · Phải {currentWeightBalance.right_weight_kg} kg
-          </span>
-          <span style={{ color: '#64748b' }}>
-            Đầu {currentWeightBalance.front_weight_kg} kg · Đuôi {currentWeightBalance.rear_weight_kg} kg
-          </span>
-        </Space>
-        <span style={{ color: '#64748b', fontSize: 11 }}>
-          CG: ({currentWeightBalance.cg_x_cm} cm, {currentWeightBalance.cg_y_cm} cm)
-        </span>
-      </div>
 
       {/* BẢNG 4 METRIC CARDS CHI TIẾT KỸ THUẬT */}
       <Row gutter={[8, 8]} style={{ marginBottom: 4 }}>

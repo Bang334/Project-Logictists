@@ -190,7 +190,6 @@ model Branch {
   timezone                      String          @default("Asia/Ho_Chi_Minh")
   fuelPricePerLiter             Decimal         @default(23000) @db.Decimal(12, 2)
   monthlyWorkingMinutes         Int             @default(10560)
-  cargoHoldingCostVndPerTonHour Decimal         @default(0) @db.Decimal(14, 2)
   active                        Boolean         @default(true)
   users                         User[]
   vehicles                      Vehicle[]
@@ -2088,14 +2087,10 @@ model SystemSetting {
   planningMode                String?
   earlyStopPatience           Int?
   convergencePatienceSeconds  Int?
-  unassignedOrderPenaltyVnd   BigInt?
-  maxRoutesPerDay             Int?
-  demoAllowOverride           Boolean?
 
   overrideCostPenalty         Boolean                  @default(false)
   fuelPricePerLiter           Decimal?                 @db.Decimal(12, 2)
   monthlyWorkingMinutes       Int?
-  cargoHoldingCostVndPerTonHour Decimal?               @db.Decimal(14, 2)
   workStartTime               String?
   workEndTime                 String?
   deliveryGraceDays           Int?
@@ -2108,11 +2103,7 @@ model SystemSetting {
   updatedAt                   DateTime                 @updatedAt @db.Timestamptz(3)
 
   @@map("system_settings")
-  dispatchPreparationMinutes  Int?
-  enforceWeightBalance              Boolean?
-  weightBalancePenaltyVndPerPercent Int?
-  maxLateralImbalancePercent        Float?
-  maxLongitudinalImbalancePercent   Float?
+  dispatchPreparationMinutes Int?
 }
 
 enum CargoTemperature {

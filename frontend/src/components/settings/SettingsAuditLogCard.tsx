@@ -21,9 +21,7 @@ interface SettingsAuditLogCardProps {
 }
 
 function formatDiffValue(key: string, val: unknown): string {
-  if (val === null || val === undefined) {
-    return key === 'optimization.maxRoutesPerDay' ? 'Không giới hạn' : '—';
-  }
+  if (val === null || val === undefined) return '—';
   if (typeof val === 'boolean') return val ? 'Bật' : 'Tắt';
   if (key === 'stacking.ownerMode' && typeof val === 'string') {
     return STACKING_OWNER_MODE_LABELS[val as keyof typeof STACKING_OWNER_MODE_LABELS] ?? val;

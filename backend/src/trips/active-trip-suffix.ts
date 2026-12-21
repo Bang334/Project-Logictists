@@ -7,6 +7,7 @@ import { MapboxService } from '../mapbox/mapbox.service';
 import { normalizeAllowedOrientations } from '../orders/package-orientations';
 import { expandZoneCurfewsRelativeToEpoch } from '../zones/geo.utils';
 import { findActiveTripStop, STOP_EN_ROUTE } from './active-trip-stop';
+import { sanitizeDemoStackingPolicy } from './demo-stacking';
 import { expectedWarehouseStopServiceSec, findMatchingWarehouseLocation, parseOperatingWindows } from './interprovincial-policy';
 import { OptimizedRouteResult } from './optimizer-contract';
 import { readPublishedSchedule, type PublishedTripScheduleTimeline, type TripTimelineSegment } from './trip-timeline';
@@ -366,7 +367,7 @@ export async function prepareActiveTripSuffixes(
         `${optimizerUrl}/optimize-active-suffix`, {
           vehicle: { id: trip.vehicleId, plate_number: trip.vehicle.plateNumber, length_cm: vehicleType.lengthCm, width_cm: vehicleType.widthCm,
             height_cm: vehicleType.heightCm, payload_limit_kg: Number(vehicleType.payloadCapacityKg), door_position: 'REAR' },
-          stacking: geometry.demoStackingPolicy ?? (isRecord(geometry.spatialValidation) ? geometry.spatialValidation.demo_stacking ?? null : null),
+          stacking: sanitizeDemoStackingPolicy(geometry.demoStackingPolicy ?? (isRecord(geometry.spatialValidation) ? geometry.spatialValidation.demo_stacking ?? null : null)) ?? null,
           onboard,
           deliveries: stops.map((stop, index) => ({ id: stop.id, address: stop.address, package_ids: stop.tasks.map(task => task.packageId),
             allowed_slots: allowedSlots[index] })),

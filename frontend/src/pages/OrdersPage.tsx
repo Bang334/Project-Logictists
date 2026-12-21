@@ -11,7 +11,7 @@ import { useAuth } from '../context/AuthContext';
 import type { Branch, Order } from '../types';
 import type { OrderInput, OrderLineInput, StopInput } from '../types/orders';
 import PackageFields, { blankPackage } from '../components/PackageFields';
-import { isFloorRotationLocked } from '../utils/weightBalance';
+import { isFloorRotationLocked } from '../utils/packageOrientation';
 import { isCompanyAdmin } from '../utils/navigationAccess';
 import { MapLocationPickerModal } from '../components/MapLocationPickerModal';
 import { OrderDetailDrawer } from '../components/OrderDetailDrawer';

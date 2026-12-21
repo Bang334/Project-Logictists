@@ -149,6 +149,7 @@ const DEMO_CUSTOM_JSON_SCOPE = 'demo:custom-json';
 const DEMO_CASE_PREFIX = 'demo:case:';
 const DATABASE_DEMO_SCOPE = 'demo:database-500';
 const ROLLING_500_20_30_DEMO_SCOPE = 'demo:dataset:rolling_500_20_30';
+const LK200_DEMO_SCOPE = 'demo:dataset:lk200';
 const LEGACY_512_DEMO_CASE: DemoCaseSummaryUI = {
   id: 'db_legacy_512_orders_demo',
   filename: 'db_legacy_512_orders_demo.json',
@@ -510,9 +511,14 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       setActiveStepIndex(0);
       void restoreStateForBranch(selectedBranchId, currentReqId);
     }
+    const refresh = () => {
+      if (!demoScopeRef.current) void loadCounts(selectedBranchId, () => active);
+    };
     void loadCounts(selectedBranchId, () => active);
+    window.addEventListener('focus', refresh);
     return () => {
       active = false;
+      window.removeEventListener('focus', refresh);
     };
   }, [loadCounts, selectedBranchId, restoreStateForBranch]);
 
@@ -1091,7 +1097,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const openRollingDemo = async () => {
     if (!optimization || !canOpenRollingDemo || (rollingDemoRequest.current && !rollingDemoRequest.current.signal.aborted)) return;
     const sourceJobId = optimization.id;
-    if (rollingDemo?.sourceJobId === sourceJobId) {
+    if (rollingDemo?.sourceJobId === sourceJobId && rollingDemo.candidateNumber === selectedCandidateNumber && rollingDemo.closedThrough > 1) {
       setRollingDemoOpen(true);
       return;
     }
@@ -1101,7 +1107,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     try {
       const dayOne = await tripsApi.openRollingScheduleDemo(sourceJobId, selectedCandidateNumber, request.signal);
       if (request.signal.aborted) return;
-      setRollingDemo({ sourceJobId, days: [dayOne], closedThrough: dayOne.day });
+      setRollingDemo({ sourceJobId, candidateNumber: selectedCandidateNumber, days: [dayOne], closedThrough: dayOne.day });
       setRollingDemoOpen(true);
     } catch (error) {
       if (!request.signal.aborted) message.error(apiErrorMessage(error));
@@ -3143,6 +3149,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     const demoGroupOptions = [
       { value: DATABASE_DEMO_SCOPE, label: 'Bộ demo 100 đơn từ database (10 kho · 8 tài xế)' },
       { value: ROLLING_500_20_30_DEMO_SCOPE, label: 'Bộ demo cuốn chiếu 500 đơn · 20 kho (30 xe/tài xế)' },
+      { value: LK200_DEMO_SCOPE, label: 'Bộ liên kho 200 đơn · 38 kho · 24 xe và 24 tài xế' },
       ...allDemoCases.map((c) => ({
         value: `${DEMO_CASE_PREFIX}${c.id}`,
         label: `🧪 Demo: ${c.name} (${c.orders_count} đơn · ${c.vehicles_count} xe)`,
@@ -3231,8 +3238,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     );
   }
 
-  if ((demoScope === DATABASE_DEMO_SCOPE || demoScope === ROLLING_500_20_30_DEMO_SCOPE) && user) {
-    const isRollingDataset = demoScope === ROLLING_500_20_30_DEMO_SCOPE;
+  const fileDatasetId = demoScope === LK200_DEMO_SCOPE ? 'lk200'
+    : demoScope === ROLLING_500_20_30_DEMO_SCOPE ? 'rolling_500_20_30' : undefined;
+  if ((demoScope === DATABASE_DEMO_SCOPE || fileDatasetId) && user) {
     return (
       <main className="dispatch-page" aria-label="Điều phối tự động">
         <div className="dispatch-page-header">
@@ -3240,10 +3248,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
         </div>
         <Suspense fallback={<Spin aria-label="Đang tải demo lịch tài xế" />}>
           <DriverScheduleDemoPage
-            key={isRollingDataset ? 'rolling_500_20_30' : 'database'}
+            key={fileDatasetId ?? 'database'}
             embedded
-            source={isRollingDataset ? 'file' : 'database'}
-            initialDatasetId={isRollingDataset ? 'rolling_500_20_30' : undefined}
+            source={fileDatasetId ? 'file' : 'database'}
+            initialDatasetId={fileDatasetId}
             userId={user.id}
           />
         </Suspense>
