@@ -268,6 +268,35 @@ def _describe_handoff(
     )
 
 
+def price_demo_routes(request: FleetOptimizationRequest, plan: FleetOptimizationResponse,
+                      current_routes: list[OptimizedRoute], handoffs: tuple[DemoTransferHandoff, ...]
+                      ) -> FleetOptimizationResponse:
+    """Score customer deliveries once while retaining both physical hub legs."""
+    inbound_set = {ev.inbound_allocation_id for ev in handoffs}
+    outbound_map = {ev.outbound_allocation_id: ev.order_id for ev in handoffs}
+    # Recompute full planning objective (including any unserved deferred orders and split routes) before syncing operating cost
+    objective_projection = plan.model_copy(deep=True, update={
+        'routes': _project_customer_stops_for_objective(current_routes, inbound_set, outbound_map),
+        'benchmarks': None,
+        'total_cost_vnd': sum(r.cost.total_cost_vnd for r in current_routes if r.cost is not None),
+        'total_distance_km': round(sum(r.total_distance_km for r in current_routes), 2),
+        'total_duration_minutes': round(sum(r.total_duration_minutes for r in current_routes), 1),
+    })
+    updated_breakdown = apply_planning_objective(request, objective_projection)
+    synced_routes = [
+        route.model_copy(update={'cost': proj_route.cost.model_copy() if proj_route.cost is not None else route.cost})
+        for route, proj_route in zip(current_routes, objective_projection.routes, strict=True)
+    ]
+    return plan.model_copy(deep=True, update={
+        'routes': synced_routes,
+        'benchmarks': None,
+        'total_cost_vnd': objective_projection.total_cost_vnd,
+        'total_distance_km': objective_projection.total_distance_km,
+        'total_duration_minutes': objective_projection.total_duration_minutes,
+        'planning_objective': updated_breakdown,
+    })
+
+
 def refine_plan_with_transfers(
     request: FleetOptimizationRequest,
     plan: FleetOptimizationResponse,
@@ -470,29 +499,7 @@ def refine_plan_with_transfers(
             return plan, ()
         described.append(info)
 
-    inbound_set = {ev.inbound_allocation_id for ev in collected_events}
-    outbound_map = {ev.outbound_allocation_id: ev.order_id for ev in collected_events}
-    # Recompute full planning objective (including any unserved deferred orders and split routes) before syncing operating cost
-    objective_projection = plan.model_copy(deep=True, update={
-        'routes': _project_customer_stops_for_objective(current_routes, inbound_set, outbound_map),
-        'benchmarks': None,
-        'total_cost_vnd': sum(r.cost.total_cost_vnd for r in current_routes if r.cost is not None),
-        'total_distance_km': round(sum(r.total_distance_km for r in current_routes), 2),
-        'total_duration_minutes': round(sum(r.total_duration_minutes for r in current_routes), 1),
-    })
-    updated_breakdown = apply_planning_objective(request, objective_projection)
-    synced_routes = [
-        route.model_copy(update={'cost': proj_route.cost.model_copy() if proj_route.cost is not None else route.cost})
-        for route, proj_route in zip(current_routes, objective_projection.routes, strict=True)
-    ]
-    updated_plan = plan.model_copy(deep=True, update={
-        'routes': synced_routes,
-        'benchmarks': None,
-        'total_cost_vnd': objective_projection.total_cost_vnd,
-        'total_distance_km': objective_projection.total_distance_km,
-        'total_duration_minutes': objective_projection.total_duration_minutes,
-        'planning_objective': updated_breakdown,
-    })
+    updated_plan = price_demo_routes(request, plan, current_routes, tuple(described))
 
     baseline_projection = plan.model_copy(deep=True, update={
         'routes': _project_customer_stops_for_objective(list(plan.routes), set(), {}),

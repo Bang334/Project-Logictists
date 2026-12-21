@@ -94,6 +94,7 @@ from .convergence import DEFAULT_CONVERGENCE_SAFETY_LIMIT_SECONDS, StopMode, Sto
 from .search_policy import derive_search_seconds_from_ceiling
 from .schedule_demo_transfers import (
     DemoTransferHandoff,
+    price_demo_routes,
     normalize_transfer_placed_items,
     refine_plan_with_transfers,
     strip_transfer_item_suffix,
@@ -1347,6 +1348,170 @@ def _profitable_overtime(
                 best = value
             extra = _overtime_seconds(current[pos].timeline, policy)
     return result
+
+
+_RegionalTrip = tuple[ReplayRoute, ScheduledTimelineResult, RouteCostBreakdown]
+
+
+def _regional_returns(replay: Replay, routes: tuple[ReplayRoute, ...], checkpoint: int,
+                      orders: dict[str, OrderPair], indexes: dict[str, int],
+                      deadline: float) -> dict[str, tuple[_RegionalTrip, _RegionalTrip]]:
+    """Try closing empty runs at home and dispatching again after a full night's rest."""
+    base = replay.request
+    policy = base.policy.driving_rest_policy
+    if not policy or not policy.enabled:
+        return {}
+    slots = {(v.source_vehicle_id or v.id, v.service_day_index): (i, v)
+             for i, v in enumerate(base.vehicles)}
+    drivers = {(d.source_driver_id or d.id, d.service_day_index): d for d in base.drivers}
+    occurrences = Counter(oid for r in routes for oid in {s.order_id for s in r.stops})
+    current = list(routes)
+    changes = {}
+    origin = calendar_week_origin(base.drivers)
+    gap = max(policy.daily_rest_duration_sec, policy.min_inter_trip_rest_sec)
+
+    def run(route: ReplayRoute, slot: tuple[int, FleetVehicle], stops: list[ReplayStop],
+            start: int, earlier: list[ReplayRoute]) -> _RegionalTrip | None:
+        i, vehicle = slot
+        day = vehicle.service_day_index
+        driver = drivers.get((route.driver_id, day))
+        if (not driver or not is_driver_compatible_with_vehicle(driver, vehicle)
+                or any(not is_order_compatible_with_vehicle_and_warehouses(orders[s.order_id], vehicle)
+                       for s in stops)
+                or start < vehicle.available_start_sec or start // DAY != day):
+            return None
+        specs = [(s.stop_type, s.order_id, s.items_loaded, s.items_unloaded) for s in stops]
+        weekly = driver.initial_weekly_driving_sec + _driving_carried_to_slot(earlier, start, origin)
+        sim = _simulate_full_route(base, vehicle, i, specs, orders, indexes, start, weekly)
+        if (not sim.feasible or sim.route_end_sec > vehicle.available_end_sec
+                or (driver.available_end_sec is not None and sim.route_end_sec > driver.available_end_sec)
+                or (not driver.allows_overnight and sim.route_end_sec > (day + 1) * DAY)):
+            return None
+        # An empty cut preserves every placement and unloading path, including upper tiers.
+        # Keep allocation IDs as well as the original order of operations.
+        timed = []
+        for old, new in zip(stops, sim.scheduled_stops, strict=True):
+            order = orders[old.order_id]
+            limit = order.pickup_window_end_sec if old.stop_type == 'PICKUP' else order.delivery_window_end_sec
+            if new.departure_time_sec > max(limit, old.departure_time_sec):
+                return None
+            timed.append(old.model_copy(update={'arrival_time_sec': new.arrival_time_sec,
+                                                'departure_time_sec': new.departure_time_sec}))
+        cost = _demo_timeline_breakdown(base, vehicle, driver, i, sim, [s.placed_items for s in stops],
+                                        orders, indexes)
+        revised = route.model_copy(update={
+            'route_id': vehicle.id, 'service_day_index': day, 'start_time_sec': start,
+            'end_time_sec': sim.route_end_sec, 'end_location': vehicle.depot, 'stops': timed,
+            'timeline': _build_sim_timeline(start, sim), 'rest_breaks': list(sim.rest_breaks),
+            'total_driving_sec': sim.total_driving_sec, 'mandatory_rest_sec': sim.mandatory_rest_sec,
+            'total_distance_meters': int(round(sim.total_distance_meters)),
+            'cost_vnd': cost.total_cost_vnd, 'cost_breakdown': _route_cost_to_demo_cost(cost),
+        })
+        return revised, sim, cost
+
+    for pos, route in enumerate(routes):
+        if monotonic() >= deadline:
+            break
+        day = route.service_day_index
+        first = slots.get((route.vehicle_id, day))
+        second = slots.get((route.vehicle_id, day + 1))
+        price = route.cost_breakdown
+        if (not first or not second or not price or not route.cost_vnd or first[1].id != route.route_id
+                or route.start_time_sec < checkpoint or route.end_time_sec <= (day + 1) * DAY
+                or _has_transfer_stop(route) or price.split_fee_vnd or price.transfer_fee_vnd
+                or any(s.order_id not in orders or occurrences[s.order_id] != 1 for s in route.stops)
+                or any(not v.return_to_depot or v.end_depot is not None for _, v in (first, second))
+                or first[1].depot != second[1].depot
+                or _vehicle_floor(first[1]).model_dump(exclude={'id'})
+                != _vehicle_floor(second[1]).model_dump(exclude={'id'})):
+            continue
+        peers = [r for r in current if r.driver_id == route.driver_id and r != route]
+        if any(r.start_time_sec >= route.start_time_sec for r in peers):
+            continue
+        best = None
+        onboard = set()
+        preferred = day * DAY + 19 * 3600
+        for cut, stop in enumerate(route.stops[:-1], 1):
+            if monotonic() >= deadline or stop.departure_time_sec >= (day + 1) * DAY:
+                break
+            onboard.update(stop.items_loaded)
+            onboard.difference_update(stop.items_unloaded)
+            if onboard or stop.placed_items or stop.stop_type != 'DELIVERY':
+                continue
+            if {s.order_id for s in route.stops[:cut]}.intersection(s.order_id for s in route.stops[cut:]):
+                continue
+            left = run(route, first, route.stops[:cut], route.start_time_sec, peers)
+            if not left or left[0].end_time_sec > (day + 1) * DAY:
+                continue
+            start = max(left[0].end_time_sec + gap, second[1].available_start_sec, replay.window(day + 2)[0])
+            right = run(route, second, route.stops[cut:], start, peers + [left[0]])
+            if not right:
+                continue
+            pair = (left, right)
+            # A lower allocation of monthly salary alone is not a saving.
+            raw = sum(cost.total_cost_vnd for _, _, cost in pair)
+            variable = raw - sum(cost.driver_fixed_salary_allocation_vnd for _, _, cost in pair)
+            if (raw >= route.cost_vnd or variable >= route.cost_vnd - price.driver_fixed_salary_allocation_vnd
+                    or sum(cost.overnight_allowance_vnd for _, _, cost in pair) >= price.overnight_allowance_vnd):
+                continue
+            key = (variable, max(0, left[0].end_time_sec - preferred), right[0].end_time_sec)
+            if best and key >= best[0]:
+                continue
+            trial = current.copy()
+            trial[pos] = left[0]
+            trial.append(right[0])
+            if not _daily_resource_conflicts(base, tuple(trial)):
+                best = (key, pair, trial)
+        if best:
+            _, changes[route.route_id], current = best
+    return changes
+
+
+def _refine_regional_plan(replay: Replay, request: FleetOptimizationRequest, plan: FleetOptimizationResponse,
+                          indexes: dict[str, int], handoffs: tuple[DemoTransferHandoff, ...]) -> FleetOptimizationResponse:
+    changes = _regional_returns(replay, tuple(map(project_route, plan.routes)), 0,
+                                {o.id: o for o in request.orders}, indexes, monotonic() + 1)
+    if not changes:
+        return plan
+    updated = plan.model_copy(deep=True)
+    updated.routes = []
+    for original in plan.routes:
+        if original.route_id not in changes:
+            updated.routes.append(original.model_copy(deep=True))
+            continue
+        offset = 0
+        for route, sim, cost in changes[original.route_id]:
+            end = offset + len(route.stops)
+            spatial = original.spatial_validation
+            states = spatial.step_states[offset:end]
+            if len(states) != end - offset or not spatial.is_valid:
+                return plan
+            states = [state.model_copy(update={'step_index': i + spatial.step_states[0].step_index})
+                      for i, state in enumerate(states)]
+            spatial = spatial.model_copy(update={
+                'step_states': states, 'max_weight_kg': max(s.current_weight_kg for s in states),
+                'max_area_cm2': max(s.current_occupied_area_cm2 for s in states),
+            })
+            stops = [new.model_copy(update={'allocation_id': old.allocation_id, 'order_stop_id': old.order_stop_id,
+                                               'hub_location_id': old.hub_location_id})
+                     for old, new in zip(original.stops[offset:end], sim.scheduled_stops, strict=True)]
+            updated.routes.append(original.model_copy(update={
+                'route_id': route.route_id, 'service_day_index': route.service_day_index,
+                'start_time_sec': route.start_time_sec, 'end_time_sec': route.end_time_sec,
+                'total_duration_minutes': (route.end_time_sec - route.start_time_sec) / 60,
+                'return_travel_time_sec': sim.return_travel_time_sec,
+                'return_waiting_time_sec': sim.return_waiting_time_sec,
+                'total_distance_km': sim.total_distance_meters / 1000, 'cost': cost,
+                'stops': stops, 'timeline': route.timeline, 'rest_breaks': route.rest_breaks,
+                'mandatory_rest_sec': route.mandatory_rest_sec, 'total_driving_sec': route.total_driving_sec,
+                'spatial_validation': spatial, 'end_location': route.end_location,
+                'route_geometry': None, 'province_hops': [],
+            }))
+            offset = end
+    updated = price_demo_routes(request, plan, updated.routes, handoffs)
+    if updated.total_cost_vnd < plan.total_cost_vnd and plan_objective_first_key(updated) < plan_objective_first_key(plan):
+        return updated
+    return plan
 
 
 def refine_driver_overtime(base: FleetOptimizationRequest, plan: FleetOptimizationResponse) -> None:
@@ -2868,19 +3033,18 @@ def _daily_request(replay: Replay, day: int, fixed_routes: tuple[ReplayRoute, ..
         avail_end = min(vehicle.available_end_sec, driver.available_end_sec or ends)
         window_sec = max(0, avail_end - avail_start)
         shift_span = max(0, min(ends, avail_end) - avail_start)
-        before = crew_seconds
         overnight = driver.allows_overnight and window_sec > shift_span
         if overnight:
-            # Overnight-capable crews run multi-day trips; size by realistic active driving capacity
-            # rather than clamping strictly to the 9-hour Day-1 departure shift window.
+            # The aggregate estimate is only used by fixed-time search. Automatic selection
+            # below reserves actual shift time per crew, even for overnight drivers.
             overnight_cap = int(daily_drive * 1.7)
             if weekly_limit is not None:
                 overnight_cap = min(overnight_cap, max(0, weekly_limit - driver.initial_weekly_driving_sec))
             crew_seconds += min(window_sec, max(shift_span, overnight_cap))
         else:
             crew_seconds += shift_span
-        if crew_seconds > before:
-            budgets.append(CrewBudget(index, vehicle, crew_seconds - before, overnight, end_nodes[index]))
+        if shift_span > 0:
+            budgets.append(CrewBudget(index, vehicle, shift_span, overnight, end_nodes[index]))
     if crew_seconds == 0:
         return None
 
@@ -3994,6 +4158,17 @@ def _replan_daily(
         new_cost = _demo_recorded_plan_cost(replay, proposal, order_by_id, indexes, price_deadline)
         if old_cost is not None and new_cost is not None and new_cost < old_cost:
             routes = proposal
+    if not user_stopped:
+        returns = _regional_returns(replay, routes, checkpoint, order_by_id, indexes, monotonic() + 1)
+        if returns:
+            proposal = tuple(piece for r in routes for piece in (
+                tuple(part[0] for part in returns[r.route_id]) if r.route_id in returns else (r,)
+            ))
+            price_deadline = monotonic() + 2
+            old_cost = _demo_recorded_plan_cost(replay, routes, order_by_id, indexes, price_deadline)
+            new_cost = _demo_recorded_plan_cost(replay, proposal, order_by_id, indexes, price_deadline)
+            if old_cost is not None and new_cost is not None and new_cost < old_cost:
+                routes = proposal
     all_handoffs = previous.handoffs + new_handoffs
     served = planned_order_ids(routes)
     if not previously_planned.issubset(served):
@@ -4488,7 +4663,7 @@ def replan_snapshot_key(
         spec = DB_SNAPSHOT_DATASETS.get(replay.dataset_id)
         snapshot_key.append(
             'complete-release-batch-v2' if request.day == 2 and spec is not None and spec.plan_release_batches and not codes
-            else 'daily-fleet-alns-v19'
+            else 'daily-fleet-alns-v20'
         )
     return uuid5(NAMESPACE_URL, json.dumps(snapshot_key)), settings
 
@@ -5472,6 +5647,8 @@ def _solve_initial_demo(replay: Replay, job_id: UUID, job: DemoJob) -> None:
                     job.stage_title = 'Bước 4/4 · Kiểm chứng phương án'
                     job.stage_detail = f'Đang kiểm tra lịch và kiện hàng của phương án #{cand_idx + 1}/{len(raw_candidates)}…'
                 refine_driver_overtime(request, plan)
+                if not require_full_coverage and not job.stop.is_set():
+                    plan = _refine_regional_plan(replay, request, plan, indexes, handoffs)
                 routes = tuple(project_route(route) for route in plan.routes)
                 served = planned_order_ids(routes)
                 if require_full_coverage:

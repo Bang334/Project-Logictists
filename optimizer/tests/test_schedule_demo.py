@@ -909,7 +909,7 @@ def test_daily_request_scales_overnight_capacity_and_package_cap():
     assert len(tight.orders) < len(standard.orders)
 
 
-@pytest.mark.parametrize('day, expected', [(1, 291), (2, 343), (3, 400)])
+@pytest.mark.parametrize('day, expected', [(1, 254), (2, 285), (3, 320)])
 def test_daily_request_reserves_reopened_orders_and_budgets_remaining_crews(day, expected):
     replay = load_replay()
     base = replay.request
@@ -925,6 +925,49 @@ def test_daily_request_reserves_reopened_orders_and_budgets_remaining_crews(day,
     assert len(selected) == len(request.orders) == expected
 
 
+def test_regional_empty_return_reuses_driver_after_rest_and_preserves_manifest():
+    replay = load_replay('lk200')
+    base = replay.request
+    vehicle, driver = base.vehicles[3], base.drivers[3]
+    orders = {o.id: o for o in base.orders}
+    indexes = {o.id: len(base.vehicles) + 2 * i for i, o in enumerate(base.orders)}
+    by_number = {o.order_number: o for o in base.orders}
+    specs = []
+    for n in (46, 45, -46, -45, 48, 165, -165, -48, 78, -78, 111, -111, 79, -79, 127, -127, 167, -167):
+        order = by_number[f'LK200-{abs(n):03}']
+        ids = [item.id for item in order.items]
+        specs.append(('PICKUP', order.id, ids, []) if n > 0 else ('DELIVERY', order.id, [], ids))
+    start = replay.window(1)[0]
+    sim = schedule_demo._simulate_full_route(base, vehicle, 3, specs, orders, indexes, start)
+    assert sim.feasible and sim.route_end_sec > DAY
+    placed = [[] for _ in specs]
+    cost = schedule_demo._demo_timeline_breakdown(base, vehicle, driver, 3, sim, placed, orders, indexes)
+    original = ReplayRoute(route_id=vehicle.id, vehicle_id=vehicle.source_vehicle_id,
+                           driver_id=driver.source_driver_id, start_time_sec=start, end_time_sec=sim.route_end_sec,
+                           total_driving_sec=sim.total_driving_sec, stops=[])
+    route = schedule_demo._project_timeline(original, sim, [], placed).model_copy(update={
+        'cost_vnd': cost.total_cost_vnd, 'cost_breakdown': schedule_demo._route_cost_to_demo_cost(cost),
+    })
+
+    def split(routes, checkpoint=0):
+        return schedule_demo._regional_returns(replay, routes, checkpoint, orders, indexes, monotonic() + 2)
+    pair = split((route,))[route.route_id]
+    left, right = (part[0] for part in pair)
+    assert left.end_time_sec <= 19 * 3600 and right.start_time_sec == replay.window(2)[0]
+    assert left.driver_id == right.driver_id and left.vehicle_id == right.vehicle_id
+    assert left.route_id != right.route_id and right.end_time_sec <= 2 * DAY
+    assert not schedule_demo._daily_resource_conflicts(base, (left, right))
+    assert left.cost_vnd + right.cost_vnd < route.cost_vnd
+    assert [(s.stop_type, s.order_id, s.items_loaded, s.items_unloaded)
+            for s in left.stops + right.stops] == specs
+    assert not split((route,), DAY)
+    assert not split((route, right))
+    assert not split((route.model_copy(update={'cost_vnd': 1}),))
+    assert not split((route.model_copy(update={'stops': [
+        s.model_copy(update={'transfer_role': 'HANDOFF_OUT'}) if i == 3 else s
+        for i, s in enumerate(route.stops)]}),))
+
+
 def test_lk200_convergence_matches_backend_crew_selection_and_reconsiders_backlog():
     replay = load_replay('lk200')
     base = replay.request
@@ -933,13 +976,23 @@ def test_lk200_convergence_matches_backend_crew_selection_and_reconsiders_backlo
     first = schedule_demo._daily_request(replay, 1, (), base.orders, indexes, set(), settings, monotonic() + 120)
     assert first is not None
     # Reference result from sizeRollingDispatch on the same road matrix and day-one shifts.
-    deferred = {f'LK200-{i:03}' for i in (131, 140, 161, 163, 169, 170, 171, 177, 179, 191)}
+    deferred = {f'LK200-{i:03}' for i in (51, 59, 71, 84, 88, 92, 116, 127, 131, 132, 139, 140,
+                                          141, 148, 152, 159, 161, 163, 165, 167, 171, 172, 179,
+                                          180, 183, 187, 191, 199)}
     assert [o.id for o in first.orders] == [o.id for o in base.orders if o.order_number not in deferred]
-    assert sum(len(o.items) for o in first.orders) == 571
+    assert sum(len(o.items) for o in first.orders) == 525
     backlog = [o for o in base.orders if o.order_number in deferred]
     second = schedule_demo._daily_request(replay, 2, (), backlog, indexes, set(), settings, monotonic() + 120)
     assert second is not None
-    assert {o.order_number for o in second.orders} == deferred
+    # Every deferred order must be reconsidered. The second shift also has finite capacity.
+    remaining = {f'LK200-{i:03}' for i in (116, 132, 140, 152, 171, 191)}
+    assert {o.order_number for o in second.orders} == deferred - remaining
+    third = schedule_demo._daily_request(replay, 3, (), [o for o in backlog if o.order_number in remaining],
+                                         indexes, set(), settings, monotonic() + 120)
+    assert third is not None and {o.order_number for o in third.orders} == remaining - {'LK200-171'}
+    fourth = schedule_demo._daily_request(replay, 4, (), [o for o in backlog if o.order_number == 'LK200-171'],
+                                          indexes, set(), settings, monotonic() + 120)
+    assert fourth is not None and [o.order_number for o in fourth.orders] == ['LK200-171']
 
 
 @pytest.mark.parametrize('stop_early', [False, True])

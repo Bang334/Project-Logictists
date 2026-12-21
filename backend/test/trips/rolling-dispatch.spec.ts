@@ -40,6 +40,13 @@ describe('rolling dispatch search pool', () => {
       expect(result.estimatedOrderCount).toBe(3);
     });
 
+    it('does not reserve a second local round trip against tomorrow’s shift', () => {
+      const pending = [freight('a'), freight('b'), freight('next-load')];
+      const result = sizeRollingDispatch(pending, [{ ...truck, available_end_sec: 172800 }],
+        [{ ...driver, allows_overnight: true, available_end_sec: 172800 }], new Set(), settings);
+      expect(result.orderIds).toEqual(['a', 'b']);
+    });
+
     it('keeps work for the southern crew when the northern crew takes a long overnight trip', () => {
       const pending = [freight('haul', north, south), freight('south', south, south), freight('local')];
       const overnight = { ...driver, allows_overnight: true, available_end_sec: 172800 };

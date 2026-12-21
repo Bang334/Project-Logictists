@@ -18,9 +18,15 @@ Mốc nhận đơn là thời điểm tạo lượt tối ưu ngày 1 (`Optimiza
 
 ### Chọn đơn theo cặp xe và tài xế, cập nhật 21/12/2026
 
-Khi tự hội tụ và không đặt thời gian tìm kiếm cố định, demo cuốn chiếu dùng cùng cách chọn đơn với `selectByCrewWork` của điều phối tự động. Quy tắc này thay các hệ số ×4 và ×3 trong những ghi chú cũ bên dưới. Mỗi cặp xe và tài xế có quỹ thời gian riêng. Với chuyến được phép qua đêm, ước lượng có thể mở rộng tới 1,7 lần thời gian lái trong ngày theo chính sách, có xét giờ còn lại trong tuần. Lịch thực tế vẫn phải qua kiểm tra giờ lái và nghỉ.
+Khi tự hội tụ và không đặt thời gian tìm kiếm cố định, demo cuốn chiếu dùng cùng cách chọn đơn với `selectByCrewWork` của điều phối tự động. Quy tắc này thay các hệ số ×4 và ×3 trong những ghi chú cũ bên dưới. Mỗi cặp xe và tài xế có quỹ thời gian riêng. Quỹ chọn đơn gần bằng thời gian còn lại trong ca. Một tuyến dài vượt thời lượng ca có thể khởi hành nếu tài xế được phép qua đêm và còn đủ thời gian đến kho lấy hàng và phục vụ. Lịch thực tế vẫn phải qua kiểm tra giờ lái và nghỉ.
 
 Xét đơn bắt buộc, đơn khẩn rồi đến nhóm chờ lâu. Trong cùng nhóm hai giờ, ưu tiên đơn cần tách do khối lượng hoặc thể tích. Ước tính giờ chạy và bốc dỡ, ghép đơn cùng cặp kho nếu còn tải và thể tích, xét chiều về nếu đi vòng thêm tối đa 75 phút. Đơn chưa chọn tiếp tục chờ. Từ ngày 2, các phương án dùng chung tập chờ đã chọn. Nếu chỉ có chuyến đang chạy, bộ chèn đơn kiểm tra phần lịch còn điều chỉnh được. Chế độ đặt thời gian cố định giữ cách chọn theo giới hạn tìm kiếm. Nút **Tối ưu tất cả** vẫn xét toàn bộ.
+
+### Chuyến về kho và khởi hành lại trong demo cuốn chiếu
+
+Sau bước trung chuyển, hệ thống thử kết thúc chuyến khi xe đã dỡ hết hàng. Hệ thống tính cả đường về kho xuất phát và đường từ kho đến điểm lấy tiếp theo. Cùng xe và tài xế phải có ca hôm sau, nghỉ đủ và còn giờ lái trong tuần. Giữ nguyên thứ tự thao tác và vị trí kiện. Bỏ qua chuyến đã khởi hành, chuyến có bàn giao hub và đơn dùng nhiều chuyến.
+
+Chỉ nhận phương án giảm số đêm có phụ cấp và giảm chi phí kể cả khi loại phần phân bổ lương tháng. Khi chi phí biến đổi bằng nhau, ưu tiên về trước 19 giờ. Giờ này là mốc ưu tiên, không thay thế quy định nghỉ. Vẫn giữ một lần khởi hành mỗi ca. Khi tối ưu ngày sau, các đơn của chuyến chưa khởi hành phải được giữ trong tập bắt buộc.
 
 ### Demo lịch tài xế từ ngày 2, cập nhật 19/12/2026
 

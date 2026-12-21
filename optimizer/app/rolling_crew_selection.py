@@ -34,11 +34,13 @@ class CrewBudget:
     seconds: float
     overnight: bool
     end_node: int | None
+    shift_seconds: float = field(init=False)
     handling_left: float = field(init=False)
     legs: list[_Leg] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.handling_left = self.seconds
+        self.shift_seconds = self.seconds
 
 
 def _urgent(order: OrderPair, direct: float, next_start: int, policy: CostPolicy) -> bool:
@@ -119,7 +121,12 @@ def select_by_crew_work(
                 continue
             if shared is None and approach > nearest + DEFAULT_HUB_RADIUS_SEC:
                 continue
-            if crew.seconds >= cost or (crew.overnight and (shared or crew.seconds >= approach + handling)):
+            # Only a single long lane may extend past the shift. Multiple short
+            # round trips (or multiple loads) cannot borrow tomorrow's capacity.
+            long_lane = cost > crew.shift_seconds and loads == 1 and not shared
+            if crew.seconds >= cost or (crew.overnight and (
+                shared or (long_lane and crew.seconds >= approach + handling)
+            )):
                 feasible.append((crew, shared, cost, loads))
         if feasible:
             crew, shared, cost, loads = min(feasible, key=lambda c: (c[1] is None, c[2], -c[0].seconds))

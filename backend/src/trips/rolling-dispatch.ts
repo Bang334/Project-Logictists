@@ -386,7 +386,7 @@ function selectByCrewWork(
   type Leg = { from: string; to: string; kg: number; volume: number; emptyReturn?: boolean };
   const radius = options.hubClusterRadiusSec ?? DEFAULT_HUB_RADIUS_SEC;
   const crews = Array.from(budgets, ([vehicle, budget]) => ({
-    vehicle, ...budget, handlingLeft: budget.seconds, depot: coordinateKey(vehicle.depot), legs: [] as Leg[],
+    vehicle, ...budget, shiftSeconds: budget.seconds, handlingLeft: budget.seconds, depot: coordinateKey(vehicle.depot), legs: [] as Leg[],
   }));
   const accepted = new Set<string>();
   let packages = 0;
@@ -447,7 +447,8 @@ function selectByCrewWork(
       if (c.crew.handlingLeft < handling) return false;
       if (c.shared) return c.crew.overnight || c.crew.seconds >= c.cost;
       if (c.approach > nearest + radius) return false;
-      return c.crew.seconds >= c.cost || (c.crew.overnight && c.crew.seconds >= c.approach + handling);
+      const longLane = c.loads === 1 && c.cost > c.crew.shiftSeconds;
+      return c.crew.seconds >= c.cost || (longLane && c.crew.overnight && c.crew.seconds >= c.approach + handling);
     })
       .sort((a, b) => Number(!!b.shared) - Number(!!a.shared) ||
         a.cost - b.cost || b.crew.seconds - a.crew.seconds)[0];
@@ -517,7 +518,7 @@ export function sizeRollingDispatch(
       crewSeconds += windowSec;
     }
     if (crewSeconds > previousSeconds) crewBudgets.set(vehicle, {
-      seconds: crewSeconds - previousSeconds,
+      seconds: Math.max(0, Math.min(shiftEndSec ?? availEnd, availEnd) - vehicle.available_start_sec),
       overnight: Boolean(driver.allows_overnight && shiftEndSec !== undefined && availEnd > shiftEndSec),
     });
   }
