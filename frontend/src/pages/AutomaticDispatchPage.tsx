@@ -223,6 +223,8 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const [availableDrivers, setAvailableDrivers] = useState<Driver[]>([]);
   const [loadingCounts, setLoadingCounts] = useState({ orders: true, vehicles: true, drivers: true });
   const countRequest = useRef(0);
+  const [loadedScope, setLoadedScope] = useState<{ orders?: string; vehicles?: string; drivers?: string }>({});
+  const pendingFocus = useRef<string | null>(null);
   const [optimization, setOptimization] = useState<AutomaticOptimizationResponseUI | null>(null);
   useEffect(() => () => {
     rollingDemoRequest.current?.abort();
@@ -364,11 +366,11 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     [planningTimezone],
   );
 
-  const loadCounts = useCallback(async (branchId: string, isCurrent: () => boolean) => {
+  const loadCounts = useCallback(async (branchId: string, isCurrent: () => boolean, refreshDrivers = true) => {
     const request = ++countRequest.current;
     const current = () => request === countRequest.current && isCurrent();
     setLoadingCounts(previous => ({ ...previous, orders: true, vehicles: true }));
-    setDriverRefresh(value => value + 1);
+    if (refreshDrivers) setDriverRefresh(value => value + 1);
     async function load<T>(
       key: 'orders' | 'vehicles', label: string,
       fetch: Promise<{ data: T[]; summary?: AvailableDispatchOrdersSummary }>,
@@ -376,7 +378,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     ) {
       try {
         const response = await fetch;
-        if (current()) update(response.data, response.summary);
+        if (current()) {
+          update(response.data, response.summary);
+          setLoadedScope(previous => ({ ...previous, [key]: branchId }));
+        }
       } catch {
         if (current()) message.error(`Không tải được ${label} cho tối ưu tự động`);
       } finally {
@@ -417,6 +422,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     void driversApi.getAvailable(selectedBranchId, 'HUB_TO_HUB', planningStartAt).then(({ data }) => {
       if (!current) return;
       setAvailableDrivers(data);
+      setLoadedScope(previous => ({ ...previous, drivers: selectedBranchId }));
       setCounts(previous => ({ ...previous, drivers: data.length }));
     }).catch(() => {
       if (!current) return;
@@ -511,15 +517,9 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       setActiveStepIndex(0);
       void restoreStateForBranch(selectedBranchId, currentReqId);
     }
-    const refresh = () => {
-      if (!demoScopeRef.current) void loadCounts(selectedBranchId, () => active);
-    };
-    void loadCounts(selectedBranchId, () => active);
-    window.addEventListener('focus', refresh);
-    return () => {
-      active = false;
-      window.removeEventListener('focus', refresh);
-    };
+    // The driver effect already runs on a scope or departure change.
+    void loadCounts(selectedBranchId, () => active, false);
+    return () => { active = false; };
   }, [loadCounts, selectedBranchId, restoreStateForBranch]);
 
   const activeOptimizationJobId = optimization?.id;
@@ -531,6 +531,27 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     ACTIVE_OPTIMIZATION_STATUSES.has(activeOptimizationStatus ?? '')
   );
   const canceling = requestingCancellation || activeOptimizationStatus === 'CANCEL_REQUESTED';
+  // Progress updates use the current job snapshot. Coalesce focus events until
+  // the run ends, then fetch newly eligible orders without resetting the plan.
+  useEffect(() => {
+    if (!selectedBranchId || demoScope) {
+      pendingFocus.current = null;
+      return;
+    }
+    if (pendingFocus.current !== selectedBranchId) pendingFocus.current = null;
+    const refresh = () => {
+      if (starting || applying || canceling) {
+        pendingFocus.current = selectedBranchId;
+        return;
+      }
+      pendingFocus.current = null;
+      void loadCounts(selectedBranchId, () => true);
+    };
+    if (pendingFocus.current) refresh();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [selectedBranchId, demoScope, starting, applying, canceling, loadCounts]);
+
   const optimizationDisabled =
     !selectedBranchId || loadingBranches || loadingCounts.orders || loadingCounts.vehicles || loadingCounts.drivers ||
     applying || starting || canceling;
@@ -3604,7 +3625,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           {/* Thẻ 1: Đơn sẵn sàng */}
           <Col xs={12} sm={12} lg={6}>
             <Card
-              loading={loadingCounts.orders}
+              loading={loadingCounts.orders && loadedScope.orders !== selectedBranchId}
               bordered={false}
               style={{
                 borderRadius: 12,
@@ -3650,7 +3671,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           {/* Thẻ 2: Kiện vật lý */}
           <Col xs={12} sm={12} lg={6}>
             <Card
-              loading={loadingCounts.orders}
+              loading={loadingCounts.orders && loadedScope.orders !== selectedBranchId}
               bordered={false}
               style={{
                 borderRadius: 12,
@@ -3696,7 +3717,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           {/* Thẻ 3: Xe đủ điều kiện */}
           <Col xs={12} sm={12} lg={6}>
             <Card
-              loading={loadingCounts.vehicles}
+              loading={loadingCounts.vehicles && loadedScope.vehicles !== selectedBranchId}
               bordered={false}
               style={{
                 borderRadius: 12,
@@ -3742,7 +3763,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
           {/* Thẻ 4: Tài xế khả dụng */}
           <Col xs={12} sm={12} lg={6}>
             <Card
-              loading={loadingCounts.drivers}
+              loading={loadingCounts.drivers && loadedScope.drivers !== selectedBranchId}
               bordered={false}
               style={{
                 borderRadius: 12,

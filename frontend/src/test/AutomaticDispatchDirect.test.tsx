@@ -75,7 +75,14 @@ it('tải lại đơn đủ điều kiện khi quay lại tab điều phối', a
   await act(async () => { render(<App><AutomaticDispatchPage /></App>); });
   const initial = orders.mock.calls.length;
   expect(initial).toBeGreaterThan(0);
+  let resolveRefresh!: () => void;
+  orders.mockImplementationOnce(() => new Promise(resolve => {
+    resolveRefresh = () => resolve({ data: [], status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
+  }));
   await act(async () => { fireEvent.focus(window); });
+  expect(screen.getByText('Đơn sẵn sàng')).toBeVisible();
+  expect(screen.getAllByText('Kiện vật lý')[0]).toBeVisible();
+  await act(async () => { resolveRefresh(); });
   expect(orders).toHaveBeenCalledTimes(initial + 1);
   expect(orders).toHaveBeenLastCalledWith('ALL', 'HUB_TO_HUB', 'AUTOMATIC', { limit: 2000 });
 });

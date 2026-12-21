@@ -18,6 +18,19 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 const BRANCH_STORAGE_KEY = 'tms_branch_id';
 
+// Role grants and permissions are unordered. A different database row order
+// must not remount the whole workspace when the session is renewed.
+function profileKey(profile: User) {
+  return JSON.stringify({
+    ...profile,
+    permissions: [...profile.permissions].sort(),
+    warehouseIds: profile.warehouseIds && [...profile.warehouseIds].sort(),
+    grants: profile.grants.map(grant => JSON.stringify({
+      ...grant, permissions: [...grant.permissions].sort(),
+    })).sort(),
+  });
+}
+
 async function fetchSession() {
   if (typeof authApi.refresh === 'function') {
     try {
@@ -54,7 +67,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [invalidate]);
   const acceptProfile = useCallback((profile: User, accessToken?: string) => {
     const firstProfile = userRef.current === null;
-    if (JSON.stringify(userRef.current) !== JSON.stringify(profile)) invalidate();
+    if (!userRef.current || profileKey(userRef.current) !== profileKey(profile)) invalidate();
     userRef.current = profile; setUser(profile);
     const savedBranch = firstProfile ? sessionStorage.getItem(`tms_branch:${profile.id}`) : null;
     let next = firstProfile && savedBranch ? (savedBranch === 'ALL' ? undefined : savedBranch) : branchRef.current;

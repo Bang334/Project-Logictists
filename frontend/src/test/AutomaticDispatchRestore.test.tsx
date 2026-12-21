@@ -287,6 +287,10 @@ describe('AutomaticDispatchPage reload restore', () => {
     await screen.findByText('Đang chờ xử lý');
     expect(screen.getByText('ORDER-PREVIEW')).toBeVisible();
     await screen.findByText('ALNS · Cải thiện phương án');
+    const requests = vi.mocked(ordersApi.getAvailableForDispatch).mock.calls.length;
+    fireEvent.focus(window);
+    fireEvent.focus(window);
+    expect(ordersApi.getAvailableForDispatch).toHaveBeenCalledTimes(requests);
     const row = screen.getByRole('row', { name: /ORDER-PREVIEW/ });
     fireEvent.click(within(row).getByRole('button', { name: /expand row/i }));
     expect(screen.getByText('PKG-PREVIEW')).toBeVisible();
@@ -294,6 +298,7 @@ describe('AutomaticDispatchPage reload restore', () => {
     vi.mocked(tripsApi.getAutomaticOptimizationJob).mockResolvedValue(axiosResponse(completed));
     expect(await screen.findByText('Chi tiết chi phí phương án tốt nhất', {}, { timeout: 15_000 })).toBeVisible();
     expect(screen.queryByText('ORDER-PREVIEW')).not.toBeInTheDocument();
+    await waitFor(() => expect(ordersApi.getAvailableForDispatch).toHaveBeenCalledTimes(requests + 1));
   }, 60_000);
 
   it('submits an Admin optimization for the whole company without a branch filter', async () => {
