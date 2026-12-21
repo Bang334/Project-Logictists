@@ -30,13 +30,13 @@ describe('Published LoadPlan & routeGeometry contract for Driver', () => {
     username: 'disp1',
     fullName: 'Dispatcher One',
     sessionId: 'session-disp-1',
-    role: Role.DISPATCHER,
+    role: Role.ADMIN,
     branchId: 'branch-1',
     grants: [
       {
-        role: 'TRANSPORT_DISPATCHER',
-        scopeType: 'BRANCH',
-        branchId: 'branch-1',
+        role: 'ADMIN',
+        scopeType: 'COMPANY',
+        branchId: null,
         permissions: ['trips.read', 'trips.plan', 'trips.publish'],
       },
     ],

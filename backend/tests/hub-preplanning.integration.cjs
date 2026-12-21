@@ -413,10 +413,20 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       const path = '/warehouses/' + source.id + '/receiving-status';
       const original = await request(path, warehouse, 200);
       assert.equal(original.full, false);
-      await request(path, dispatcher, 403, { full: true, expectedUpdatedAt: original.updatedAt }, 'PATCH');
-      const full = await request(path, warehouse, 200, { full: true, expectedUpdatedAt: original.updatedAt }, 'PATCH');
-      assert.equal(full.full, true);
-      await request(path, warehouse, 409, { full: false, expectedUpdatedAt: original.updatedAt }, 'PATCH');
+      for (const token of [null, warehouse, dispatcher, admin]) {
+        await request(path, token, 404, { full: true, expectedUpdatedAt: original.updatedAt }, 'PATCH');
+      }
+      assert.deepEqual(await request(path, warehouse, 200), original);
+
+      // Seed a historical full warehouse to exercise retained order and rerouting behavior.
+      const full = await db.$transaction(async tx => {
+        const location = await tx.location.update({ where: { id: source.id }, data: { receivingFull: true } });
+        await tx.auditLog.create({ data: { entityType: 'Location', entityId: source.id, action: 'WAREHOUSE_UPDATED',
+          actorUserId: staff.id, performedBy: staff.id, changeSummary: { receivingFull: true, previousReceivingFull: false } } });
+        return location;
+      });
+      await request(path, warehouse, 404, { full: false, expectedUpdatedAt: full.updatedAt.toISOString() }, 'PATCH');
+      assert.equal((await request(path, warehouse, 200)).full, true);
 
       const replacement = await db.location.create({ data: {
         code: 'REPLACEMENT-' + tenant, name: 'Replacement warehouse', type: 'CENTRAL_WAREHOUSE',
@@ -465,7 +475,7 @@ test('Hub order intake to dispatch preview on isolated PostgreSQL', { timeout: 9
       await request(orderUrl + '/confirm-service', actor, 409, { ...consent, acceptedEstimatedAmountVnd: 225001 });
       await request(orderUrl + '/confirm-service', dispatcher, 403, consent);
       await request(orderUrl + '/confirm-service', actor, 201, consent);
-      await request(path, warehouse, 200, { full: false, expectedUpdatedAt: full.updatedAt }, 'PATCH');
+      await db.location.update({ where: { id: source.id }, data: { receivingFull: false } });
 
       const second = await submit(await create());
       const billed = await request(orderPath + '/' + second.id + '/review', dispatcher, 201, {

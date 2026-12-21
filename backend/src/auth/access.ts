@@ -11,11 +11,7 @@ export const PERMISSIONS = [
   'warehouses.read', 'warehouses.receive', 'warehouses.release', 'warehouses.manage',
 ] as const;
 export const DRIVER_PERMISSIONS = ['driver.profile.read', 'driver.assignments.read', 'driver.assignments.respond', 'driver.trips.execute'] as const;
-export const BRANCH_WEB_ROLES = ['BRANCH_DISPATCH_LEAD', 'TRANSPORT_DISPATCHER'] as const;
-export const ASSIGNABLE_WEB_ROLES = [...BRANCH_WEB_ROLES, 'WAREHOUSE_OPERATOR'] as const;
-export function isBranchWebRole(role: string): role is typeof BRANCH_WEB_ROLES[number] {
-  return BRANCH_WEB_ROLES.some(code => code === role);
-}
+export const ASSIGNABLE_WEB_ROLES = ['WAREHOUSE_OPERATOR'] as const;
 export function isAssignableWebRole(role: string): role is typeof ASSIGNABLE_WEB_ROLES[number] {
   return ASSIGNABLE_WEB_ROLES.some(code => code === role);
 }
@@ -47,11 +43,6 @@ export interface AuthRequest {
   user: Principal;
   headers: Record<string, string | string[] | undefined>;
 }
-// Database grants can remove capabilities. They cannot exceed the approved role policy.
-export const BRANCH_ROLE_PERMISSIONS: Record<typeof BRANCH_WEB_ROLES[number], readonly PermissionCode[]> = {
-  BRANCH_DISPATCH_LEAD: ['branches.read', 'vehicles.read', 'drivers.read', 'customers.read', 'orders.read', 'trips.read', 'trips.approve', 'settings.read', 'warehouses.read'],
-  TRANSPORT_DISPATCHER: ['branches.read', 'vehicles.read', 'drivers.read', 'customers.read', 'orders.read', 'orders.write', 'trips.read', 'trips.plan', 'trips.publish', 'settings.read', 'warehouses.read'],
-};
 export const WAREHOUSE_PERMISSIONS = ['warehouses.read', 'warehouses.receive', 'warehouses.release'] as const;
 export function isWarehouseGrant(grant: AccessGrant): boolean {
   return grant.role === 'WAREHOUSE_OPERATOR' && grant.scopeType === 'LOCATION' && !!grant.branchId && !!grant.locationId;
@@ -61,7 +52,6 @@ export const activeLoginScope: Prisma.UserRoleScopeWhereInput = {
   NOT: { user: { role: 'CUSTOMER' } },
   OR: [
     { scopeType: 'COMPANY', branchId: null, role: { code: 'ADMIN', active: true }, user: { role: { not: 'DRIVER' } } },
-    { scopeType: 'BRANCH', role: { code: { in: [...BRANCH_WEB_ROLES] }, active: true }, branch: { active: true }, user: { role: { not: 'DRIVER' } } },
     { scopeType: 'BRANCH', role: { code: 'DRIVER', active: true }, branch: { active: true }, user: { role: 'DRIVER', driver: { isNot: null } } },
     { scopeType: 'LOCATION', role: { code: 'WAREHOUSE_OPERATOR', active: true }, branch: { active: true },
       location: { active: true, type: 'CENTRAL_WAREHOUSE' }, user: { role: { not: 'DRIVER' } } },
@@ -87,24 +77,14 @@ export function driverWithHubAccount(branchId: string): Prisma.DriverWhereInput 
 }
 export function grantAllows(grant: AccessGrant, permission: string): boolean {
   if (permission === TRIP_SCHEDULE_PUBLISH) {
-    if (grant.role !== 'ADMIN') return grantAllows(grant, 'trips.publish');
-    return grant.scopeType === 'COMPANY' && grant.branchId === null &&
+    return grant.role === 'ADMIN' && grant.scopeType === 'COMPANY' && grant.branchId === null &&
       (grant.permissions.includes('trips.publish') || grant.permissions.includes(TRIP_SCHEDULE_PUBLISH));
   }
   if (!grant.permissions.includes(permission)) return false;
-  if (grant.role === 'ADMIN') return grant.scopeType === 'COMPANY' && grant.branchId === null && !permission.startsWith('driver.') && permission !== 'trips.approve' && permission !== 'trips.publish';
+  if (grant.role === 'ADMIN') return grant.scopeType === 'COMPANY' && grant.branchId === null && !permission.startsWith('driver.');
   if (grant.role === 'DRIVER') return grant.scopeType === 'BRANCH' && !!grant.branchId && !grant.locationId &&
     DRIVER_PERMISSIONS.some(code => code === permission);
-  if (isWarehouseGrant(grant)) return WAREHOUSE_PERMISSIONS.some(code => code === permission);
-  return isBranchWebRole(grant.role) && grant.scopeType === 'BRANCH' && !!grant.branchId &&
-    BRANCH_ROLE_PERMISSIONS[grant.role].some(code => code === permission);
-}
-export function driverPayrollBranch(user: Principal): string | undefined {
-  const branches = new Set(user.grants.flatMap(grant => grant.role === 'BRANCH_DISPATCH_LEAD' &&
-    grant.branchId && grantAllows(grant, 'drivers.read') ? [grant.branchId] : []));
-  if (user.selectedBranchId) return branches.has(user.selectedBranchId) ? user.selectedBranchId : undefined;
-  if (user.branchId && branches.has(user.branchId)) return user.branchId;
-  return branches.size === 1 ? branches.values().next().value : undefined;
+  return isWarehouseGrant(grant) && WAREHOUSE_PERMISSIONS.some(code => code === permission);
 }
 export function hasPermission(user: Principal, permission: PermissionCode, branchId?: string | null): boolean {
   if (branchId && user.selectedBranchId && branchId !== user.selectedBranchId) return false;
@@ -123,8 +103,8 @@ export function branchFilter(user: Principal, permission: PermissionCode, reques
     assertPermission(user, permission, selected);
     return { equals: selected };
   }
-  if (user.grants.some(g => g.role === 'ADMIN' && g.scopeType === 'COMPANY' && g.permissions.includes(permission))) return {};
-  return { in: [...new Set(user.grants.filter(g => isBranchWebRole(g.role) && g.branchId && hasPermission({ ...user, grants: [g] }, permission, g.branchId)).flatMap(g => g.branchId ? [g.branchId] : []))] };
+  if (hasCompanyPermission(user, permission)) return {};
+  return { in: [] };
 }
 export function requireBranch(user: Principal, permission: PermissionCode, requested?: string): string {
   const filter = branchFilter(user, permission, requested);
@@ -148,7 +128,7 @@ export function tripFilter(user: Principal, permission: PermissionCode = 'trips.
 
 export function hasCompanyPermission(user: Principal, permission: PermissionCode): boolean {
   return user.grants.some(grant => grant.role === 'ADMIN' && grant.scopeType === 'COMPANY'
-    && grant.branchId === null && (permission === TRIP_SCHEDULE_PUBLISH ? grantAllows(grant, permission) : grant.permissions.includes(permission)));
+    && grantAllows(grant, permission));
 }
 
 export function assertCompanyPermission(user: Principal, permission: PermissionCode) {

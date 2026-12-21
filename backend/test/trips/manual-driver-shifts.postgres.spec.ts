@@ -10,8 +10,8 @@ const postgres = target ? describe : describe.skip;
 postgres('manual driver shift approval on PostgreSQL', () => {
   let db: PrismaService;
   const principal = (id: string, branchId: string, role: string): Principal => ({
-    id, username: id, fullName: role, sessionId: id,
-    grants: [{ role, scopeType: 'BRANCH', branchId, permissions: [...PERMISSIONS] }],
+    id, username: id, fullName: role, sessionId: id, selectedBranchId: branchId,
+    grants: [{ role, scopeType: 'COMPANY', branchId: null, permissions: [...PERMISSIONS] }],
   });
   beforeAll(() => {
     if (!target || !new URL(target).pathname.includes('test') || target === process.env.DATABASE_URL) {
@@ -69,16 +69,17 @@ postgres('manual driver shift approval on PostgreSQL', () => {
       recordedById: lead.id, reason: 'Existing hours',
     } });
     const service = new DriversService(db, {} as EventsGateway);
-    const transport = principal(planner.id, branch.id, 'TRANSPORT_DISPATCHER');
-    const approver = principal(lead.id, branch.id, 'BRANCH_DISPATCH_LEAD');
+    const transport = principal(planner.id, branch.id, 'ADMIN');
+    const approver = principal(lead.id, branch.id, 'ADMIN');
     const decision = { branchId: branch.id, decision: 'APPROVED' as const, readyAtWarehouse: true };
     await expect(service.manualPlanning(transport, branch.id, warehouse.id, startsAt, endsAt))
       .resolves.toContainEqual(expect.objectContaining({ id: driver.id, eligibility: 'NEEDS_SHIFT' }));
     const request = await service.requestManualShift(transport, {
       branchId: branch.id, warehouseId: warehouse.id, driverId: driver.id, startsAt, endsAt, reason: 'QA supplementary shift',
     }, randomUUID());
-    await expect(service.decideManualShift(transport, request.id, decision, randomUUID())).rejects.toMatchObject({ status: 403 });
-    await expect(service.decideManualShift(principal(lead.id, randomUUID(), 'BRANCH_DISPATCH_LEAD'),
+    const retiredRole = { ...transport, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH' as const, branchId: branch.id, permissions: [...PERMISSIONS] }] };
+    await expect(service.decideManualShift(retiredRole, request.id, decision, randomUUID())).rejects.toMatchObject({ status: 403 });
+    await expect(service.decideManualShift(principal(lead.id, randomUUID(), 'ADMIN'),
       request.id, decision, randomUUID())).rejects.toMatchObject({ status: 403 });
     const keys = [randomUUID(), randomUUID()];
     const results = await Promise.allSettled(keys.map(key => service.decideManualShift(approver, request.id, decision, key)));

@@ -6,7 +6,7 @@ import { OutboxService } from '../common/services/outbox.service';
 import { HubCommandService } from './hub-command.service';
 import { HubExecutionService } from './hub-execution.service';
 
-const actor: Principal = { id: 'dispatcher-user', username: 'd', fullName: 'Dispatcher', sessionId: 's', role: 'DISPATCHER', grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch', permissions: ['trips.publish'] }] };
+const actor: Principal = { id: 'admin-user', username: 'admin', fullName: 'Admin', sessionId: 's', role: 'ADMIN', selectedBranchId: 'branch', grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.publish'] }] };
 const endStop = {
   id: 'end', sequence: 2, stopType: 'DEPOT_END', status: 'COMPLETED', locationId: 'warehouse',
   latitude: 11, longitude: 107, actualArrivalTime: new Date(), actualDepartureTime: null, tasks: [],
@@ -67,7 +67,7 @@ describe('hub trip completion guards', () => {
       currentLatitude: 11, currentLongitude: 107,
     }) }));
     expect(tx.trip.findFirst).toHaveBeenCalledWith({ where: expect.objectContaining({
-      AND: expect.arrayContaining([expect.objectContaining({ managingBranchId: { in: ['branch'] } })]),
+      AND: expect.arrayContaining([expect.objectContaining({ managingBranchId: { equals: 'branch' } })]),
     }) });
   });
   it('rejects completing a trip outside the dispatcher scope', async () => {

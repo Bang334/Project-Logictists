@@ -45,7 +45,7 @@ describe('EventsGateway session and scope authorization', () => {
   it('rechecks current grants before sending job invalidations with event identity', async () => {
     const client = socket();
     client.rooms.add(`branch:${branch}`);
-    auth.authenticateToken.mockResolvedValue({ id: 'user-1', grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: branch, permissions: ['trips.plan', 'trips.read'] }] });
+    auth.authenticateToken.mockResolvedValue({ id: 'user-1', grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan', 'trips.read'] }] });
     await gateway.handleConnection(client);
     gateway.server = { sockets: { sockets: new Map([[client.id, client]]) } } as unknown as Server;
     await gateway.emitOptimizationJobUpdate(branch, { jobId: 'job-1', status: 'RUNNING' });
@@ -59,7 +59,7 @@ describe('EventsGateway session and scope authorization', () => {
     const client = socket();
     client.rooms.add(`branch:${branch}`);
     jest.mocked(client.leave).mockImplementation(room => { client.rooms.delete(room); });
-    auth.authenticateToken.mockResolvedValue({ id: 'user-1', grants: [{ role: 'BRANCH_DISPATCH_LEAD', scopeType: 'BRANCH', branchId: branch, permissions: ['trips.read'] }] });
+    auth.authenticateToken.mockResolvedValue({ id: 'user-1', grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.read'] }] });
     await gateway.handleConnection(client);
     gateway.server = { sockets: { sockets: new Map([[client.id, client]]) } } as unknown as Server;
     prisma.trip.findUnique.mockResolvedValue({ id: 'trip-1', managingBranchId: branch, version: 2 });

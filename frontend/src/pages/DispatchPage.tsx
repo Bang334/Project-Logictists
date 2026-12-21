@@ -151,6 +151,7 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
 
   // Selected Trip & Active Analysis State
   const [activeTrip, setActiveTrip] = useState<Trip | null>(null);
+  const [requestedTripId] = useState(() => new URLSearchParams(window.location.search).get('trip'));
   const [editingTripId, setEditingTripId] = useState<string | null>(null);
   const [loadProfile, setLoadProfile] = useState<LoadProfileResult | null>(null);
   const retainedStops = (trips.find((trip) => trip.id === activeTrip?.id) ?? activeTrip)
@@ -273,13 +274,12 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
       setVehicles(vRes.data);
       setOrders(oRes);
       const visibleTrips = publishView || approvalOnly
-        ? tRes.data.filter(trip => trip.status === 'PLANNED' &&
-            (publishView ? trip.approvedPlanVersion === trip.version : trip.approvedPlanVersion !== trip.version))
+        ? tRes.data.filter(trip => trip.status === 'PLANNED' && (!approvalOnly || trip.approvedPlanVersion !== trip.version))
         : tRes.data;
       setTrips(visibleTrips);
 
       if (!editingTripId) setSelectedVehicleId(id => vRes.data.some(vehicle => vehicle.id === id) ? id : '');
-      const selected = visibleTrips.find(trip => trip.id === activeTrip?.id) ?? visibleTrips[0];
+      const selected = visibleTrips.find(trip => trip.id === (activeTrip?.id ?? requestedTripId)) ?? visibleTrips[0];
       setActiveTrip(selected ?? null);
       if (selected) {
         fetchLoadProfile(selected.id);
@@ -943,12 +943,12 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
         <div>
           <Title level={4} style={{ margin: 0 }}>
             <CompassOutlined style={{ color: '#1d4ed8', marginRight: '8px' }} />
-            {approvalOnly ? 'Duyệt kế hoạch liên kho' : publishView ? 'Phát hành chuyến' : 'Lập kế hoạch liên kho'}
+            {approvalOnly ? 'Duyệt kế hoạch liên kho' : publishView ? 'Duyệt và phát hành lại chuyến' : 'Lập kế hoạch liên kho'}
           </Title>
           <Text type="secondary">
             {approvalOnly
               ? 'Kiểm tra tuyến và phương án xếp/dỡ trước khi duyệt kế hoạch của Điều phối viên.'
-              : publishView ? 'Kiểm tra tuyến và phương án xếp/dỡ của kế hoạch đã duyệt trước khi phát hành.'
+              : publishView ? 'Kiểm tra tuyến, tài xế và dự toán trước khi phát hành lại chuyến.'
               : 'Chọn đơn, sắp thứ tự điểm dừng, gán xe và tài xế để lập kế hoạch.'}
           </Text>
         </div>
@@ -1289,18 +1289,22 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
           </Card>}
 
           {/* DANH SÁCH CÁC CHUYẾN ĐI ĐÃ TẠO */}
-          <Card title={publishView ? 'Kế hoạch chờ phát hành' : approvalOnly ? 'Kế hoạch chờ duyệt' : 'Chuyến đi đang quản lý'}
+          <Card title={publishView ? 'Chuyến chờ duyệt hoặc phát hành lại' : approvalOnly ? 'Kế hoạch chờ duyệt' : 'Chuyến đi đang quản lý'}
             extra={<Button onClick={() => void fetchData()} loading={loading}>Tải lại</Button>} variant="borderless" className="card-elevation">
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               {loadError ? <Alert type="error" showIcon message="Không tải được danh sách chuyến" description={loadError}
                 action={<Button onClick={() => void fetchData()}>Thử lại</Button>} />
                 : !loading && !trips.length && <Text type="secondary">{publishView
-                  ? 'Chưa có kế hoạch đã duyệt chờ phát hành.'
+                  ? 'Chưa có chuyến chờ duyệt hoặc phát hành lại.'
                   : approvalOnly ? 'Chưa có kế hoạch chờ duyệt.' : 'Chưa có chuyến đi.'}</Text>}
               {trips.map((t) => (
                 <div
                   key={t.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={activeTrip?.id === t.id}
                   onClick={() => handleSelectTrip(t)}
+                  onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); handleSelectTrip(t); } }}
                   style={{
                     padding: '12px',
                     borderRadius: '6px',
@@ -1381,17 +1385,17 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
                     {canLoadPlanningInputs && !activeTrip.hubRelayLeg && !activeTrip.planningSnapshot?.hubPartialRecovery && ['DRAFT', 'PLANNED'].includes(activeTrip.status) && (
                       <Button size="small" onClick={() => handleStartEdit(activeTrip)}>Chỉnh sửa kế hoạch</Button>
                     )}
-                    {publishView && activeTrip.status === 'PLANNED' && can('trips.publishSchedule') && (
+                    {publishView && activeTrip.status === 'PLANNED' && can('trips.publish') && (
                       <Button
                         type="primary"
                         size="small"
-                        icon={<CheckCircleOutlined />}
+                        icon={<CheckCircleOutlined aria-hidden="true" />}
                         disabled={activeTrip.approvedPlanVersion !== activeTrip.version || !!pendingPublish}
                         onClick={() => void handlePublishTrip(activeTrip)}
                         loading={publishMutation.saving}
                         style={{ background: '#059669', borderColor: '#059669' }}
                       >
-                        Phát Hành Chuyến (Publish)
+                        Phát hành lại chuyến
                       </Button>
                     )}
                   </Space>
@@ -1405,9 +1409,9 @@ const DispatchPage: React.FC<{ publishView?: boolean }> = ({ publishView = false
             {!hasDraft && activeTrip && <TripCosts
               key={`${activeTrip.id}:${activeTrip.version}`}
               tripId={activeTrip.id} version={activeTrip.version} mode="plan"
-              canEstimate={!publishView && canPlan && can('trips.publish') && ['DRAFT', 'PLANNED'].includes(activeTrip.status) &&
+              canEstimate={(publishView || canPlan) && can('trips.publish') && ['DRAFT', 'PLANNED'].includes(activeTrip.status) &&
                 activeTrip.approvedPlanVersion !== activeTrip.version}
-              approve={!publishView && activeTrip.status === 'PLANNED' && can('trips.approve') &&
+              approve={activeTrip.status === 'PLANNED' && can('trips.approve') &&
                 activeTrip.approvedPlanVersion !== activeTrip.version ? handleApproveTrip : undefined}
             />}
             {draftRouteError && chosenOrders.length > 0 && (

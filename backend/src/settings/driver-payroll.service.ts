@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { assertCompanyPermission, driverPayrollBranch, hasCompanyPermission, Principal } from '../auth/access';
+import { assertCompanyPermission, Principal } from '../auth/access';
 import { HubCommandService, hubJson } from '../hub/hub-command.service';
 import { driverIdentity } from '../hub-driver/driver.scope';
 import { PrismaService } from '../prisma/prisma.service';
@@ -155,13 +155,13 @@ export class DriverPayrollService {
   }
 
   async statistics(user: Principal, dto: DriverPayrollStatsDto) {
-    const company = hasCompanyPermission(user, 'settings.manage');
-    const branchId = company ? dto.branchId : driverPayrollBranch(user);
-    if (!company && (!branchId || dto.branchId !== undefined)) throw new ForbiddenException();
+    assertCompanyPermission(user, 'settings.manage');
+    if (dto.branchId && user.selectedBranchId && dto.branchId !== user.selectedBranchId) throw new ForbiddenException();
+    const branchId = dto.branchId ?? user.selectedBranchId;
     const dates = payrollMonthDates(dto.month);
     const scope = branchId ? { id: branchId } : {};
     return this.db.$transaction(async tx => {
-      const branches = await tx.branch.findMany({ where: company ? {} : scope, orderBy: { code: 'asc' }, select: { id: true, code: true, name: true } });
+      const branches = await tx.branch.findMany({ orderBy: { code: 'asc' }, select: { id: true, code: true, name: true } });
       if (branchId && !branches.some(branch => branch.id === branchId)) throw new NotFoundException('Không tìm thấy chi nhánh.');
       const runs = await tx.payrollPeriod.findMany({ where: { code: dto.month, branch: scope }, select: { branchId: true, runs: {
         where: { status: { in: ['DRAFT', 'CALCULATED', 'APPROVED', 'PAID'] } },
@@ -202,7 +202,7 @@ export class DriverPayrollService {
         (!search || `${driver.fullName} ${driver.code}`.toLocaleLowerCase('vi').includes(search)) &&
         (!dto.review || (dto.review === 'REVIEW') === (issues.length > 0)))
         .sort((left, right) => left.driver.fullName.localeCompare(right.driver.fullName, 'vi') || left.driver.code.localeCompare(right.driver.code));
-      return { month: dto.month, branchId: branchId ?? null, branches: company ? branches : [], branchName: branches.find(row => row.id === branchId)?.name ?? null,
+      return { month: dto.month, branchId: branchId ?? null, branches, branchName: branches.find(row => row.id === branchId)?.name ?? null,
         total: filtered.length, reviewTotal: filtered.filter(row => row.issues.length > 0).length,
         excludedCount: excludedDrivers.length, grossTotal: filtered.reduce((total, row) => total.plus(row.gross), zero).toFixed(),
         items: filtered.slice((dto.page - 1) * dto.pageSize, dto.page * dto.pageSize).map(row => ({ ...row.driver,

@@ -21,7 +21,7 @@ const intakeLabels = { AWAITING_QUOTE: 'Chờ gửi cước đối soát', AWAIT
   AWAITING_FINAL_CUSTOMER: 'Chờ khách xác nhận cước cuối', ACCEPTED: 'Đã xác nhận đối soát', CANCELLED: 'Đã hủy khi đối soát' };
 
 export default function HubOrdersPage() {
-  const { can, branchId, user } = useAuth();
+  const { can, branchId } = useAuth();
   const { message } = App.useApp();
   const [page, setPage] = useState(1), [pageSize, setPageSize] = useState(25), [ready, setReady] = useState(false);
   const [filters, setFilters] = useState<HubOrderFilters>({}), [filterForm] = Form.useForm<HubOrderFilters>();
@@ -98,13 +98,9 @@ export default function HubOrdersPage() {
     }
   };
   const canWrite = (o: HubOrder) => !ready && can('orders.write', { branchId: o.branchId });
-  const canCancel = (order: HubOrder) => {
-    const dispatcher = user?.grants.some(grant => grant.role === 'TRANSPORT_DISPATCHER' && grant.scopeType === 'BRANCH' &&
-      grant.branchId === order.branchId && grant.permissions.includes('orders.write'));
-    return canWrite(order) && !order.hubCancellationPending &&
+  const canCancel = (order: HubOrder) => canWrite(order) && !order.hubCancellationPending &&
       (!order.hubIntakeReview || order.hubIntakeReview.state === 'ACCEPTED') &&
-      (dispatcher ? order.status === 'DRAFT' && order.serviceConfirmedAt == null : ['DRAFT', 'CONFIRMED', 'ASSIGNED'].includes(order.status));
-  };
+      ['DRAFT', 'CONFIRMED', 'ASSIGNED'].includes(order.status);
   return <main id="main-content" className="tms-page" style={{ padding: 20 }}>
     <Typography.Title level={2}>Yêu cầu vận chuyển liên kho</Typography.Title>
     <Typography.Paragraph>{ready
@@ -117,10 +113,9 @@ export default function HubOrdersPage() {
         filterForm.setFieldValue('warehouseReceiving', undefined);
         setFilters(current => ({ ...current, warehouseReceiving: undefined }));
         setReady(v === 'READY'); setDetail(undefined); setReadyDetail(null); setPage(1);
-      }} options={[{ value: 'OWN', label: branchId ? 'Yêu cầu thuộc chi nhánh' : 'Yêu cầu trong phạm vi được cấp' }, { value: 'READY', label: 'READY toàn mạng để ghép chuyến' }]} style={{ minWidth: 280, maxWidth: '100%' }} />}
+      }} options={[{ value: 'OWN', label: branchId ? 'Yêu cầu thuộc chi nhánh' : 'Yêu cầu toàn công ty' }, { value: 'READY', label: 'Đơn sẵn sàng toàn mạng' }]} style={{ minWidth: 280, maxWidth: '100%' }} />}
       <Button onClick={resource.reload} loading={resource.loading}>Tải lại yêu cầu</Button>
     </Space>
-    {ready && <Alert type="info" showIcon message="Được xem và xếp đơn sẵn sàng toàn mạng; sửa/duyệt đơn vẫn do chi nhánh nguồn xử lý." />}
     {(resource.error || mutation.error) && <Alert type="error" showIcon message={resource.error || mutation.error} action={<Button onClick={resource.reload}>Thử lại</Button>} />}
     <Form form={filterForm} layout="inline" onFinish={values => {
       const cleaned = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined && value !== ''));
@@ -172,7 +167,7 @@ export default function HubOrdersPage() {
         {o.hubRelayLocationId && <Button onClick={() => setTrackingRelay(o)}>Hành trình trung chuyển</Button>}
         {!o.hubAutomaticFreight && o.hubIntakeReview && !o.hubIntakeReview.damagedCount && !o.hubIntakeReview.missingPackageIds.length &&
           ['AWAITING_QUOTE', 'AWAITING_CUSTOMER', 'AWAITING_FINAL_QUOTE', 'AWAITING_FINAL_CUSTOMER'].includes(o.hubIntakeReview.state) &&
-          canWrite(o) && user?.grants.some(g => g.role === 'TRANSPORT_DISPATCHER' && g.branchId === o.branchId) &&
+          canWrite(o) &&
           <Button onClick={() => { mutation.clearError(); quoteForm.resetFields(); quoteForm.setFieldsValue({ amountVnd: o.hubIntakeReview?.amountVnd ?? undefined }); setQuoting(o); }}>Gửi cước đối soát</Button>}
         {canWrite(o) && o.status === 'DRAFT' && <>
           {(!o.reviewStatus || o.reviewStatus === 'NEEDS_INFORMATION') && <><Button disabled={mutation.saving} onClick={() => void begin(o)}>Sửa bản khai</Button><Button disabled={mutation.saving} onClick={() => void act(o, 'submit')}>Gửi duyệt yêu cầu</Button></>}
@@ -240,6 +235,11 @@ export default function HubOrdersPage() {
       </Form>
     </Modal>
     <Modal title="Duyệt yêu cầu vận chuyển" open={!!reviewing} footer={null} onCancel={() => { if (!mutation.saving) setReviewing(undefined); }}>
+      {reviewing && <Space direction="vertical" size={2} style={{ marginBottom: 16 }}>
+        {reviewing.stops.map(stop => <Typography.Text key={stop.id}>
+          <strong>{stop.type === 'PICKUP' ? 'Kho nguồn' : 'Kho đích'}</strong> · {stop.address}
+        </Typography.Text>)}
+      </Space>}
       {mutation.error && <Alert type="error" message={mutation.error} />}
       {warehouseOptions.error && <Alert type="error" message={warehouseOptions.error} action={<Button onClick={warehouseOptions.reload}>Tải lại kho</Button>} />}
       <Form form={reviewForm} layout="vertical" disabled={mutation.saving} onFinish={values => {

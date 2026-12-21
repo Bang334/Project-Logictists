@@ -20,9 +20,7 @@ import {
 } from '@nestjs/common';
 import { TripsService } from './trips.service';
 import { HubCommandService, hubJson } from '../hub/hub-command.service';
-import { CreateTripDto } from './dto/create-trip.dto';
 import { Role, TripStatus } from '@prisma/client';
-import { OptimizeTripDto } from './dto/optimize-trip.dto';
 import { RunAutomaticOptimizationDto } from './dto/run-automatic-optimization.dto';
 import { RunDemoOptimizationDto } from './dto/run-demo-optimization.dto';
 import {
@@ -36,7 +34,6 @@ import {
 import { OptimizationJobsService } from './optimization-jobs.service';
 import { Roles } from '../auth/roles.decorator';
 import { PublishTripDto } from './dto/publish-trip.dto';
-import { UpdateTripPlanDto } from './dto/update-trip-plan.dto';
 import { ApplyOptimizationCandidateDto } from './dto/apply-optimization-candidate.dto';
 import { DetachUnpickedOrdersDto } from './dto/detach-unpicked-orders.dto';
 import { ReplaceTripDriverDto } from './dto/replace-trip-driver.dto';
@@ -57,15 +54,6 @@ export class TripsController {
     @Query('branchId') branchId?: string,
   ) {
     return this.tripsService.findAll(req.user, status, branchId);
-  }
-
-  @Post()
-  @RequirePermission('trips.plan')
-  create(
-    @Req() req: AuthRequest,
-    @Body() createTripDto: CreateTripDto,
-  ) {
-    return this.tripsService.create(createTripDto, req.user);
   }
 
   @Get('demo/cases')
@@ -291,12 +279,6 @@ export class TripsController {
     });
   }
 
-  @Post('optimize')
-  @RequirePermission('trips.plan')
-  optimize(@Req() req: AuthRequest, @Body() body: OptimizeTripDto) {
-    return this.tripsService.runOptimization(body, req.user);
-  }
-
   @Post('automatic-optimization')
   @RequirePermission('trips.plan')
   runAutomaticOptimization(
@@ -421,7 +403,7 @@ export class TripsController {
 
   @Get(':id/load-plan')
   @RequirePermission('authenticated')
-  @Roles(Role.ADMIN, Role.DISPATCHER, Role.DRIVER)
+  @Roles(Role.ADMIN, Role.DRIVER)
   getLoadPlan(
     @Req() req: AuthRequest,
     @Param('id') id: string,
@@ -473,16 +455,6 @@ export class TripsController {
         return hubJson({ id: published.id, tripNumber: published.tripNumber, status: published.status,
           version: published.version, publishedAt: published.publishedAt });
       });
-  }
-
-  @Patch(':id/plan')
-  @RequirePermission('trips.plan')
-  updatePlan(
-    @Req() req: AuthRequest,
-    @Param('id') id: string,
-    @Body() body: UpdateTripPlanDto,
-  ) {
-    return this.tripsService.updatePlan(id, body, req.user);
   }
 
   @Post(':id/detach-unpicked')

@@ -16,16 +16,16 @@ describe('TripsService automatic optimization search budget', () => {
   const now = new Date('2026-10-11T01:00:00.000Z');
   const user: Principal = {
     id: 'user-1',
-    username: 'dispatcher',
-    fullName: 'Dispatcher',
+    username: 'admin',
+    fullName: 'Admin',
     sessionId: 'session-1',
-    role: Role.DISPATCHER,
+    role: Role.ADMIN,
     branchId,
     grants: [
       {
-        role: 'TRANSPORT_DISPATCHER',
-        scopeType: 'BRANCH',
-        branchId,
+        role: 'ADMIN',
+        scopeType: 'COMPANY',
+        branchId: null,
         permissions: ['trips.plan'],
       },
     ],

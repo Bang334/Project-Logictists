@@ -1081,9 +1081,9 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
     details.getColumn('cost').numFmt = '#,##0';
     details.getColumn('distance').numFmt = '#,##0.00';
     details.getColumn('duration').numFmt = '#,##0.0';
-    for (const column of ['toll', 'overnight', 'balance']) details.getColumn(column).numFmt = '#,##0';
+    for (const column of ['toll', 'overnight']) details.getColumn(column).numFmt = '#,##0';
     details.getColumn('rest').alignment = { wrapText: true, vertical: 'top' };
-    details.autoFilter = 'A1:O1';
+    details.autoFilter = 'A1:N1';
 
     const note = comparison.addRow([]);
     note.getCell(1).value =

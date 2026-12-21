@@ -80,7 +80,7 @@ export default function TripDriverReplacement({ tripId, version, rejectedDriverI
         {context && <Alert type="warning" message={context.tripNumber}
           description={<><strong>{context.driverName}</strong> · {context.reason}</>} />}
         <Typography.Paragraph style={{ margin: 0 }}>
-          Giữ nguyên mã chuyến, xe, hàng, tuyến và lịch chạy. Trưởng chi nhánh cần duyệt lại trước khi điều phối viên phát hành cho tài xế mới. Tài xế mới có 30 phút để phản hồi kể từ lúc phát hành lại.
+          Admin cần duyệt lại kế hoạch trước khi phát hành cho tài xế mới. Tài xế có 30 phút để phản hồi kể từ lúc phát hành lại.
         </Typography.Paragraph>
         {loading && <Space><Spin size="small" /> Đang kiểm tra hồ sơ, lịch và thời gian đến kho</Space>}
         {error && <Alert type="error" showIcon message={error} action={<Button size="small" onClick={() => {

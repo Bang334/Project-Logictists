@@ -1,4 +1,4 @@
-export const DEMO_ROLES = ['ADMIN', 'BRANCH_DISPATCH_LEAD', 'TRANSPORT_DISPATCHER', 'WAREHOUSE_OPERATOR'] as const;
+export const DEMO_ROLES = ['ADMIN', 'WAREHOUSE_OPERATOR'] as const;
 export type DemoRole = typeof DEMO_ROLES[number];
 export interface DemoAccount { role: DemoRole; username: string }
 export function parseDemoAccounts(value: unknown): DemoAccount[] {

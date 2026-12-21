@@ -16,8 +16,6 @@ import './LoginPage.css';
 
 const LOGIN_ROLES = [
   { role: 'ADMIN', username: 'admin', scope: 'Toàn công ty' },
-  { role: 'BRANCH_DISPATCH_LEAD', username: 'hcm_lead', scope: 'Chi nhánh HCM' },
-  { role: 'TRANSPORT_DISPATCHER', username: 'hcm_transport', scope: 'Chi nhánh HCM' },
   { role: 'WAREHOUSE_OPERATOR', username: 'hcm_warehouse', scope: 'Kho WH-SGN-01 · HCM' },
 ] as const;
 

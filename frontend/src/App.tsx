@@ -24,6 +24,7 @@ const FleetPage = lazy(() => import('./pages/FleetPage'));
 const DispatchPage = lazy(() => import('./pages/DispatchPage'));
 const AutomaticDispatchPage = lazy(() => import('./pages/AutomaticDispatchPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const PublicOrderTrackingPage = lazy(() => import('./pages/PublicOrderTrackingPage'));
 
 const { Content } = Layout;
 
@@ -88,9 +89,6 @@ const MainLayout: React.FC = () => {
         return <CustomersPage />;
       case 'fleet':
         return <FleetPage />;
-      case 'dispatch':
-      case 'dispatch-manual':
-        return <DispatchPage key="planning" />;
       case 'dispatch-publish':
         return <DispatchPage key="publishing" publishView />;
       case 'dispatch-auto':
@@ -108,7 +106,7 @@ const MainLayout: React.FC = () => {
       <a className="skip-link" href="#main-content">Bỏ qua menu, tới nội dung chính</a>
       <Navbar onOpenMenu={() => setMobileMenuOpen(true)} onLogout={() => { setCurrentTab(''); void logout(); }} />
       <Layout>
-        <Sidebar currentTab={currentTab === 'dispatch' ? 'dispatch-manual' : currentTab} onSelectTab={setCurrentTab}
+        <Sidebar currentTab={currentTab} onSelectTab={setCurrentTab}
           mobileOpen={mobileMenuOpen} onCloseMenu={() => setMobileMenuOpen(false)} />
         <Content key={contentKey} className="tms-content" style={{ background: '#f8fafc' }}>
           {error && <Alert type="warning" showIcon message={error} />}
@@ -122,6 +120,7 @@ const MainLayout: React.FC = () => {
 };
 
 const App: React.FC = () => {
+  const isPublicTracking = /^\/tra-cuu\/?$/.test(window.location.pathname);
   return (
     <ConfigProvider
       theme={{
@@ -199,9 +198,11 @@ const App: React.FC = () => {
       }}
     >
       <AntdApp>
-        <AuthProvider>
+        {isPublicTracking ? <PageErrorBoundary><Suspense fallback={<Spin fullscreen aria-label="Đang tải trang tra cứu" />}>
+          <PublicOrderTrackingPage />
+        </Suspense></PageErrorBoundary> : <AuthProvider>
           <MainLayout />
-        </AuthProvider>
+        </AuthProvider>}
       </AntdApp>
     </ConfigProvider>
   );

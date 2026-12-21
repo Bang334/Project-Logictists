@@ -101,25 +101,10 @@ suite('Hub commands: PostgreSQL transactions and concurrent receipts', () => {
     const { order, pkg } = await fixture();
     const r = await receipt(pkg.id);
     await warehouse.confirmReceipt(actor, sourceId, r.id, 1, randomUUID());
-    const own = await db.branch.create({ data: { code: 'READY-' + randomUUID(), name: 'Dispatcher test branch', address: 'Fixture', latitude: 11, longitude: 107 } });
-    const role = await db.accessRole.upsert({
-      where: { code: 'TRANSPORT_DISPATCHER' }, update: {}, create: { code: 'TRANSPORT_DISPATCHER', name: 'Dispatcher' },
-    });
-    for (const code of ['orders.read', 'orders.write', 'trips.plan']) {
-      const permission = await db.permission.upsert({ where: { code }, update: {}, create: { code, description: code } });
-      await db.rolePermission.upsert({
-        where: { roleId_permissionId: { roleId: role.id, permissionId: permission.id } },
-        update: {}, create: { roleId: role.id, permissionId: permission.id },
-      });
-    }
-    const account = await db.user.create({ data: {
-      username: 'ready-test-' + randomUUID(), fullName: 'Dispatcher fixture', role: 'DISPATCHER', password: 'not-a-login-credential',
-      roleScopes: { create: { roleId: role.id, scopeType: 'BRANCH', branchId: own.id } },
-    } });
-    const session = await db.authSession.create({ data: { userId: account.id, expiresAt: new Date(Date.now() + 3600000) } });
-    const dispatcher = { ...await auth.authenticatePayload({ sub: account.id, sid: session.id }), selectedBranchId: own.id };
+    const own = await db.branch.create({ data: { code: 'READY-' + randomUUID(), name: 'Admin test branch', address: 'Fixture', latitude: 11, longitude: 107 } });
+    const scopedAdmin = { ...actor, selectedBranchId: own.id };
     const query = Object.assign(new HubOrderQueryDto(), { branchId: own.id, search: order.orderNumber });
-    const page = await orders.readyQueue(dispatcher, query);
+    const page = await orders.readyQueue(scopedAdmin, query);
     expect(page.total).toBe(1);
     const row = page.items[0];
     expect(row).toMatchObject({ id: order.id, branchId, totalPackages: 1, totalWeightKg: 1, totalVolumeM3: 0.001,
@@ -142,18 +127,18 @@ suite('Hub commands: PostgreSQL transactions and concurrent receipts', () => {
         type, sequence: index + 1, address: 'Legacy fixture', latitude: 10 + index, longitude: 106, contactName: 'Legacy own contact', contactPhone: '000',
       })) },
     } });
-    const hubOnly = await dispatchOrders.getAvailableForDispatch(dispatcher, own.id, 'HUB_TO_HUB');
+    const hubOnly = await dispatchOrders.getAvailableForDispatch(scopedAdmin, own.id, 'HUB_TO_HUB');
     expect(hubOnly.find(item => item.id === order.id)).toEqual(row);
     expect(hubOnly.some(item => item.id === legacy.id)).toBe(false);
-    const mixed = await dispatchOrders.getAvailableForDispatch(dispatcher, own.id);
+    const mixed = await dispatchOrders.getAvailableForDispatch(scopedAdmin, own.id);
     expect(mixed.find(item => item.id === order.id)).toEqual(row);
     expect(mixed.find(item => item.id === legacy.id)).toMatchObject({ stops: [{ contactName: 'Legacy own contact' }, { contactName: 'Legacy own contact' }] });
-    const legacyPreview = await dispatchOrders.getAvailableForDispatchWithSummary(dispatcher, own.id, 20, 0);
+    const legacyPreview = await dispatchOrders.getAvailableForDispatchWithSummary(scopedAdmin, own.id, 20, 0);
     expect(legacyPreview.items.some(item => item.id === order.id)).toBe(false);
     expect(legacyPreview.items.some(item => item.id === legacy.id)).toBe(true);
-    await expect(orders.readyQueue(dispatcher, { ...query, customerId })).rejects.toMatchObject({ status: 400 });
-    await expect(orders.get(dispatcher, order.id)).rejects.toMatchObject({ status: 404 });
-    await expect(orders.cancel(dispatcher, order.id, { version: order.version, reason: 'Out of scope' }, randomUUID())).rejects.toMatchObject({ status: 404 });
+    await expect(orders.readyQueue(scopedAdmin, { ...query, customerId })).rejects.toMatchObject({ status: 400 });
+    await expect(orders.get(scopedAdmin, order.id)).rejects.toMatchObject({ status: 404 });
+    await expect(orders.cancel(scopedAdmin, order.id, { version: order.version, reason: 'Out of scope' }, randomUUID())).rejects.toMatchObject({ status: 404 });
     const original = await orders.get(actor, order.id);
     expect(original.stops[0]).toMatchObject({ contactName: 'READY private fixture name', contactEmail: 'ready-fixture@example.test' });
   });

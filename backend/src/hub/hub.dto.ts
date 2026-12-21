@@ -41,9 +41,6 @@ export class HubTimestampDto {
   @IsISO8601({ strict: true }) @Matches(/(Z|[+-]\d{2}:\d{2})$/) expectedUpdatedAt!: string;
 }
 export class VehicleCheckInDto extends HubTimestampDto {}
-export class WarehouseReceivingDto extends HubTimestampDto {
-  @IsBoolean() full!: boolean;
-}
 export class WarehouseFreightTariffDto extends HubTimestampDto {
   @IsString() @Matches(/\S/) @MaxLength(100) referenceTripNumber!: string;
   @IsInt() @Min(1) @Max(100000) referenceLoadKg!: number;

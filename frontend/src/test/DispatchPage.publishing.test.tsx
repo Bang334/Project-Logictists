@@ -5,6 +5,8 @@ import DispatchPage from '../pages/DispatchPage';
 
 const fixture = vi.hoisted(() => ({
   getTrips: vi.fn<() => Promise<{ data: unknown[] }>>(),
+  approve: vi.fn(),
+  publish: vi.fn(),
   getLoadProfile: vi.fn(),
   getVehicles: vi.fn(),
   getDrivers: vi.fn(),
@@ -15,14 +17,14 @@ const fixture = vi.hoisted(() => ({
 }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({
   branchId: 'branch-hcm',
-  can: (permission: string) => ['trips.read', 'trips.plan', 'trips.publishSchedule'].includes(permission),
+  can: (permission: string) => ['trips.read', 'trips.plan', 'trips.approve', 'trips.publish'].includes(permission),
 }) }));
 vi.mock('../api/client', () => ({
   apiErrorMessage: (error: unknown) => error instanceof Error ? error.message : 'Request failed',
   branchesApi: { getById: vi.fn().mockResolvedValue({ data: {
     id: 'branch-hcm', name: 'HCM', longitude: 106.7, latitude: 10.9,
   } }) },
-  tripsApi: { getAll: fixture.getTrips, getLoadProfile: fixture.getLoadProfile },
+  tripsApi: { getAll: fixture.getTrips, getLoadProfile: fixture.getLoadProfile, approve: fixture.approve, publish: fixture.publish },
   vehiclesApi: { getAvailable: fixture.getVehicles },
   driversApi: { getAvailable: fixture.getDrivers, manualPlanning: fixture.getManualDrivers,
     manualShiftRequests: vi.fn().mockResolvedValue({ data: [] }) },
@@ -40,7 +42,8 @@ vi.mock('../components/MapboxMap', () => ({ default: ({ emptyCenter }: { emptyCe
   <div aria-label="map center">{emptyCenter?.join(',')}</div> }));
 vi.mock('../components/FloorPackingVisualizer', () => ({ default: () => null }));
 vi.mock('../components/MapLocationPickerModal', () => ({ MapLocationPickerModal: () => null }));
-vi.mock('../components/TripCosts', () => ({ default: () => null }));
+vi.mock('../components/TripCosts', () => ({ default: ({ approve }: { approve?: (revision?: string) => Promise<void> }) =>
+  approve ? <button onClick={() => void approve('cost-2')}>Duyệt kế hoạch</button> : null }));
 
 beforeEach(() => {
   Object.defineProperty(window, 'matchMedia', { configurable: true, value: vi.fn().mockImplementation(() => ({
@@ -51,6 +54,8 @@ beforeEach(() => {
   fixture.join.mockReset().mockImplementation((_event, _branch, callback) => callback());
   fixture.getTrips.mockReset().mockResolvedValue({ data: [] });
   fixture.getLoadProfile.mockReset().mockResolvedValue({ data: null });
+  fixture.approve.mockReset();
+  fixture.publish.mockReset();
 });
 afterEach(cleanup);
 
@@ -127,13 +132,11 @@ it('builds a pickup-first draft and loads resources for the suggested warehouse 
 
 it('keeps publishing filters and branch map after realtime updates', async () => {
   render(<App><DispatchPage publishView /></App>);
-  const empty = 'Chưa có kế hoạch đã duyệt chờ phát hành.';
+  const empty = 'Chưa có chuyến chờ duyệt hoặc phát hành lại.';
   expect(await screen.findByText(empty)).toBeVisible();
   expect(await screen.findByLabelText('map center')).toHaveTextContent('106.7,10.9');
 
   const ineligible = [
-    { id: 'pending', status: 'PLANNED', version: 2, approvedPlanVersion: null },
-    { id: 'old-approval', status: 'PLANNED', version: 2, approvedPlanVersion: 1 },
     { id: 'published', status: 'DISPATCHED', version: 1, approvedPlanVersion: 1 },
   ];
   fixture.getTrips.mockResolvedValue({ data: ineligible });
@@ -153,7 +156,7 @@ it('keeps publishing filters and branch map after realtime updates', async () =>
   expect(fixture.join).toHaveBeenCalledExactlyOnceWith('join:branch', 'branch-hcm', expect.any(Function));
   expect(fixture.getTrips).toHaveBeenNthCalledWith(3, 'PLANNED');
   expect(fixture.getLoadProfile).toHaveBeenCalledExactlyOnceWith('approved');
-  expect(screen.getByRole('button', { name: /Phát Hành Chuyến \(Publish\)/ })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Phát hành lại chuyến' })).toBeEnabled();
   expect(screen.queryByText(empty)).not.toBeInTheDocument();
   expect(fixture.getVehicles).not.toHaveBeenCalled();
   expect(fixture.getDrivers).not.toHaveBeenCalled();
@@ -171,5 +174,27 @@ it('does not replace a newer failure with an older empty response', async () => 
   await act(async () => { resolveOlder({ data: [] }); });
   expect(screen.getByText('Không tải được danh sách chuyến')).toBeVisible();
   expect(screen.getByRole('button', { name: 'Thử lại' })).toBeEnabled();
-  expect(screen.queryByText('Chưa có kế hoạch đã duyệt chờ phát hành.')).not.toBeInTheDocument();
+  expect(screen.queryByText('Chưa có chuyến chờ duyệt hoặc phát hành lại.')).not.toBeInTheDocument();
+});
+
+it('lets Admin approve the new trip version before publishing again', async () => {
+  const trip = { id: 'trip-replacement', tripNumber: 'TRIP-REPLACEMENT', status: 'PLANNED', version: 2,
+    approvedPlanVersion: 1, assignments: [], stops: [], totalDistanceKm: 12, totalDurationMinutes: 40,
+    vehicle: { plateNumber: '51C-012.34', model: 'Xe tải' } };
+  fixture.getTrips.mockResolvedValue({ data: [trip] });
+  fixture.approve.mockImplementation(async () => { fixture.getTrips.mockResolvedValue({ data: [{ ...trip, approvedPlanVersion: 2 }] }); });
+  fixture.publish.mockImplementation(async () => {
+    fixture.getTrips.mockResolvedValue({ data: [] });
+    return { data: { ...trip, status: 'DISPATCHED' } };
+  });
+  render(<App><DispatchPage publishView /></App>);
+  const publish = await screen.findByRole('button', { name: 'Phát hành lại chuyến' });
+  expect(publish).toBeDisabled();
+  expect(screen.queryByRole('button', { name: /Tạo chuyến/ })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Duyệt kế hoạch' }));
+  expect(fixture.approve).toHaveBeenCalledWith(trip.id, 2, 'cost-2');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Phát hành lại chuyến' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Phát hành lại chuyến' }));
+  await waitFor(() => expect(fixture.publish).toHaveBeenCalledWith(trip.id, 2, expect.any(String)));
+  expect(await screen.findByText('Chưa có chuyến chờ duyệt hoặc phát hành lại.')).toBeVisible();
 });

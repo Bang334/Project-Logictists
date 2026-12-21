@@ -6,7 +6,7 @@ import { isUUID } from 'class-validator';
 import { Server, Socket } from 'socket.io';
 import { AuthService } from '../auth/auth.service';
 import { ResourceAccess } from '../auth/resource-access.service';
-import { driverPayrollBranch, grantAllows, hasCompanyPermission, hasPermission, isWarehouseGrant, Principal } from '../auth/access';
+import { grantAllows, hasCompanyPermission, hasPermission, isWarehouseGrant, Principal } from '../auth/access';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '@prisma/client';
 
@@ -15,7 +15,7 @@ export class EventsGateway implements OnGatewayInit, OnModuleDestroy {
   @WebSocketServer() server: Server;
   private timer?: ReturnType<typeof setInterval>;
   private readonly identities = new WeakMap<Socket, string>();
-  private readonly payrollSubscribers = new WeakMap<Socket, string | null>();
+  private readonly payrollSubscribers = new WeakSet<Socket>();
   constructor(private readonly auth: AuthService, private readonly access: ResourceAccess, private readonly prisma: PrismaService) {}
   afterInit(server: Server) {
     server.use(async (client, next) => {
@@ -110,16 +110,11 @@ export class EventsGateway implements OnGatewayInit, OnModuleDestroy {
   }
 
   @SubscribeMessage('join:driver-payroll')
-  async joinDriverPayroll(@ConnectedSocket() client: Socket, @MessageBody() requested: unknown) {
+  async joinDriverPayroll(@ConnectedSocket() client: Socket) {
     try {
       const user = await this.identity(client);
-      if (hasCompanyPermission(user, 'settings.manage')) this.payrollSubscribers.set(client, null);
-      else {
-        if (requested != null && (typeof requested !== 'string' || !isUUID(requested))) return { ok: false };
-        const branchId = driverPayrollBranch({ ...user, selectedBranchId: typeof requested === 'string' ? requested : undefined });
-        if (!branchId) return { ok: false };
-        this.payrollSubscribers.set(client, branchId);
-      }
+      if (!hasCompanyPermission(user, 'settings.manage')) return { ok: false };
+      this.payrollSubscribers.add(client);
       return { ok: true };
     } catch { return { ok: false }; }
   }
@@ -129,14 +124,12 @@ export class EventsGateway implements OnGatewayInit, OnModuleDestroy {
     this.payrollSubscribers.delete(client);
   }
 
-  async emitDriverPayrollUpdate(branchId: string) {
+  async emitDriverPayrollUpdate() {
     if (!this.server) throw new Error('Socket.IO server chưa sẵn sàng');
     for (const client of this.server.sockets.sockets.values()) {
-      const selected = this.payrollSubscribers.get(client);
-      if (selected !== null && selected !== branchId) continue;
+      if (!this.payrollSubscribers.has(client)) continue;
       try { await this.emitAuthorized(client, async user => {
-        if (selected === null ? hasCompanyPermission(user, 'settings.manage') :
-          driverPayrollBranch({ ...user, selectedBranchId: selected }) === branchId) client.emit('driver-payroll:updated');
+        if (hasCompanyPermission(user, 'settings.manage')) client.emit('driver-payroll:updated');
       }); } catch { await this.revalidate(client); }
     }
   }

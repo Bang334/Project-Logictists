@@ -5,13 +5,6 @@ import type { FreightTariffInput } from '../types/hub';
 
 const command = (key: string) => ({ headers: { 'Idempotency-Key': key }, timeout: 25000 });
 const warehousePageRequest = (page: number) => ({ params: { page, pageSize: 25 }, timeout: 15000 });
-function parseReceivingStatus(value: unknown) {
-  if (!value || typeof value !== 'object' || !('full' in value) || typeof value.full !== 'boolean' ||
-      !('updatedAt' in value) || typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt))) {
-    throw new Error('Tình trạng tiếp nhận kho không hợp lệ.');
-  }
-  return { full: value.full, updatedAt: value.updatedAt };
-}
 export interface HubOrderFilters { search?: string; status?: string; reviewStatus?: string; packageStatus?: string; sourceLocationId?: string; destinationLocationId?: string; customerId?: string; sourceBranchId?: string; createdFrom?: string; createdTo?: string; warehouseReceiving?: 'FULL' }
 export interface HubRouteFilters { status?: 'current' | 'all' | 'inactive' | 'scheduled' | 'expired'; sourceLocationId?: string; destinationLocationId?: string }
 export interface WarehouseProfile { name: string; address: string; latitude: number; longitude: number; workStartTime: string; workEndTime: string }
@@ -74,10 +67,6 @@ export const hubApi = {
   warehouses: async (page = 1, pageSize = 25, search?: string) =>
     parseHubPage((await apiClient.get<unknown>('/warehouses', { params: { page, pageSize, search } })).data, parseWarehouse),
   network: async (page = 1, pageSize = 25) => parseHubPage((await apiClient.get<unknown>('/warehouses/network', { params: { page, pageSize } })).data, parseWarehouse),
-  receivingStatus: async (id: string) =>
-    parseReceivingStatus((await apiClient.get<unknown>(`/warehouses/${id}/receiving-status`)).data),
-  setReceivingStatus: async (id: string, body: { full: boolean; expectedUpdatedAt: string }, key: string) =>
-    parseReceivingStatus((await apiClient.patch<unknown>(`/warehouses/${id}/receiving-status`, body, command(key))).data),
   createWarehouse: async (body: WarehouseProfile & { branchId: string; code: string; provinceCode: string }, key: string) => parseWarehouse((await apiClient.post<unknown>('/warehouses', body, command(key))).data),
   updateWarehouse: async (id: string, body: WarehouseProfile & { expectedUpdatedAt: string }, key: string) =>
     parseWarehouse((await apiClient.patch<unknown>(`/warehouses/${id}`, body, command(key))).data),

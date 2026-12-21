@@ -4,8 +4,8 @@ import { ResourceAccess } from '../auth/resource-access.service';
 import { Principal } from '../auth/access';
 
 const dispatcher: Principal = {
-  id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session-1',
-  grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['orders.read', 'orders.write'] }],
+  id: 'user-1', username: 'admin', fullName: 'Admin', sessionId: 'session-1',
+  grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['orders.read', 'orders.write'] }],
 };
 
 function cancellationFixture() {

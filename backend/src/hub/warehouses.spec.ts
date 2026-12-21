@@ -170,10 +170,10 @@ describe('warehouse operational reads (repository mocks)', () => {
       { ...base, id: 'away', warehousePresenceLocationId: 'other' }, { ...base, id: 'maintenance', status: 'MAINTENANCE' },
       { ...base, ...present, id: 'home' }, { ...base, ...present, id: 'guest', homeDepotLocationId: 'other' },
     ]);
-    const dispatcher: Principal = {
-      ...reader, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch', permissions: ['warehouses.read', 'trips.plan'] }],
+    const admin: Principal = {
+      ...reader, role: 'ADMIN', selectedBranchId: 'branch', grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['warehouses.read', 'trips.plan'] }],
     };
-    const roster = await service.vehicles(dispatcher, 'warehouse', { page: 1, pageSize: 25, view: 'roster' });
+    const roster = await service.vehicles(admin, 'warehouse', { page: 1, pageSize: 25, view: 'roster' });
     expect(roster.items.map(v => [v.id, v.canCheckIn, v.canCheckOut])).toEqual([
       ['ready', true, false], ['released', false, false], ['away', false, false], ['maintenance', false, false],
       ['home', false, true], ['guest', false, true],

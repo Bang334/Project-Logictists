@@ -128,7 +128,7 @@ describe('LoginPage', () => {
     });
   }, 10_000);
 
-  it('discloses four role choices and fills the selected account without submitting', async () => {
+  it('shows Admin and warehouse login choices and fills the selected account without submitting', async () => {
     jsdom.reconfigure({ url: 'http://localhost:5173' });
     render(
       <AntdApp>
@@ -141,10 +141,12 @@ describe('LoginPage', () => {
     expect(screen.queryByRole('button', { name: /^Chọn vai trò/ })).not.toBeInTheDocument();
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getAllByRole('button', { name: /^Chọn vai trò/ })).toHaveLength(4);
-    fireEvent.click(screen.getByRole('button', { name: 'Chọn vai trò Trưởng chi nhánh' }));
+    expect(screen.getAllByRole('button', { name: /^Chọn vai trò/ })).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: 'Chọn vai trò Trưởng chi nhánh' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Chọn vai trò Điều phối viên vận tải' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Chọn vai trò Nhân viên kho' }));
 
-    await waitFor(() => expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('hcm_lead'));
+    await waitFor(() => expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('hcm_warehouse'));
     expect(screen.getByLabelText('Mật khẩu')).toHaveValue('');
     expect(screen.queryByRole('link', { name: /Mở trang đăng nhập demo/ })).not.toBeInTheDocument();
     expect(authMocks.login).not.toHaveBeenCalled();
@@ -191,9 +193,9 @@ describe('LoginPage', () => {
     render(<AntdApp><LoginPage /></AntdApp>);
     fireEvent.change(screen.getByLabelText('Mật khẩu'), { target: { value: 'test-password' } });
     fireEvent.click(screen.getByRole('button', { name: /Đăng nhập nhanh/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Chọn vai trò Điều phối viên vận tải' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Chọn vai trò Quản trị viên' }));
     await waitFor(() => {
-      expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('hcm_transport');
+      expect(screen.getByLabelText('Tên đăng nhập')).toHaveValue('admin');
       expect(screen.getByLabelText('Mật khẩu')).toHaveValue('');
     });
     expect(authMocks.login).not.toHaveBeenCalled();

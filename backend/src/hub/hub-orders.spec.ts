@@ -9,7 +9,7 @@ import { HubOrdersService } from './hub-orders.service';
 import { assertHubPlanningOrders } from "./hub-planning";
 import { MapboxService } from '../mapbox/mapbox.service';
 
-const user: Principal = { id: 'u', username: 'u', fullName: 'U', sessionId: 's', role: 'DISPATCHER', grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch', permissions: ['orders.read', 'orders.write'] }] };
+const user: Principal = { id: 'u', username: 'u', fullName: 'U', sessionId: 's', role: 'ADMIN', grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['orders.read', 'orders.write'] }] };
 const shop: Principal = { ...user, role: 'CUSTOMER', grants: [] };
 function setup() {
   const order = { id: 'o', branchId: 'branch', customerId: 'customer', status: 'DRAFT', version: 1, reviewStatus: 'APPROVED', packageDataStatus: 'COMPLETE', charges: [], events: [],

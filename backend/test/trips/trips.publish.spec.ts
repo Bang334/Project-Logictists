@@ -4,7 +4,6 @@ import { AccessGrant, TRIP_SCHEDULE_PUBLISH } from '../../src/auth/access';
 import { TripsService } from '../../src/trips/trips.service';
 
 describe('TripsService.publish', () => {
-  const dispatcherGrant: AccessGrant = { role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.publish'] };
   const adminGrant: AccessGrant = { role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.read', TRIP_SCHEDULE_PUBLISH] };
   const trip = {
     id: 'trip-1',
@@ -106,20 +105,18 @@ describe('TripsService.publish', () => {
   it.each([null, 3])('rejects publishing version 4 with approval for %s', async approvedPlanVersion => {
     tx.trip.findUnique.mockResolvedValue({ ...trip, approvedPlanVersion });
     await expect(service.publish('trip-1', { expectedVersion: 4 }, {
-      id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session',
+      id: 'user-1', username: 'admin', fullName: 'Admin', sessionId: 'session',
       grants: [adminGrant],
     })).rejects.toThrow(ConflictException);
     expect(tx.trip.updateMany).not.toHaveBeenCalled();
   });
 
-  it.each([dispatcherGrant, adminGrant])('publishes the approved version with a valid load plan for $role', async grant => {
-    if (grant.scopeType === 'COMPANY') {
-      tx.trip.findUnique.mockResolvedValue({ ...trip, planningSnapshot: { ...trip.planningSnapshot, companyWide: true } });
-    }
+  it('lets Admin publish an approved company-wide version with a valid load plan', async () => {
+    tx.trip.findUnique.mockResolvedValue({ ...trip, planningSnapshot: { ...trip.planningSnapshot, companyWide: true } });
     const result = await service.publish(
       'trip-1',
       { expectedVersion: 4 },
-      { id: 'user-1', username: 'publisher', fullName: 'Publisher', sessionId: 'session', grants: [grant] },
+      { id: 'user-1', username: 'publisher', fullName: 'Publisher', sessionId: 'session', grants: [adminGrant] },
     );
 
     expect(tx.trip.updateMany).toHaveBeenCalledWith({
@@ -141,12 +138,12 @@ describe('TripsService.publish', () => {
     expect(result).toMatchObject({ id: 'trip-1', status: TripStatus.DISPATCHED, version: 5 });
   });
 
-  it('rejects a stale dispatcher version before changing state', async () => {
+  it('rejects a stale trip version before changing state', async () => {
     await expect(
       service.publish(
         'trip-1',
         { expectedVersion: 3 },
-        { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+        { id: 'user-1', username: 'admin', fullName: 'Admin', sessionId: 'session', branchId: 'branch-1', role: Role.ADMIN, grants: [adminGrant] },
       ),
     ).rejects.toBeInstanceOf(ConflictException);
 
@@ -164,7 +161,7 @@ describe('TripsService.publish', () => {
       service.publish(
         'trip-1',
         { expectedVersion: 4 },
-        { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+        { id: 'user-1', username: 'admin', fullName: 'Admin', sessionId: 'session', branchId: 'branch-1', role: Role.ADMIN, grants: [adminGrant] },
       ),
     ).rejects.toBeInstanceOf(ConflictException);
   });
@@ -176,7 +173,7 @@ describe('TripsService.publish', () => {
       service.publish(
         'trip-1',
         { expectedVersion: 4 },
-        { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+        { id: 'user-1', username: 'admin', fullName: 'Admin', sessionId: 'session', branchId: 'branch-1', role: Role.ADMIN, grants: [adminGrant] },
       ),
     ).rejects.toBeInstanceOf(ConflictException);
 
@@ -198,7 +195,7 @@ describe('TripsService.publish', () => {
       service.publish(
         'trip-1',
         { expectedVersion: 4 },
-        { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+        { id: 'user-1', username: 'admin', fullName: 'Admin', sessionId: 'session', branchId: 'branch-1', role: Role.ADMIN, grants: [adminGrant] },
       ),
     ).rejects.toBeInstanceOf(ConflictException);
 
@@ -214,7 +211,7 @@ describe('TripsService.publish', () => {
       service.publish(
         'trip-1',
         { expectedVersion: 4 },
-        { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] },
+        { id: 'user-1', username: 'admin', fullName: 'Admin', sessionId: 'session', branchId: 'branch-1', role: Role.ADMIN, grants: [adminGrant] },
       ),
     ).rejects.toBeInstanceOf(ConflictException);
 

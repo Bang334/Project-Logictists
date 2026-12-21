@@ -2,7 +2,7 @@
 const { createHash } = require('node:crypto');
 const { PrismaClient } = require('@prisma/client');
 const bcrypt = require('bcryptjs');
-const { PERMISSIONS, BRANCH_ROLE_PERMISSIONS, DRIVER_PERMISSIONS, WAREHOUSE_PERMISSIONS } = require('./dist/src/auth/access');
+const { PERMISSIONS, DRIVER_PERMISSIONS, WAREHOUSE_PERMISSIONS } = require('./dist/src/auth/access');
 const { buildCompanySeedCreateData } = require('./dist/src/settings/settings.helpers');
 
 const base = 'http://127.0.0.1:4000';
@@ -45,7 +45,7 @@ async function seedFoundation(db) {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(20261208, 4)`;
     const roles = {};
     for (const [code, permissions] of Object.entries({
-      ADMIN: PERMISSIONS, ...BRANCH_ROLE_PERMISSIONS, WAREHOUSE_OPERATOR: WAREHOUSE_PERMISSIONS, DRIVER: DRIVER_PERMISSIONS,
+      ADMIN: PERMISSIONS, WAREHOUSE_OPERATOR: WAREHOUSE_PERMISSIONS, DRIVER: DRIVER_PERMISSIONS,
     })) {
       roles[code] = await tx.accessRole.upsert({ where: { code }, update: {}, create: { code, name: code } });
       for (const permissionCode of permissions) {
@@ -57,7 +57,7 @@ async function seedFoundation(db) {
     }
     async function account(username, fullName, roleCode, branchId = null, locationId = null) {
       const scopeType = locationId ? 'LOCATION' : branchId ? 'BRANCH' : 'COMPANY';
-      const role = roleCode === 'DRIVER' ? 'DRIVER' : scopeType === 'COMPANY' ? 'ADMIN' : scopeType === 'LOCATION' ? 'STAFF' : 'DISPATCHER';
+      const role = roleCode === 'DRIVER' ? 'DRIVER' : scopeType === 'COMPANY' ? 'ADMIN' : 'STAFF';
       const user = await tx.user.upsert({ where: { username }, update: {},
         create: { username, fullName: '[DEMO] ' + fullName, role, password: hash, branchId, locationId } });
       if (!user.fullName.startsWith('[DEMO]') || user.role !== role) throw new Error('Unexpected account in the demo database');
@@ -86,11 +86,16 @@ async function seedFoundation(db) {
       const [, , address, , latitude, longitude] = network.depots[0];
       const branch = await tx.branch.upsert({ where: { code }, update: {},
         create: { code, name: '[DEMO] Kho vận ' + name, address, latitude, longitude, regionId: area.id } });
-      await account(tag + '_lead', 'Trưởng chi nhánh ' + name, 'BRANCH_DISPATCH_LEAD', branch.id);
-      const dispatch = await account(tag + '_transport', 'Điều phối ' + name, 'TRANSPORT_DISPATCHER', branch.id);
       const customerCode = 'DEMO-CUSTOMER-' + tag.toUpperCase();
       const customer = await tx.customer.upsert({ where: { code: customerCode }, update: {},
         create: { code: customerCode, name: '[DEMO] Khách hàng ' + name, address, phone: '0000000000', contactPerson: '[DEMO] Người gửi' } });
+      const username = tag + '_shop_demo';
+      const shop = await tx.user.upsert({ where: { username }, update: {},
+        create: { username, fullName: '[DEMO] ' + customer.name, role: 'CUSTOMER', password: hash } });
+      if (shop.role !== 'CUSTOMER' || !shop.fullName.startsWith('[DEMO]') || (customer.userId && customer.userId !== shop.id)) {
+        throw new Error('Unexpected customer account in the demo database');
+      }
+      if (!customer.userId) await tx.customer.update({ where: { id: customer.id }, data: { userId: shop.id } });
       const customerScope = { customerId: customer.id, branchId: branch.id };
       await tx.customerBranch.upsert({ where: { customerId_branchId: customerScope }, update: {}, create: customerScope });
       const depots = [];
@@ -135,7 +140,7 @@ async function seedFoundation(db) {
         }
         depots.push({ location, operator, vehicles });
       }
-      seeds.push({ branch, dispatch, customer, depots, readyOrders: network.readyOrders });
+      seeds.push({ branch, admin, customer, shop, depots, readyOrders: network.readyOrders });
     }
     const pairs = seeds.map(({ depots }) => depots.map(d => d.location));
     pairs.push([seeds[0].depots[0].location, seeds[1].depots[0].location],
@@ -165,7 +170,7 @@ async function api(endpoint, { method = 'GET', token, body, operation } = {}) {
 }
 
 async function seedWorkflow(db, seed) {
-  const { branch, dispatch, customer, depots, readyOrders } = seed;
+  const { branch, admin, customer, shop, depots, readyOrders } = seed;
   const tokens = [];
   const login = async user => {
     const { accessToken } = await api('/auth/login', { method: 'POST', body: { username: user.username, password } });
@@ -174,7 +179,8 @@ async function seedWorkflow(db, seed) {
   };
   const post = (token, endpoint, body, operation) => api(endpoint, { method: 'POST', token, body, operation });
   try {
-    const dispatcher = await login(dispatch);
+    const adminToken = await login(admin);
+    const shopToken = await login(shop);
     let sourceOperator;
     for (const [index, { location, operator, vehicles }] of depots.entries()) {
       const token = await login(operator);
@@ -184,7 +190,7 @@ async function seedWorkflow(db, seed) {
           where: { entityType: 'Vehicle', entityId: vehicle.id, action: 'WAREHOUSE_CHECK_IN' },
         });
         if (checkIns === 0) {
-          await post(token, `/warehouses/${location.id}/vehicles/${vehicle.id}/check-in`,
+          await post(adminToken, `/warehouses/${location.id}/vehicles/${vehicle.id}/check-in`,
             { expectedUpdatedAt: vehicle.updatedAt.toISOString() }, 'arrival:' + vehicle.plateNumber);
         }
       }
@@ -200,15 +206,16 @@ async function seedWorkflow(db, seed) {
       const contact = { name: '[DEMO] Người bàn giao', phone: '0000000000' };
       const boxes = Array.from({ length: fixture.count }, () =>
         ({ lengthMm: 550, widthMm: 400, heightMm: 300, weightG: '12000', cargoKind: 'STANDARD', allowUpperTier: true }));
-      let order = await post(dispatcher, '/hub/orders', { customerId: customer.id, sourceLocationId: source.id, destinationLocationId: target.id,
+      let order = await post(shopToken, '/hub/orders', { customerId: customer.id, sourceLocationId: source.id, destinationLocationId: target.id,
         sender: contact, recipient: { ...contact, name: '[DEMO] Người nhận' }, pickupServiceDurationMinutes: 10,
         deliveryServiceDurationMinutes: 10, notes: '[DEMO] ' + ref, items: [{ description: '[DEMO] Thùng hàng mẫu', packageType: 'CARTON', packages: boxes }],
       }, ref + ':order');
       if (fixture.stage === 'draft') continue;
       const root = '/hub/orders/' + order.id;
-      order = await post(dispatcher, root + '/submit', { version: order.version }, ref + ':submit');
-      order = await post(dispatcher, root + '/review', { version: order.version, decision: 'APPROVED' }, ref + ':review');
-      order = await post(dispatcher, root + '/confirm-service', { version: order.version, acceptedProtectionFeeVnd: 0 }, ref + ':service');
+      order = await post(shopToken, root + '/submit', { version: order.version }, ref + ':submit');
+      order = await post(adminToken, root + '/review', { version: order.version, decision: 'APPROVED' }, ref + ':review');
+      order = await post(shopToken, root + '/confirm-service', { version: order.version, acceptedProtectionFeeVnd: 0,
+        acceptedEstimatedAmountVnd: order.hubEstimatedAmountVnd ?? undefined }, ref + ':service');
       if (fixture.stage === 'waiting') continue;
       const receipts = `/warehouses/${source.id}/receipts`;
       const receipt = await post(sourceOperator, receipts, { receiptType: 'FROM_SHIPPER', handedOverByName: contact.name,

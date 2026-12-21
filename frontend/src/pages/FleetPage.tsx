@@ -13,13 +13,19 @@ import { EditBranchModal } from '../components/EditBranchModal';
 import { CreateFleetModal } from '../components/CreateFleetModal';
 import { FleetSchedulePanel, pickerUtc } from '../components/FleetSchedulePanel';
 import { DriverPresencePanel } from '../components/DriverPresencePanel';
+import FleetDispatchApprovals from '../components/FleetDispatchApprovals';
 import { isCompanyAdmin } from '../utils/navigationAccess';
 import { getDriverLicenseMeta } from '../utils/driverLicense';
 const reasons: Record<string, string> = { EMPLOYEE_LINK_MISSING: 'Chưa liên kết Employee', EMPLOYEE_BRANCH_MISMATCH: 'Chi nhánh Employee chưa khớp', PROFILE_NOT_ACTIVE: 'Hồ sơ chưa sẵn sàng', VEHICLE_PROFILE_INCOMPLETE: 'Thiếu cấu hình/điểm xuất phát', DOOR_AND_OBSTACLE_DATA_UNVERIFIED: 'Cửa/vật cản chưa được kiểm chứng', SHIFT_NOT_COVERING_INTERVAL: 'Ca chưa phủ toàn khoảng', EMPLOYEE_LEAVE: 'Có lịch nghỉ', VEHICLE_UNAVAILABILITY: 'Có lịch xe không khả dụng', RESERVED_OR_ASSIGNED: 'Đã giữ lịch/phân công', LICENSE_EXPIRES_BEFORE_WORK_END: 'Bằng hết hạn trước khi kết thúc' };
 const label = (r: FleetProfile) => r.plateNumber ?? r.fullName ?? r.id;
+const fleetTab = () => {
+  const kind = new URLSearchParams(window.location.search).get('kind');
+  return kind === 'drivers' || kind === 'approvals' ? kind : 'vehicles';
+};
 export default function FleetPage() {
   const { can, user, branchId, setBranchId } = useAuth();
-  const [kind, setKind] = useState<FleetKind>(() => new URLSearchParams(window.location.search).get('kind') === 'drivers' ? 'drivers' : 'vehicles'), [tab, setTab] = useState<string>(() => new URLSearchParams(window.location.search).get('kind') === 'drivers' ? 'drivers' : 'vehicles');
+  const [kind, setKind] = useState<FleetKind>(() => fleetTab() === 'drivers' ? 'drivers' : 'vehicles');
+  const [tab, setTab] = useState<string>(fleetTab);
   const [branches, setBranches] = useState<Branch[]>([]), [rows, setRows] = useState<FleetProfile[]>([]), [total, setTotal] = useState(0);
   const [page, setPage] = useState(1), [search, setSearch] = useState(''), [status, setStatus] = useState<string>();
   const [loading, setLoading] = useState(false), [error, setError] = useState('');
@@ -27,6 +33,8 @@ export default function FleetPage() {
   const [availability, setAvailability] = useState<Availability[]>([]), [availabilityMode, setAvailabilityMode] = useState(false);
   const [selected, setSelected] = useState<FleetProfile | null>(null), [creating, setCreating] = useState(false), [linking, setLinking] = useState(false);
   const [editV, setEditV] = useState<Vehicle | null>(null), [editD, setEditD] = useState<Driver | null>(null), [editB, setEditB] = useState<Branch | null>(null);
+  const fleetList = tab === 'vehicles' || tab === 'drivers';
+  const canApprove = can('trips.approve');
   const request = useRef(0);
   useEffect(() => {
     let disposed = false;
@@ -43,19 +51,32 @@ export default function FleetPage() {
       else { setRows(data.items.filter((item): item is FleetProfile => 'id' in item)); setAvailability([]); }
     } catch (e) { if (seq === request.current) { setRows([]); setAvailability([]); setError(apiErrorMessage(e)); } } finally { if (seq === request.current) setLoading(false); }
   }, [branchId, search, status, page, availabilityMode, kind, range]);
-  useEffect(() => { const counter = request; void fetchRows(); return () => { counter.current++; }; }, [fetchRows]);
+  useEffect(() => { if (!fleetList) return; const counter = request; void fetchRows(); return () => { counter.current++; }; }, [fetchRows, fleetList]);
   const open = async (row: FleetProfile, edit = false) => { setError(''); try { const raw = await fleetApi.detail(kind, row.id); const p = profile(raw); if (edit) { if (kind === 'vehicles') setEditV(editVehicle(raw)); else setEditD(editDriver(raw)); } else setSelected(p); } catch (e) { setError(apiErrorMessage(e)); } };
   const changed = async () => { await fetchRows(); if (selected) { try { setSelected(profile(await fleetApi.detail(kind, selected.id))); } catch (e) { setSelected(null); setError(apiErrorMessage(e)); } } };
+  const changeTab = (value: string) => {
+    const query = new URLSearchParams(window.location.search);
+    query.delete('resource');
+    query.set('kind', value);
+    window.history.replaceState(null, '', `${window.location.pathname}?${query}`);
+    setTab(value);
+    if (value === 'vehicles' || value === 'drivers') setKind(value);
+    setPage(1); setSearch(''); setStatus(undefined); setSelected(null); setRows([]);
+  };
   return <div className="tms-page"><Typography.Title level={3}>Xe, tài xế và lịch khả dụng</Typography.Title>
     <Space wrap style={{ marginBottom: 16 }}>
       {(user?.companyScope || (user?.branches.length ?? 0) > 1) && <Select aria-label="Chi nhánh quản lý" value={branchId ?? 'ALL'} style={{ width: 240 }} onChange={v => { setBranchId(v === 'ALL' ? undefined : v); setPage(1); }} options={[{ value: 'ALL', label: 'Tất cả chi nhánh được cấp' }, ...(user?.branches ?? []).map(b => ({ value: b.id, label: b.name }))]} />}
-      <Button onClick={() => void fetchRows()} loading={loading}>Làm mới</Button>
-      {tab !== 'branches' && can(`${kind}.manage`) && <Button type="primary" onClick={() => setCreating(true)}>Tạo {kind === 'vehicles' ? 'xe' : 'tài xế'}</Button>}
+      {fleetList && <Button onClick={() => void fetchRows()} loading={loading}>Làm mới</Button>}
+      {fleetList && can(`${kind}.manage`) && <Button type="primary" onClick={() => setCreating(true)}>Tạo {kind === 'vehicles' ? 'xe' : 'tài xế'}</Button>}
     </Space>
-    {error && <Alert style={{ marginBottom: 12 }} type="error" message={error} action={<Button onClick={() => void fetchRows()}>Thử lại</Button>} />}
-    <Card><Tabs activeKey={tab} onChange={v => { setTab(v); if (v !== 'branches') setKind(v as FleetKind); setPage(1); setSearch(''); setStatus(undefined); setSelected(null); setRows([]); }}
-      items={[{ key: 'vehicles', label: 'Xe' }, { key: 'drivers', label: 'Tài xế' }, ...(!isCompanyAdmin(user) ? [{ key: 'branches', label: 'Chi nhánh' }] : [])]} />
-      {tab === 'branches' ? (can('branches.manage') ? <BranchAdminPanel /> : <Table<Branch> rowKey="id" dataSource={branches} scroll={{ x: 500 }} columns={[{ title: 'Mã', dataIndex: 'code' }, { title: 'Tên', dataIndex: 'name' }, { title: 'Địa chỉ quản lý', dataIndex: 'address' }, { title: 'Thao tác', render: (_, b) => can('branches.manage') && <Button onClick={() => setEditB(b)}>Sửa</Button> }]} />) : <>
+    {fleetList && error && <Alert style={{ marginBottom: 12 }} type="error" message={error} action={<Button onClick={() => void fetchRows()}>Thử lại</Button>} />}
+    <Card><Tabs activeKey={tab} onChange={changeTab}
+      items={[{ key: 'vehicles', label: 'Xe' }, { key: 'drivers', label: 'Tài xế' },
+        ...(canApprove ? [{ key: 'approvals', label: 'Duyệt ca và xe' }] : []),
+        ...(!isCompanyAdmin(user) ? [{ key: 'branches', label: 'Chi nhánh' }] : [])]} />
+      {tab === 'approvals' ? (canApprove && (branchId ? <FleetDispatchApprovals key={branchId} branchId={branchId} canRequest={can('trips.plan', { branchId })} />
+        : <Alert type="info" showIcon message="Chọn chi nhánh quản lý để xem yêu cầu ca và xe." />)) :
+        tab === 'branches' ? (can('branches.manage') ? <BranchAdminPanel /> : <Table<Branch> rowKey="id" dataSource={branches} scroll={{ x: 500 }} columns={[{ title: 'Mã', dataIndex: 'code' }, { title: 'Tên', dataIndex: 'name' }, { title: 'Địa chỉ quản lý', dataIndex: 'address' }, { title: 'Thao tác', render: (_, b) => can('branches.manage') && <Button onClick={() => setEditB(b)}>Sửa</Button> }]} />) : <>
         <Space wrap style={{ marginBottom: 12 }}><Input.Search aria-label="Tìm hồ sơ" placeholder={kind === 'vehicles' ? 'Biển số, dòng xe' : 'Tên, điện thoại'} allowClear onSearch={s => { setSearch(s); setPage(1); }} style={{ width: 240 }} />
           <Select aria-label="Trạng thái" allowClear placeholder="Tất cả trạng thái" value={status} style={{ width: 190 }} onChange={v => { setStatus(v); setPage(1); }} options={(kind === 'vehicles' ? ['AVAILABLE', 'ON_TRIP', 'MAINTENANCE', 'DECOMMISSIONED'] : ['AVAILABLE', 'ON_DUTY', 'ON_LEAVE', 'RESTING']).map(s => ({ value: s, label: s }))} />
           <Button type={availabilityMode ? 'primary' : 'default'} onClick={() => { setAvailabilityMode(v => !v); setPage(1); }}>Tra cứu theo thời gian</Button>

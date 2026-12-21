@@ -71,10 +71,7 @@ function OperationalDashboard({ onNavigate }: { onNavigate: (tab: string) => voi
   const admin = isCompanyAdmin(user);
   const canMonitorTrips = canOpenTab(user, 'trips', can, branchId);
   const companyReport = admin && can('orders.read') && can('trips.read');
-  const leadReport = Boolean(can('orders.read') && can('trips.read') && can('trips.approve') &&
-    user?.grants.some(grant => grant.role === 'BRANCH_DISPATCH_LEAD' && grant.scopeType === 'BRANCH' &&
-      (!branchId || branchId === grant.branchId)));
-  const reportView = companyReport || leadReport;
+  const reportView = companyReport;
   const showSection = (section: string) => !blocked && (!reportView || openSections.includes(section));
   const summary = useSnapshot(`${scope}:${from}:${to}`, refresh,
     signal => dashboardApi.summary({ from, to, branchId }, signal), validRange && (showSection('summary') || showSection('issues')));

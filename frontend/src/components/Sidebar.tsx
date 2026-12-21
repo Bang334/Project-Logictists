@@ -5,8 +5,6 @@ import { Button, Drawer, Grid, Layout, Menu, Tooltip } from 'antd';
 import {
   CarOutlined,
   BankOutlined,
-  CheckCircleOutlined,
-  CompassOutlined,
   DashboardOutlined,
   DatabaseOutlined,
   InboxOutlined,
@@ -35,16 +33,17 @@ const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab, mobileOpen, 
   const [collapsed, setCollapsed] = useState(false);
   const desktopCollapsed = Boolean(screens.lg && collapsed);
   const toggleLabel = collapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên';
-  const approvalDesk = can('trips.approve') && !can('trips.plan');
-  const warehouseOperations = can('warehouses.receive') || can('warehouses.release');
   const groups = isCompanyAdmin(user) ? [
     { label: 'Tổng quan & giám sát', items: [
       { key: 'dashboard', icon: <DashboardOutlined />, label: 'Tổng quan công ty' },
       { key: 'orders', icon: <InboxOutlined />, label: 'Tra cứu đơn vận tải' },
       { key: 'trips', icon: <CarOutlined />, label: 'Giám sát chuyến' },
+      { key: 'actual-costs', icon: <WalletOutlined />, label: 'Chi phí thực tế' },
     ] },
-    { label: 'Tối ưu và mô phỏng', items: [
+    { label: 'Vận hành', items: [
+      { key: 'hub-orders', icon: <InboxOutlined />, label: 'Yêu cầu liên kho' },
       { key: 'dispatch-auto', icon: <ThunderboltOutlined />, label: 'Điều phối tự động' },
+      { key: 'dispatch-publish', icon: <SendOutlined />, label: 'Phát hành lại chuyến' },
     ] },
     { label: 'Danh mục & mạng lưới', items: [
       { key: 'branches', icon: <BankOutlined />, label: 'Quản lý chi nhánh' },
@@ -60,27 +59,7 @@ const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab, mobileOpen, 
     ] },
   ] : [
     { label: 'Vận hành', items: [
-      { key: 'dashboard', icon: <DashboardOutlined />, label: 'Tổng quan vận hành' },
-      { key: 'hub-orders', icon: <InboxOutlined />, label: 'Yêu cầu liên kho' },
-      { key: 'dispatch-manual', icon: approvalDesk ? <CheckCircleOutlined /> : <CompassOutlined />, label: approvalDesk ? 'Duyệt kế hoạch' : 'Lập kế hoạch' },
-      { key: 'dispatch-auto', icon: <ThunderboltOutlined />, label: 'Điều phối tự động' },
-      { key: 'dispatch-publish', icon: <SendOutlined />, label: 'Phát hành chuyến' },
-      { key: 'trips', icon: <CarOutlined />, label: 'Giám sát chuyến' },
-      { key: 'actual-costs', icon: <WalletOutlined />, label: 'Chi phí thực tế' },
-      { key: 'driver-payroll', icon: <WalletOutlined />, label: 'Bảng lương tài xế' },
-      ...(warehouseOperations ? [{ key: 'warehouses', icon: <DatabaseOutlined />, label: 'Kho & giao nhận kiện' }] : []),
-    ] },
-    { label: 'Tra cứu', items: [
-      ...(!warehouseOperations ? [{ key: 'warehouses', icon: <DatabaseOutlined />, label: 'Tra cứu kho' }] : []),
-      { key: 'fleet', icon: <CarOutlined />, label: can('vehicles.manage') || can('drivers.manage') ? 'Quản lý xe và tài xế' : 'Tra cứu xe và tài xế' },
-      { key: 'customers', icon: <UserOutlined />, label: 'Khách hàng vận tải' },
-      { key: 'orders', icon: <InboxOutlined />, label: 'Đơn vận chuyển hiện có' },
-      ...(!can('settings.manage') ? [{ key: 'settings', icon: <SettingOutlined />, label: 'Cấu hình áp dụng' }] : []),
-    ] },
-    { label: 'Quản trị', items: [
-      { key: 'accounts', icon: <UserOutlined />, label: 'Quản lý tài khoản' },
-      { key: 'audit-logs', icon: <DatabaseOutlined />, label: 'Nhật ký thao tác' },
-      ...(can('settings.manage') ? [{ key: 'settings', icon: <SettingOutlined />, label: 'Cấu hình hệ thống' }] : []),
+      { key: 'warehouses', icon: <DatabaseOutlined />, label: 'Kho & giao nhận kiện' },
     ] },
   ];
 

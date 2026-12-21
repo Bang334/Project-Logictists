@@ -39,15 +39,14 @@ export function parseAccountDetail(value: unknown): AccountDetail {
 }
 export interface AccountQuery { page: number; pageSize: number; search?: string; status?: 'active' | 'locked'; branchId?: string }
 export const branchRoleLabels = {
-  BRANCH_DISPATCH_LEAD: 'Trưởng chi nhánh',
-  TRANSPORT_DISPATCHER: 'Điều phối viên vận tải',
   WAREHOUSE_OPERATOR: 'Nhân viên kho',
 };
 export function isBranchAccountRole(code: string): code is keyof typeof branchRoleLabels {
   return Object.prototype.hasOwnProperty.call(branchRoleLabels, code);
 }
 export function roleLabel(code: string): string {
-  const labels: Record<string, string> = { ...branchRoleLabels, ADMIN: 'Quản trị viên', RESOURCE_MANAGER: 'Nhân viên quản lý tài nguyên', DRIVER: 'Tài xế', CUSTOMER: 'Khách hàng', ORDER_SCHEDULER: 'Xử lý đơn' };
+  const labels: Record<string, string> = { ...branchRoleLabels, ADMIN: 'Quản trị viên', DRIVER: 'Tài xế', CUSTOMER: 'Khách hàng',
+    BRANCH_DISPATCH_LEAD: 'Trưởng chi nhánh', TRANSPORT_DISPATCHER: 'Điều phối viên vận tải', RESOURCE_MANAGER: 'Nhân viên quản lý tài nguyên', ORDER_SCHEDULER: 'Xử lý đơn' };
   return labels[code] ?? code;
 }
 export interface CreateAccount { username: string; fullName: string; password: string; roleCode: keyof typeof branchRoleLabels; branchIds: string[]; locationId?: string; employeeId?: string }

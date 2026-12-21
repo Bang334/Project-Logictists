@@ -9,13 +9,21 @@
 
 - Danh sách **Yêu cầu vận chuyển liên kho** gắn nhãn **Kho đầy** ở từng đầu và hỗ trợ lọc qua `GET /hub/orders?warehouseReceiving=FULL` trong phạm vi đơn hiện tại. Chi tiết đơn hiển thị thời điểm báo đầy khi có nhật ký. Đơn đã chốt hoặc đang chạy chỉ có cảnh báo.
 - Khi chọn kho thay thế, Web xem cước qua `POST /hub/orders/:id/warehouse-quote` với phiên bản đơn và mã kho thay thế. API chỉ tính dự kiến. Tại bước gửi khách, backend tính lại và kiểm tra `expectedAutomaticAmountVnd` mà Web đã hiển thị. Tuyến chưa có biểu cước vẫn cho nhập tay. Nếu chưa có kho phù hợp, yêu cầu vẫn chờ xử lý.
-- Nhân viên kho cập nhật tình trạng tại kho được cấp. Đọc `GET /warehouses/:id/receiving-status`. Ghi `PATCH /warehouses/:id/receiving-status` với `full`, `expectedUpdatedAt` và `Idempotency-Key`.
+- Màn hình nhân viên kho đã bỏ thao tác báo đầy và mở lại tiếp nhận. `GET /warehouses/:id/receiving-status` vẫn cho đọc theo quyền hiện có. Tuyến ghi `PATCH /warehouses/:id/receiving-status` đã gỡ và trả HTTP 404.
 - Điều phối viên mở **Duyệt yêu cầu** để đọc `GET /hub/orders/:id/warehouse-options`. API dùng quãng đường xe chạy, từ địa chỉ gửi đến kho nguồn hoặc từ kho đích đến địa chỉ nhận. Kho nguồn thay thế thuộc chi nhánh đang chủ trì đơn. Khi gửi đề xuất, backend kiểm tra lại kho, phiên bản, khoảng cách và tuyến đang phục vụ.
 - `POST /hub/orders/:id/review` với `decision: "APPROVED"` nhận thêm `sourceReplacementId`, `destinationReplacementId` nếu đầu tương ứng đầy, và `estimatedAmountVnd` là tổng cước dự kiến điều phối viên gửi khách. Đơn có đề xuất cước chờ khách xác nhận trên app.
 - **Người gửi bàn giao** dùng `GET /warehouses/:id/inbound-orders?view=handoff`, lọc theo `orderNumber`. Nhân viên được quyền nhận tại kho nguồn thấy thêm `draftReceipts` khi có phiếu nháp của người gửi. Mỗi phần tử gồm `id`, `version`, `receiptNumber`, `count` (số kiện trên phiếu), `pending` (còn kiện chưa kiểm) và `shared` (phiếu liên quan nhiều đơn).
 - Trong cột **Kiểm đếm**, nhấn **Sửa** để mở bản mới nhất của phiếu nháp thuộc một đơn. **Lưu phiếu kiểm đếm** cập nhật phiếu và trả về danh sách. Phiếu nhiều đơn cần mở **Quản lý phiếu kiểm đếm**.
 - Khi mọi kiện đã có kết quả, nhấn **Xác nhận** để xác nhận từng phiếu qua `POST /warehouses/:id/receipts/:receiptId/confirm` với phiên bản phiếu và `Idempotency-Key`. Số kiện chưa lập phiếu bằng 0 vẫn có thể còn phiếu nháp.
 - Web tải lại đơn sau xác nhận. Khi có cước cuối đủ điều kiện và đã thu tiền, kho gửi `POST /warehouses/:id/intake-bills/:orderId/confirm-payment` với `version`, `amountVnd` và `Idempotency-Key`. Đơn đã thu rời danh sách chờ và có thể tra lại ở tab **Hóa đơn**. Đơn theo luồng có cước dự kiến cần đủ kiện hợp lệ và có khoản thu để vào hàng chờ lập chuyến.
+
+## Tra cứu đơn cho người nhận
+
+Người nhận mở `/tra-cuu` và nhập đầy đủ mã đơn liên kho đã gửi yêu cầu. Trang không cần tài khoản, không cần chọn kho. Kho đích được lấy từ điểm giao cuối cùng của đơn.
+
+- `POST /public/orders/lookup` nhận JSON `{ "orderNumber": "<mã đơn>" }`. Phản hồi gồm mã đơn, tên và địa chỉ kho đích, số kiện dự kiến và số kiện kho đã xác nhận, trạng thái và các mốc giờ nếu có. API chỉ trả thông tin cần cho việc đến nhận hàng. Phản hồi có `Cache-Control: no-store`. Mã thiếu hoặc sai định dạng trả `400`, không có đơn phù hợp trả `404`, vượt 30 lượt mỗi phút từ cùng địa chỉ IP trả `429`.
+- **Đủ kiện, có thể đến nhận** dùng cùng điều kiện với thao tác bàn giao ở Web kho. Tất cả kiện còn hiệu lực phải đã được kho đích xác nhận thực nhận và vẫn có mặt tại kho. Sau bàn giao, trang hiển thị **Đã lấy hàng** dựa vào sự kiện nghiệp vụ đã lưu.
+- Giờ dự kiến theo lịch chuyến hiển thị khi mỗi kiện còn thiếu đều có một điểm dỡ hợp lệ tại kho đích trên một chuyến đã phát hành. Mốc hiển thị là giờ đến muộn nhất trong các kế hoạch đó. Giờ kho xác nhận đủ kiện và giờ bàn giao được hiển thị riêng theo giờ Việt Nam.
 
 ## Hợp đồng Shop Live
 

@@ -2,7 +2,7 @@ import { HUB_ORDER_NUMBER_PREFIX, hubOrderWhere } from '../orders/hub-order-mode
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
-import { Principal, assertPermission, branchFilter, grantAllows, isWarehouseGrant } from '../auth/access';
+import { Principal, assertPermission, branchFilter, grantAllows, hasCompanyPermission, isWarehouseGrant } from '../auth/access';
 import { customerAccountFilter } from '../auth/customer-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
@@ -503,12 +503,6 @@ export class HubOrdersService {
     }, async (tx, commandId, current) => {
       const tripIds = await lockHubCancellation(tx, id);
       const order = await this.lock(tx, current, id, input.version);
-      const dispatcher = current.grants.some(grant => grant.role === 'TRANSPORT_DISPATCHER' &&
-        grant.branchId === order.branchId && grantAllows(grant, 'orders.write'));
-      if (dispatcher && (order.serviceConfirmedAt !== null || order.status !== 'DRAFT')) {
-        throw new ForbiddenException({ code: 'HUB_DISPATCHER_CANCEL_AFTER_CONFIRMATION',
-          message: 'Điều phối viên chỉ được hủy đơn trước khi khách xác nhận dịch vụ.' });
-      }
       const intake = readIntake(order.hubIntakeReview);
       if (intake && !['ACCEPTED', 'CANCELLED'].includes(intake.state)) {
         throw new ConflictException('Đơn đang đối soát kiện. Hãy xử lý hủy trong yêu cầu chênh lệch.');
@@ -550,11 +544,8 @@ export class HubOrdersService {
 
   async quoteIntake(user: Principal, id: string, input: IntakeQuoteDto, key?: string) {
     return this.commands.run(user, 'HUB_INTAKE_QUOTE', key, { id, ...input }, async (tx, current) => {
-      if (current.role === 'CUSTOMER') throw new ForbiddenException('Chỉ điều phối viên được gửi báo giá.');
-      const order = await this.detail(tx, current, id, 'orders.write');
-      if (!current.grants.some(g => g.role === 'TRANSPORT_DISPATCHER' && g.branchId === order.branchId && grantAllows(g, 'orders.write'))) {
-        throw new ForbiddenException('Chỉ điều phối viên chi nhánh nguồn được gửi báo giá.');
-      }
+      if (!hasCompanyPermission(current, 'orders.write')) throw new ForbiddenException('Chỉ quản trị viên được gửi báo giá.');
+      await this.detail(tx, current, id, 'orders.write');
     }, async (tx, commandId, current) => {
       const order = await this.lock(tx, current, id, input.version);
       if (order.hubTariffSnapshot) throw new ConflictException('Đơn dùng biểu cước đã chốt. Cước đối soát được tính từ phiếu kho.');

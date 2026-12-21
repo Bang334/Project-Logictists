@@ -65,7 +65,7 @@ describePostgres('Optimization job concurrency (PostgreSQL)', () => {
       },
     });
 
-  it('keeps company jobs out of branch history and denies access by a known job ID', async () => {
+  it('keeps company jobs out of branch history and denies retired roles access by a known job ID', async () => {
     const branchJob = await createJob(`branch-scope-${suffix}`);
     const companyJob = await prisma.optimizationJob.create({ data: {
       branchId, createdById: userId, idempotencyKey: `company-scope-${suffix}`,
@@ -83,8 +83,10 @@ describePostgres('Optimization job concurrency (PostgreSQL)', () => {
     await expect(jobs.get(dispatcher, companyJob.id)).rejects.toMatchObject({ status: 403 });
     await expect(jobs.cancel(dispatcher, companyJob.id)).rejects.toMatchObject({ status: 403 });
     await expect(jobs.getLatestRestorable(dispatcher, 'ALL')).rejects.toMatchObject({ status: 403 });
-    await expect(jobs.getLatestRestorable(dispatcher, branchId)).resolves.toMatchObject({ id: branchJob.id });
-    await expect(jobs.list(dispatcher, branchId)).resolves.toEqual([expect.objectContaining({ id: branchJob.id })]);
+    await expect(jobs.getLatestRestorable(dispatcher, branchId)).rejects.toMatchObject({ status: 403 });
+    const scopedAdmin = { ...admin, selectedBranchId: branchId };
+    await expect(jobs.getLatestRestorable(scopedAdmin, branchId)).resolves.toMatchObject({ id: branchJob.id });
+    await expect(jobs.list(scopedAdmin, branchId)).resolves.toEqual([expect.objectContaining({ id: branchJob.id })]);
     await expect(jobs.getLatestRestorable(admin, 'ALL')).resolves.toMatchObject({ id: companyJob.id, branchId: 'ALL' });
   });
 
@@ -147,8 +149,8 @@ describePostgres('Optimization job concurrency (PostgreSQL)', () => {
     jest.spyOn(control, 'notifyPythonCancel').mockResolvedValue(undefined);
     const jobs = new OptimizationJobsService(prisma, {} as never, {} as never, {} as never, undefined, control);
     const user: Parameters<OptimizationJobsService['cancel']>[0] = {
-      id: userId, username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId,
-      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId, permissions: ['trips.plan'] }],
+      id: userId, username: 'admin', fullName: 'Admin', sessionId: 'session', branchId,
+      grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan'] }],
     };
     let entered = () => {};
     const solverStarted = new Promise<void>(resolve => { entered = resolve; });
@@ -206,8 +208,8 @@ describePostgres('Optimization job concurrency (PostgreSQL)', () => {
 
     const jobs = new OptimizationJobsService(prisma, {} as never, {} as never, {} as never);
     const dispatcher: Parameters<OptimizationJobsService['get']>[0] = {
-      id: userId, username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session',
-      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId, permissions: ['trips.plan'] }],
+      id: userId, username: 'admin', fullName: 'Admin', sessionId: 'session',
+      grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan'] }],
     };
     await expect(jobs.get(dispatcher, job.id)).resolves.toMatchObject({
       status: 'SUCCEEDED', error: null, result: candidates[0].proposal.result,

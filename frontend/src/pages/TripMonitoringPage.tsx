@@ -316,7 +316,6 @@ function ResourceFilter({ kind, value, onChange }: { kind: 'vehicleId' | 'driver
 
 export default function TripMonitoringPage() {
   const { user, branchId, can } = useAuth();
-  const operationalView = !isCompanyAdmin(user);
   const completion = useHubMutation();
   const [query, setQuery] = useState(queryFromUrl);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>();
@@ -330,10 +329,8 @@ export default function TripMonitoringPage() {
   const [subscriptionBranch, setSubscriptionBranch] = useState<string>();
   const [refresh, setRefresh] = useState(0);
   const [incidentTrip, setIncidentTrip] = useState<Pick<MonitoringRow, 'id' | 'tripNumber' | 'managingBranch'>>();
-  const dispatcher = user?.grants.some(grant => grant.role === 'TRANSPORT_DISPATCHER' &&
-    grant.scopeType === 'BRANCH' && (!branchId || grant.branchId === branchId));
-  const canRespond = (id: string) => !!user?.grants.some(grant => grant.role === 'TRANSPORT_DISPATCHER' &&
-    grant.scopeType === 'BRANCH' && grant.branchId === id) && can('trips.publish', { branchId: id });
+  const dispatcher = can('trips.publish');
+  const canRespond = (id: string) => can('trips.publish', { branchId: id });
   const canConfirmIncident = (row: Pick<MonitoringRow, 'managingBranch'>) =>
     !!row.managingBranch && canRespond(row.managingBranch.id);
   const [pod, setPod] = useState<MonitoringPod | null>(null);
@@ -348,7 +345,7 @@ export default function TripMonitoringPage() {
   const detail = loadedDetail?.id === tripId ? loadedDetail : null;
   const tripCancellation = useHubMutation();
   const [cancelReason, setCancelReason] = useState<string>();
-  const canCancel = operationalView && detail?.executionSource === 'HUB_WAREHOUSE' && ['DRAFT', 'PLANNED', 'DISPATCHED', 'IN_PROGRESS'].includes(detail.status)
+  const canCancel = detail?.executionSource === 'HUB_WAREHOUSE' && ['DRAFT', 'PLANNED', 'DISPATCHED', 'IN_PROGRESS'].includes(detail.status)
     && !!detail.managingBranch && can('trips.publish', { branchId: detail.managingBranch.id })
     && !detail.stops.some(stop => stop.tasks.some(task => (task.actualQuantity ?? 0) > 0));
   const rejectedDriver = detail?.assignments.find(assignment => assignment.role === 'PRIMARY' &&
@@ -368,7 +365,7 @@ export default function TripMonitoringPage() {
       key => hubApi.cancelTrip(detail.id, detail.version, reason, key));
     if (result.ok) { setCancelReason(undefined); setRefresh(n => n + 1); }
   };
-  const canComplete = operationalView && detail?.executionSource === 'HUB_WAREHOUSE' && detail.status === 'IN_PROGRESS' &&
+  const canComplete = detail?.executionSource === 'HUB_WAREHOUSE' && detail.status === 'IN_PROGRESS' &&
     !!detail.managingBranch && can('trips.publish', { branchId: detail.managingBranch.id });
   const awaitingDriver = detail?.executionSource === 'HUB_WAREHOUSE' && ['DISPATCHED', 'IN_PROGRESS'].includes(detail.status) &&
     !detail.assignments.some(assignment => assignment.role === 'PRIMARY' && assignment.status === 'ACCEPTED' && !assignment.actualEndTime);
@@ -534,7 +531,7 @@ export default function TripMonitoringPage() {
       <strong>{row.vehicle.plateNumber}</strong>
       {row.assignments.length ? row.assignments.map(assignment => <div key={assignment.id} className="trip-monitor-secondary">
         {assignment.driver.fullName}{' '}<span className="trip-monitor-assignment-state">· {status(assignment.status)}</span>
-        {operationalView && row.managingBranch && canRespond(row.managingBranch.id) &&
+        {row.managingBranch && canRespond(row.managingBranch.id) &&
           row.executionSource === 'HUB_WAREHOUSE' && row.status === 'DISPATCHED' && !row.actualStartTime &&
           assignment.role === 'PRIMARY' && assignment.status === 'REJECTED' && assignment.rejectionReason &&
           <div style={{ marginTop: 6 }}>
@@ -691,13 +688,14 @@ export default function TripMonitoringPage() {
             onChange={() => setRefresh(n => n + 1)} onCancelTrip={requestTripCancellation} />} />}
         {detail.status === 'PLANNED' && detail.assignments.some(a => a.role === 'FORMER_PRIMARY') &&
           <Alert type="info" showIcon style={{ marginTop: 12 }} message="Đã lưu tài xế thay thế"
-            description="Trưởng chi nhánh duyệt phiên bản kế hoạch mới trước khi điều phối viên phát hành lại. Cần rà soát dự toán cho tài xế mới nếu chuyến có dự toán." />}
+            description="Kiểm tra dự toán và duyệt phiên bản kế hoạch mới trước khi phát hành lại." />}
         {awaitingDriver && !rejectedDriver && <Alert type="warning" showIcon
           message="Chờ tài xế chính nhận chuyến" />}
         {canComplete && completion.error && <Alert type="error" showIcon message={completion.error}
           action={<Button onClick={() => { completion.clearError(); setRefresh(n => n + 1); }}>Tải lại chuyến</Button>} />}
         <div className="trip-controls">
-        {can('trips.plan') && canOpenTab(user, 'dispatch-manual', can, branchId) && <Button href="/dispatch-manual">Mở bàn điều phối</Button>}
+        {detail.status === 'PLANNED' && canOpenTab(user, 'dispatch-publish', can, branchId) &&
+          <Button type="primary" href={`/dispatch-publish?trip=${encodeURIComponent(detail.id)}`}>Duyệt và phát hành lại</Button>}
         {canCancel && <>
           <Button danger onClick={requestTripCancellation}>Hủy chuyến</Button>
           <Modal title={`Hủy chuyến ${detail.tripNumber}`} open={cancelReason !== undefined}
@@ -778,9 +776,9 @@ export default function TripMonitoringPage() {
       </>}
       <div className="trip-monitor-section" id="trip-monitor-costs" tabIndex={-1}>
         <TripCosts key={`${detail.id}:${detail.version}`} tripId={detail.id} version={detail.version} mode="monitor"
-          canRecord={operationalView && !!detail.managingBranch && can('trips.publish', { branchId: detail.managingBranch.id }) &&
+          canRecord={!!detail.managingBranch && can('trips.publish', { branchId: detail.managingBranch.id }) &&
             (['DISPATCHED', 'IN_PROGRESS', 'COMPLETED'].includes(detail.status) || !!detail.actualStartTime)}
-          canReview={operationalView && !!detail.managingBranch && can('trips.approve', { branchId: detail.managingBranch.id })}
+          canReview={!!detail.managingBranch && can('trips.approve', { branchId: detail.managingBranch.id })}
         />
       </div>
       <Typography.Title level={3}>Load Plan đã lưu</Typography.Title>

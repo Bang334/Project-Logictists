@@ -10,8 +10,8 @@ const warehouses = [{ id: sourceId, code: 'HCM', name: 'Kho HCM', address: 'Kho 
   { id: destId, code: 'DL', name: 'Kho Đà Lạt', address: 'Kho đích Đà Lạt', managingBranchId: '00000000-0000-4000-8000-000000000007', latitude: 11.9, longitude: 108.4, active: true }];
 const customer = { id: customerId, code: 'SHOP-1', name: 'Shop thử nghiệm', phone: '0000000000', email: null, address: null, contactPerson: null, taxCode: null, version: 1, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z', branches: [{ id: branchId, code: 'HCM', name: 'Chi nhánh HCM', active: true }], canEdit: true, canManageScope: false };
 
-for (const company of [true, false]) test(`driver payroll statistics follows ${company ? 'admin' : 'branch lead'} scope`, async ({ page }) => {
-  await fixture(page, false, company, !company);
+test('driver payroll statistics follows the branch selected by Admin', async ({ page }) => {
+  await fixture(page, false);
   let notifyCompletion: (() => void) | undefined;
   await page.routeWebSocket('wss://hub-api.test/socket.io/**', socket => {
     socket.send('0{"sid":"qa-engine","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}');
@@ -28,23 +28,22 @@ for (const company of [true, false]) test(`driver payroll statistics follows ${c
   let trips = 1;
   await page.route('**/settings/driver-pay/statistics?**', route => {
     const query = new URL(route.request().url()).searchParams;
-    if (!company) expect(query.has('branchId')).toBe(false);
     const row = { id: orderId, code: 'NV-QA', fullName: 'Tài xế QA', branchName: 'Chi nhánh HCM', tripCount: trips,
       mealCount: trips, reviewIssues: ['ACTUAL_DISTANCE_MISSING'], amounts: { base: '10000000', trip: '100000',
         meals: '40000', overtime: '0', gross: '10140000' } };
     const items = query.get('search') === 'missing' ? [] : [row];
     return route.fulfill({ json: { total: items.length, reviewTotal: items.length, grossTotal: items.length ? '10140000' : '0',
-      excludedCount: 0, branchName: company ? null : 'Chi nhánh HCM', items,
-      branches: company ? [{ id: branchId, code: 'HCM', name: 'Chi nhánh HCM' }] : [] } });
+      excludedCount: 0, branchName: query.has('branchId') ? 'Chi nhánh HCM' : null, items,
+      branches: [{ id: branchId, code: 'HCM', name: 'Chi nhánh HCM' }] } });
   });
   await page.goto('/driver-payroll');
   await expect(page.getByRole('heading', { name: 'Bảng lương tài xế' })).toBeVisible();
   await expect(page.getByRole('combobox', { name: 'Chi nhánh', exact: true })).toHaveCount(0);
   const scope = page.getByRole('combobox', { name: 'Chi nhánh làm việc' });
-  await expect(scope).toHaveCount(company ? 1 : 0);
+  await expect(scope).toHaveCount(1);
   const row = page.getByRole('row').filter({ hasText: 'Tài xế QA' });
   await expect(row.getByText('1 suất')).toBeVisible();
-  if (company) {
+  {
     const payrollRequest = (id: string | null) => page.waitForRequest(request => {
       const url = new URL(request.url());
       return url.pathname === '/settings/driver-pay/statistics' && url.searchParams.get('branchId') === id;
@@ -70,6 +69,12 @@ for (const company of [true, false]) test(`driver payroll statistics follows ${c
   await search.fill('missing');
   await search.press('Enter');
   await expect(page.getByText('Không có tài xế phù hợp với bộ lọc.')).toBeVisible();
+});
+
+test('retired branch lead cannot open driver payroll', async ({ page }) => {
+  await fixture(page, false, false, true);
+  await page.goto('/driver-payroll');
+  await expect(page.getByText('Không có quyền truy cập trong phạm vi đang chọn')).toBeVisible();
 });
 
 test('handoff search and reload align with receipt management and wrap without overlap', async ({ page }) => {
@@ -147,16 +152,12 @@ test('warehouse confirms a saved draft from the handoff row before payment', asy
   await expect(edit).toHaveCount(0);
 });
 
-test('warehouse staff marks the assigned warehouse full and confirms a quoted bill', async ({ page }) => {
+test('warehouse staff can confirm a quoted bill without warehouse receiving controls', async ({ page }) => {
   await fixture(page, true);
-  let status = { full: false, updatedAt: '2026-12-15T01:00:00Z' };
   let paidAt: string | null = null;
-  await page.route(`**/warehouses/${sourceId}/receiving-status`, route => {
-    if (route.request().method() === 'PATCH') {
-      expect(route.request().postDataJSON()).toEqual({ full: true, expectedUpdatedAt: status.updatedAt });
-      status = { full: true, updatedAt: '2026-12-15T01:01:00Z' };
-    }
-    return route.fulfill({ json: status });
+  const receivingRequests: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.endsWith('/receiving-status')) receivingRequests.push(request.method());
   });
   await page.route(`**/warehouses/${sourceId}/intake-invoices?**`, route => {
     const items = paidAt ? [{ id: orderId, orderNumber: 'HUB-PAY-QA', customerName: customer.name, amountVnd: 100000,
@@ -185,11 +186,10 @@ test('warehouse staff marks the assigned warehouse full and confirms a quoted bi
     return route.fulfill({ status: 201, json: { paidAt } });
   });
   await page.goto('/warehouses');
-  await page.getByRole('button', { name: 'Xác nhận kho đầy' }).click();
-  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Chuyển về bình thường' })).toBeVisible();
   const waiting = page.getByRole('row').filter({ hasText: 'HUB-WAIT-QUOTE' });
   await expect(waiting.getByText('Chờ điều phối báo cước')).toBeVisible();
+  await expect(page.getByRole('button', { name: /Xác nhận kho đầy|Chuyển về bình thường/ })).toHaveCount(0);
+  expect(receivingRequests).toEqual([]);
   await expect(waiting.getByRole('button', { name: 'Xác nhận thanh toán' })).toBeDisabled();
   await expect(waiting.getByRole('button', { name: 'Hủy do khách từ chối cước' })).toBeDisabled();
   await page.getByRole('searchbox', { name: 'Tìm mã đơn bàn giao' }).fill('HUB-PAY');
@@ -470,7 +470,7 @@ test('dispatcher sends a concrete warehouse intake quote using the current order
   await expect(page.getByRole('button', { name: 'Gửi cước đối soát', exact: true })).toHaveCount(0);
 });
 
-async function fixture(page: Page, warehouseRole: boolean, admin = false, lead = false, warehouseLookupGrant = false) {
+async function fixture(page: Page, warehouseRole: boolean, admin = !warehouseRole, lead = false, warehouseLookupGrant = false) {
   let receipt: Receipt | undefined, order: HubOrder | undefined, confirmed = false, firstConfirm = true;
   let regionId: string | null = null;
   let visitingArrived = false, visitingDeparted = false;
@@ -480,7 +480,10 @@ async function fixture(page: Page, warehouseRole: boolean, admin = false, lead =
   const warehouseRows = warehouses.map(w => ({ ...w, timezone: 'Asia/Ho_Chi_Minh', updatedAt: '2026-12-01T00:00:00.000Z' }));
   const confirmations: Array<{ key: string | undefined; body: unknown }> = [];
   const writes: Array<{ path: string; key: string | undefined; body: unknown }> = [];
-  const permissions = warehouseRole ? ['warehouses.read','warehouses.receive','warehouses.release'] : admin ? ['warehouses.read','warehouses.manage','branches.manage','trips.plan','users.read','users.create','users.lock', 'settings.manage'] : lead ? ['trips.read', 'trips.approve', 'warehouses.read', 'drivers.read'] : ['orders.read','orders.write','customers.read','warehouses.read','trips.read','trips.plan','trips.publish'];
+  const permissions = warehouseRole ? ['warehouses.read','warehouses.receive','warehouses.release'] : admin
+    ? ['orders.read','orders.write','customers.read','warehouses.read','warehouses.manage','branches.read','branches.manage',
+      'trips.read','trips.plan','trips.approve','trips.publish','vehicles.read','drivers.read','users.read','users.create','users.lock','settings.read','settings.manage']
+    : lead ? ['trips.read', 'trips.approve', 'warehouses.read', 'drivers.read'] : ['orders.read','orders.write','customers.read','warehouses.read','trips.read','trips.plan','trips.publish'];
   await page.addInitScript(() => { sessionStorage.setItem('tms_token', 'test-fixture-token'); });
   await page.route('**/*', async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
@@ -534,7 +537,6 @@ async function fixture(page: Page, warehouseRole: boolean, admin = false, lead =
         id: 'new-vehicle', plateNumber: '51C-200.02', updatedAt: '2026-12-07T00:00:00.000Z',
       } } : { state: 'NOT_FOUND' });
     }
-    if (path.endsWith('/receiving-status')) return response({ full: false, updatedAt: '2026-12-15T01:00:00Z' });
     if (path.endsWith('/intake-invoices')) return response(paged([]));
     if (path.endsWith('/inbound-orders')) {
       const packages = [
@@ -574,8 +576,8 @@ async function fixture(page: Page, warehouseRole: boolean, admin = false, lead =
       }
     }
     if (path === '/trips') return response([]);
-    if (path === '/vehicles/hub-use-approvals') return response(lead ? [{ id: vehicleId, plateNumber: '51C-123.45',
-      locationName: 'Kho Đà Lạt', ...vehicleUsePresence, approvedAt, tripNumber: null }] : [], lead ? 200 : 403);
+    if (path === '/vehicles/hub-use-approvals') return response(admin ? [{ id: vehicleId, plateNumber: '51C-123.45',
+      locationName: 'Kho Đà Lạt', ...vehicleUsePresence, approvedAt, tripNumber: null }] : [], admin ? 200 : 403);
     if (request.method() === 'POST') writes.push({ path, key: request.headers()['idempotency-key'], body: request.postDataJSON() });
     if (path === `/warehouses/${sourceId}/vehicles/parked-vehicle/check-out`) { initialParked = false; return response({}, 201); }
     if (path === `/warehouses/${sourceId}/vehicles/new-vehicle/check-in`) {
@@ -587,7 +589,7 @@ async function fixture(page: Page, warehouseRole: boolean, admin = false, lead =
       return response({}, 201);
     }
     if (path === `/vehicles/${vehicleId}/hub-use-approval` && request.method() === 'POST') {
-      if (!lead) return response({ message: 'Không có quyền duyệt' }, 403);
+      if (!admin) return response({ message: 'Không có quyền duyệt' }, 403);
       approvedAt = '2026-12-07T02:00:00.000Z';
       return response({ id: 'approval-test', approvedAt }, 201);
     }
@@ -800,7 +802,7 @@ test('monitoring coalesces trip events while a list request is pending and clear
   await expect(page.getByText('2 chưa đóng')).toHaveCount(0);
 });
 
-test('monitoring keeps dispatcher input through session refreshes that leave trip access unchanged', async ({ page }) => {
+test('monitoring keeps Admin input through session refreshes that leave trip access unchanged', async ({ page }) => {
   await fixture(page, false);
   await page.clock.install();
   let renewals = 0;
@@ -811,9 +813,9 @@ test('monitoring keeps dispatcher input through session refreshes that leave tri
     const permissions = !tripAccess ? ['orders.read'] : renewal % 2 === 0 ? ['trips.publish', 'trips.read'] : ['trips.read', 'trips.publish'];
     if (customerAccess) permissions.push('customers.read');
     const user = {
-      id: 'fixture-user', username: 'fixture', fullName: 'Tài khoản kiểm thử', role: 'DISPATCHER', companyScope: false,
+      id: 'fixture-user', username: 'fixture', fullName: 'Tài khoản kiểm thử', role: 'ADMIN', companyScope: true,
       branches: [{ id: branchId, code: 'HCM', name: 'Chi nhánh HCM' }], permissions,
-      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId, permissions }],
+      grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions }],
     };
     return route.fulfill({ json: { user, accessToken: `fixture-token-${renewal}` } });
   });
@@ -967,15 +969,25 @@ test('automatic dispatch counts drivers at the start time selected on screen', a
   expect(starts).toContain('2026-12-13T03:00:00.000Z');
 });
 
-test('dispatcher rechecks a lost publication response with the same command key', async ({ page }) => {
+test('Admin approves a new version and rechecks a lost publication response with the same command key', async ({ page }) => {
   await fixture(page, false);
   const tripId = 'qa-publish-retry';
-  const trip = { id: tripId, tripNumber: 'HUB-PUBLISH-QA', status: 'PLANNED', version: 2, approvedPlanVersion: 2,
+  const trip = { id: tripId, tripNumber: 'HUB-PUBLISH-QA', status: 'PLANNED', version: 2, approvedPlanVersion: 1,
     vehicle: { plateNumber: '51C-012.34', model: 'Xe tải' }, assignments: [], stops: [],
     totalDistanceKm: 12, totalDurationMinutes: 40 };
   const requests: Array<{ key: string; version: number }> = [];
   await page.route(url => url.pathname === '/trips', route => route.fulfill({ json: [trip] }));
   await page.route(url => url.pathname === `/trips/${tripId}/load-profile`, route => route.fulfill({ json: null }));
+  await page.route(url => url.pathname === `/trips/${tripId}/costs`, route => route.fulfill({ json: {
+    planVersion: 2, page: 1, count: 0, entries: [], approved: [], differenceVnd: null, selectionReason: null,
+    estimate: { planVersion: 2, revision: 'estimate-2', amountVnd: '120000', approvedAt: null,
+      source: 'MANUAL', sourceReference: 'Dự toán kiểm thử', breakdown: null },
+  } }));
+  await page.route(url => url.pathname === `/trips/${tripId}/approve`, route => {
+    expect(route.request().postDataJSON()).toEqual({ expectedVersion: 2, expectedCostRevision: 'estimate-2' });
+    trip.approvedPlanVersion = 2;
+    return route.fulfill({ json: trip });
+  });
   await page.route(url => url.pathname === `/trips/${tripId}/publish`, route => {
     requests.push({ key: route.request().headers()['idempotency-key'], version: route.request().postDataJSON().expectedVersion });
     if (requests.length === 1) return route.abort('failed');
@@ -983,28 +995,33 @@ test('dispatcher rechecks a lost publication response with the same command key'
       publishedAt: '2026-12-13T06:00:00.000Z' } });
   });
   await page.goto('/dispatch-publish');
-  await page.getByRole('button', { name: /Phát Hành Chuyến/ }).click();
+  const publish = page.getByRole('button', { name: 'Phát hành lại chuyến', exact: true });
+  await expect(publish).toBeDisabled();
+  await page.getByRole('button', { name: 'Duyệt kế hoạch', exact: true }).click();
+  await expect(publish).toBeEnabled();
+  await publish.click();
   await expect(page.getByText('Chưa nhận được xác nhận phát hành chuyến HUB-PUBLISH-QA.')).toBeVisible();
   await page.getByRole('button', { name: 'Kiểm tra lại phát hành' }).click();
   await expect(page.getByText('Đã phát hành chuyến HUB-PUBLISH-QA')).toBeVisible();
   expect(requests).toEqual([{ key: expect.stringMatching(/^[a-f0-9-]{36}$/), version: 2 }, requests[0]]);
 });
 
-test('dispatcher plans trips without loading or displaying supplemental shift requests', async ({ page }) => {
+test('Admin cannot open manual planning or fetch its inputs', async ({ page }) => {
   await fixture(page, false);
   let shiftRequests = 0;
   page.on('request', request => {
     if (new URL(request.url()).pathname === '/drivers/manual-shift-requests') shiftRequests++;
   });
   await page.goto('/dispatch-manual');
-  await expect(page.getByText('Chuyến đi đang quản lý', { exact: true })).toBeVisible();
+  await expect(page.getByText('Không có quyền truy cập trong phạm vi đang chọn', { exact: true })).toBeVisible();
   await expect(page.getByText('Yêu cầu ca bổ sung đã gửi', { exact: true })).toHaveCount(0);
   await expect(page.getByLabel('Yêu cầu duyệt ca bổ sung')).toHaveCount(0);
   expect(shiftRequests).toBe(0);
 });
 
-test('branch lead opens and approves a supplemental shift from manual planning', async ({ page }) => {
-  await fixture(page, false, false, true);
+test('Admin opens and approves a supplemental shift from fleet management', async ({ page }) => {
+  await fixture(page, false);
+  await page.addInitScript(id => sessionStorage.setItem('tms_branch_id', id), branchId);
   let decision: { body: unknown; key: string | undefined } | undefined;
   await page.route(url => url.pathname === '/drivers/manual-shift-requests', route => route.fulfill({
     json: decision ? [] : [{ id: 'manual-shift', driver: { fullName: 'Tài xế bổ sung' }, warehouse: { name: 'Kho Sóng Thần' },
@@ -1014,8 +1031,7 @@ test('branch lead opens and approves a supplemental shift from manual planning',
     decision = { body: route.request().postDataJSON(), key: route.request().headers()['idempotency-key'] };
     return route.fulfill({ status: 201, json: {} });
   });
-  await page.goto('/dispatch-manual');
-  await page.getByText('Yêu cầu bổ sung ca', { exact: true }).click();
+  await page.goto('/fleet?kind=approvals');
   await expect(page.getByText('Tài xế bổ sung', { exact: false })).toBeVisible();
   await page.getByRole('button', { name: 'Duyệt ca', exact: true }).click();
   await expect(page.getByText('Tài xế có thể nhận việc tại kho đúng giờ?')).toBeVisible();
@@ -1024,15 +1040,57 @@ test('branch lead opens and approves a supplemental shift from manual planning',
   expect(decision).toEqual({ body: { branchId, decision: 'APPROVED', readyAtWarehouse: true }, key: expect.any(String) });
 });
 
-test('branch lead approves one vehicle use from the confirmed warehouse', async ({ page }) => {
-  const { writes } = await fixture(page, false, false, true);
-  let shiftRequests = 0;
-  page.on('request', request => {
-    if (new URL(request.url()).pathname === '/drivers/manual-shift-requests') shiftRequests++;
+test('Admin requests a supplemental shift only for eligible drivers and reloads the queue', async ({ page }) => {
+  await fixture(page, false);
+  await page.addInitScript(id => sessionStorage.setItem('tms_branch_id', id), branchId);
+  const requestBody = { branchId, warehouseId: sourceId, driverId: 'driver-needs-shift',
+    startsAt: '2027-01-05T01:00:00.000Z', endsAt: '2027-01-05T04:00:00.000Z', reason: 'Bổ sung ca đầu ngày' };
+  let submitted = false;
+  await page.route(url => url.pathname === '/drivers/manual-planning', route => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(Object.fromEntries(query)).toEqual({ branchId, warehouseId: sourceId, at: requestBody.startsAt, until: requestBody.endsAt });
+    return route.fulfill({ json: [
+      { id: 'covered-driver', fullName: 'Tài xế đã có ca', eligibility: 'COVERED' },
+      { id: requestBody.driverId, fullName: 'Tài xế cần ca', eligibility: 'NEEDS_SHIFT' },
+    ] });
   });
-  await page.goto('/dispatch-manual');
-  await expect(page.getByText('Kế hoạch chờ duyệt', { exact: true })).toBeVisible();
-  await expect(page.getByText('Ca bổ sung chờ duyệt', { exact: true })).toHaveCount(0);
+  await page.route(url => url.pathname === '/drivers/manual-shift-requests', route => {
+    if (route.request().method() === 'POST') {
+      expect(route.request().postDataJSON()).toEqual(requestBody);
+      expect(route.request().headers()['idempotency-key']).toMatch(/^[a-f0-9-]{36}$/);
+      submitted = true;
+      return route.fulfill({ json: { id: 'requested-shift' }, status: 201 });
+    }
+    return route.fulfill({ json: submitted ? [{ ...requestBody, id: 'requested-shift',
+      driver: { fullName: 'Tài xế cần ca' }, warehouse: { name: 'Kho HCM' } }] : [] });
+  });
+  await page.goto('/fleet?kind=approvals');
+  await page.getByRole('button', { name: 'Yêu cầu bổ sung ca', exact: true }).click();
+  const form = page.getByRole('dialog', { name: 'Yêu cầu bổ sung ca tài xế' });
+  await expect(form.getByRole('button', { name: 'Tìm tài xế cần bổ sung ca' })).toBeDisabled();
+  await form.getByRole('combobox', { name: 'Kho nhận việc' }).click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: 'HCM — Kho HCM' }).click();
+  const dates = form.locator('.ant-picker-range input');
+  await dates.nth(0).fill('05/01/2027 08:00');
+  await dates.nth(0).press('Enter');
+  await dates.nth(1).fill('05/01/2027 11:00');
+  await dates.nth(1).press('Enter');
+  await form.getByRole('button', { name: 'Tìm tài xế cần bổ sung ca' }).click();
+  await form.getByRole('combobox', { name: 'Tài xế cần bổ sung ca' }).click();
+  const options = page.locator('.ant-select-dropdown:visible .ant-select-item-option');
+  await expect(options).toHaveCount(1);
+  await options.filter({ hasText: 'Tài xế cần ca' }).click();
+  await form.getByLabel('Lý do bổ sung ca').fill(requestBody.reason);
+  await form.getByRole('button', { name: 'Gửi yêu cầu duyệt ca' }).click();
+  await expect(form).toBeHidden();
+  await expect(page.getByRole('row').filter({ hasText: requestBody.reason })).toBeVisible();
+});
+
+test('Admin approves one vehicle use from the confirmed warehouse', async ({ page }) => {
+  const { writes } = await fixture(page, false);
+  await page.addInitScript(id => sessionStorage.setItem('tms_branch_id', id), branchId);
+  await page.route(url => url.pathname === '/drivers/manual-shift-requests', route => route.fulfill({ json: [] }));
+  await page.goto('/fleet?kind=approvals');
   const table = page.getByRole('table').filter({ hasText: '51C-123.45' });
   await expect(table.getByText('Kho Đà Lạt')).toBeVisible();
   await table.getByRole('button', { name: 'Duyệt một chuyến' }).click();
@@ -1044,7 +1102,6 @@ test('branch lead approves one vehicle use from the confirmed warehouse', async 
   }]);
   await page.reload();
   await expect(table.getByText('Đã duyệt một chuyến')).toBeVisible();
-  expect(shiftRequests).toBe(0);
 });
 
 test('order filters send warehouse/status/date criteria and reset paging with mock API', async ({ page }) => {
@@ -1226,14 +1283,15 @@ test('admin opens the selected warehouse configuration over the list and can swi
   await expect(second.getByText('11.9, 108.4', { exact: true })).toBeVisible();
 });
 
-test('branch lead opens warehouse lookup above the list with read-only tabs', async ({ page }) => {
-  await fixture(page, false, false, true);
+test('Admin opens warehouse lookup above the list with read-only handover tabs', async ({ page }) => {
+  await fixture(page, false);
   await page.goto('/warehouses');
-  const open = page.getByRole('button', { name: 'Mở kho', exact: true });
+  const open = page.getByRole('button', { name: 'Xem cấu hình kho', exact: true });
   await open.click();
-  const drawer = page.getByRole('dialog', { name: 'Tra cứu kho HCM — Kho HCM', exact: true });
+  const drawer = page.getByRole('dialog', { name: 'Cấu hình kho HCM — Kho HCM', exact: true });
   await expect(drawer).toBeInViewport();
   await expect(drawer.getByText('Kho nguồn HCM', { exact: true })).toBeVisible();
+  await drawer.getByRole('tab', { name: 'Hàng và chuyến tại kho' }).click();
   await drawer.getByRole('tab', { name: 'Chuyến tại kho', exact: true }).click();
   await expect(drawer.getByRole('row').filter({ hasText: 'TRIP-GHE-KHO' })).toBeVisible();
   await expect(drawer.getByRole('button', { name: /Xác nhận xe|Xác nhận xuất kiện|Lập phiếu nhận/ })).toHaveCount(0);
@@ -1650,17 +1708,17 @@ test('account table keeps long names legible and lock accessible on narrow scree
   await expect(page.getByRole('button', { name: 'Xác nhận khóa', exact: true })).toBeVisible();
 });
 
-test('admin searches for an employee and creates a linked account', async ({ page }) => {
+test('Admin searches for an employee and creates a linked warehouse account', async ({ page }) => {
   await fixture(page, false, true);
   const employee = { id: '00000000-0000-4000-8000-000000000024', employeeCode: 'NV-HCM-24', fullName: 'Nguyễn Minh An' };
-  const created = { id: 'new-account', username: 'dpv_hcm', fullName: employee.fullName, role: 'DISPATCHER', active: true, roleScopes: [],
+  const created = { id: 'new-account', username: 'nvk_hcm', fullName: employee.fullName, role: 'STAFF', active: true, roleScopes: [],
     createdAt: '2026-12-14T08:00:00+07:00', updatedAt: '2026-12-14T08:00:00+07:00' };
   let saved = false;
   await page.route('https://hub-api.test/users?**', route => route.fulfill({ json: { items: saved ? [created] : [], page: 1, pageSize: 20, total: saved ? 1 : 0 } }));
   await page.route('https://hub-api.test/users/staff/profiles?**', route => {
     const query = new URL(route.request().url()).searchParams;
     if (!query.has('branchId')) {
-      expect(query.get('roleCode')).toBe('TRANSPORT_DISPATCHER');
+      expect(query.get('roleCode')).toBe('WAREHOUSE_OPERATOR');
       return route.fulfill({json:{items:[],more:false}});
     }
     expect(query.get('branchId')).toBe(branchId);
@@ -1668,7 +1726,8 @@ test('admin searches for an employee and creates a linked account', async ({ pag
   });
   await page.route('https://hub-api.test/users/staff/preview', route => route.fulfill({json:{username:created.username,hasDefault:true}}));
   await page.route('https://hub-api.test/users/staff', route => {
-    expect(route.request().postDataJSON()).toMatchObject({employeeId:employee.id,employeeVersion:1,fullName:employee.fullName,branchId,mode:'existing'});
+    expect(route.request().postDataJSON()).toMatchObject({ employeeId: employee.id, employeeVersion: 1,
+      fullName: employee.fullName, branchId, mode: 'existing', roleCode: 'WAREHOUSE_OPERATOR', locationId: sourceId });
     saved = true;
     return route.fulfill({ status: 201, json: {...created,employeeId:employee.id} });
   });
@@ -1677,12 +1736,14 @@ test('admin searches for an employee and creates a linked account', async ({ pag
   await page.getByRole('button', { name: 'Tạo tài khoản', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Vai trò', { exact: true }).click();
-  await page.getByRole('option', { name: 'Điều phối viên vận tải', exact: true }).click();
+  await page.getByRole('option', { name: 'Nhân viên kho', exact: true }).click();
   await dialog.getByLabel('Chi nhánh được cấp').click();
   await page.locator('.ant-select-item-option').filter({ hasText: 'Chi nhánh HCM' }).click();
   const picker = dialog.getByRole('combobox', { name: 'Hồ sơ nhân viên', exact: true });
   await picker.fill(employee.employeeCode);
   await page.locator('.ant-select-item-option').filter({ hasText: employee.employeeCode }).click();
+  await dialog.getByRole('combobox', { name: 'Kho được cấp' }).click();
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: 'HCM — Kho HCM' }).click();
   await expect(dialog.getByLabel('Họ tên')).toHaveValue(employee.fullName);
   await expect(dialog.getByLabel('Username')).toHaveValue(created.username);
   await dialog.getByRole('switch').click();
@@ -1759,7 +1820,7 @@ for (const gpsDeparture of [false, true]) test(`warehouse groups a depot and pic
   expect(commands).toEqual([['load', { expectedTripVersion: 2, visit: true, checkedTaskIds: ['one', 'two'] }]]);
 });
 
-test('dispatcher closes an eligible trip after reviewing the recorded depot arrival', async ({ page }) => {
+test('Admin closes an eligible trip after reviewing the recorded depot arrival', async ({ page }) => {
   await fixture(page, false);
   const tripId = 'trip-ready-to-close', stamp = '2026-12-05T02:00:00Z';
   let accepted = false, completed = false;
@@ -1804,10 +1865,11 @@ test('dispatcher closes an eligible trip after reviewing the recorded depot arri
   const completion = overview.getByRole('button', { name: 'Kết thúc chuyến', exact: true });
   await expect(completion).toBeDisabled();
   await expect(overview.getByText('Cần hoàn tất bàn giao, xác nhận rời từng điểm và đến điểm kết thúc.')).toBeVisible();
-  const dispatch = await overview.getByRole('link', { name: 'Mở bàn điều phối' }).boundingBox();
+  await expect(overview.getByRole('link', { name: 'Mở bàn điều phối' })).toHaveCount(0);
+  const cancel = await overview.getByRole('button', { name: 'Hủy chuyến', exact: true }).boundingBox();
   const finish = await completion.boundingBox();
-  expect(dispatch?.y).toBe(finish?.y);
-  expect(dispatch?.height).toBe(finish?.height);
+  expect(cancel?.y).toBe(finish?.y);
+  expect(cancel?.height).toBe(finish?.height);
   accepted = true;
   await page.reload();
   await expect(page.getByText('Chờ tài xế chính nhận chuyến', { exact: true })).toHaveCount(0);
@@ -1853,13 +1915,14 @@ test('warehouse monitors driver milestones from the trip tab', async ({ page }) 
   expect(writes).toEqual([]);
 });
 
-test('dispatcher with an additional warehouse lookup grant reconciles vehicle locations by plate', async ({ page }) => {
-  const { writes } = await fixture(page, false, false, false, true);
+test('Admin reconciles vehicle locations by plate from the warehouse drawer', async ({ page }) => {
+  const { writes } = await fixture(page, false);
   await page.goto('/warehouses');
-  const openWarehouse = () => page.getByRole('row').filter({ hasText: warehouses[0].code }).getByRole('button', { name: 'Mở kho' }).click();
+  const openWarehouse = async () => {
+    await page.getByRole('row').filter({ hasText: warehouses[0].code }).getByRole('button', { name: 'Xem cấu hình kho' }).click();
+    await page.getByRole('tab', { name: 'Đối soát vị trí xe', exact: true }).click();
+  };
   await openWarehouse();
-  const parkingTab = page.getByRole('tab', { name: 'Đối soát vị trí xe', exact: true });
-  await parkingTab.click();
   const parked = page.getByRole('row').filter({ hasText: '43C-100.01' });
   await expect(parked.getByText('Điểm dừng chuyến', { exact: true })).toBeVisible();
   await expect(parked.getByText(/08:15/)).toBeVisible();
@@ -1892,7 +1955,6 @@ test('dispatcher with an additional warehouse lookup grant reconciles vehicle lo
   await expect(parked).toHaveCount(0);
   await page.reload();
   await openWarehouse();
-  await parkingTab.click();
   await expect(newVehicle).toBeVisible();
   await expect(parked).toHaveCount(0);
   expect(writes.map(({ path, body, key }) => [path.split('/').at(-1), body, !!key])).toEqual([
@@ -2042,7 +2104,7 @@ test('dispatcher web workflow leaves service confirmation to the customer', asyn
   await expect(page.getByText('Chờ khách xác nhận trên app', { exact: true })).toBeVisible();
 });
 
-test('dispatcher cannot cancel after the customer confirms, even before warehouse receipt', async ({ page }) => {
+test('Admin can request cancellation of a confirmed order and cannot repeat a pending cancellation', async ({ page }) => {
   await fixture(page, false);
   const order = { id: orderId, orderNumber: 'HUB-CANCEL-TEST', status: 'CONFIRMED', version: 4,
     serviceConfirmedAt: '2026-12-17T01:00:00Z',
@@ -2061,7 +2123,7 @@ test('dispatcher cannot cancel after the customer confirms, even before warehous
   await page.goto('/hub-orders');
   const row = page.getByRole('row').filter({ hasText: 'HUB-CANCEL-TEST' });
   await expect(row).toBeVisible();
-  await expect(row.getByRole('button', { name: 'Hủy đơn', exact: true })).toHaveCount(0);
+  await expect(row.getByRole('button', { name: 'Hủy đơn', exact: true })).toBeVisible();
   order.status = 'ASSIGNED';
   order.hubCancellationPending = true;
   await page.reload();
@@ -2143,8 +2205,8 @@ test('dispatcher workspace lists new driver reports and removes six legacy entri
   await expect(page.getByRole('columnheader', { name: 'Thao tác' })).toHaveCount(0);
 });
 
-test('branch lead confirms actual costs only for a completed trip', async ({ page }) => {
-  await fixture(page, false, false, true);
+test('Admin confirms actual costs only for a completed trip', async ({ page }) => {
+  await fixture(page, false);
   const token = 'a'.repeat(64);
   let confirmed = false;
   await page.route('https://hub-api.test/trip-costs/actual?*', route => {
@@ -2163,8 +2225,9 @@ test('branch lead confirms actual costs only for a completed trip', async ({ pag
   });
   await page.goto('/actual-costs');
   const nav = page.getByRole('menu', { name: 'Danh mục chức năng' });
-  await expect(nav.getByRole('menuitem', { name: 'Tra cứu kho', exact: true })).toBeVisible();
-  for (const name of ['Yêu cầu liên kho', 'Giám sát chuyến']) await expect(nav.getByRole('menuitem', { name, exact: true })).toHaveCount(0);
+  for (const name of ['Kho và tuyến phục vụ', 'Yêu cầu liên kho', 'Giám sát chuyến']) {
+    await expect(nav.getByRole('menuitem', { name, exact: true })).toBeVisible();
+  }
   const completed = page.getByRole('row').filter({ hasText: 'TRIP-DONE' });
   await expect(completed.getByText('30.000 đ', { exact: true })).toBeVisible();
   await expect(page.getByRole('row').filter({ hasText: 'TRIP-RUNNING' }).getByRole('button', { name: 'Xác nhận chi phí thực tế' })).toHaveCount(0);

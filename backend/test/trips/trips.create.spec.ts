@@ -36,7 +36,7 @@ describe('TripsService.create', () => {
           endLocation: { address: 'End', latitude: 10.8, longitude: 106.7 },
           orderIds: ['order-1'],
         },
-        { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.approve'] }] },
+        { id: 'user-1', username: 'admin', fullName: 'Admin', sessionId: 'session', branchId: 'branch-1', selectedBranchId: 'branch-1', role: Role.ADMIN, grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.read', 'trips.plan', 'trips.approve'] }] },
       ),
     ).rejects.toThrow(BadRequestException);
     await expect(
@@ -51,7 +51,7 @@ describe('TripsService.create', () => {
           endLocation: { address: 'End', latitude: 10.8, longitude: 106.7 },
           orderIds: ['order-1'],
         },
-        { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.approve'] }] },
+        { id: 'user-1', username: 'admin', fullName: 'Admin', sessionId: 'session', branchId: 'branch-1', selectedBranchId: 'branch-1', role: Role.ADMIN, grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.read', 'trips.plan', 'trips.approve'] }] },
       ),
     ).rejects.toThrow('chưa được gán kho đỗ');
   });
@@ -98,7 +98,7 @@ describe('TripsService.create', () => {
       },
     };
     const service = new TripsService(prisma as never, {} as never, {} as never, { tripInputs: jest.fn() } as never);
-    const user = { id: 'user-1', username: 'dispatcher', fullName: 'Dispatcher', sessionId: 'session', branchId: 'branch-1', role: Role.DISPATCHER, grants: [{ role: 'TRANSPORT_DISPATCHER' as const, scopeType: 'BRANCH' as const, branchId: 'branch-1', permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] };
+    const user = { id: 'user-1', username: 'admin', fullName: 'Admin', sessionId: 'session', branchId: 'branch-1', selectedBranchId: 'branch-1', role: Role.ADMIN, grants: [{ role: 'ADMIN' as const, scopeType: 'COMPANY' as const, branchId: null, permissions: ['trips.read', 'trips.plan', 'trips.publish'] }] };
     const dto = {
       idempotencyKey: '0e0b449b-aaaf-41a5-aec2-ab270f247a87',
       vehicleId: 'vehicle-1',

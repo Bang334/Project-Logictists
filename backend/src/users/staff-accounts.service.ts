@@ -18,8 +18,6 @@ const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Mi
 const roleNames = {
   DRIVER: 'Tài xế',
   WAREHOUSE_OPERATOR: 'Nhân viên kho',
-  TRANSPORT_DISPATCHER: 'Điều phối viên vận tải',
-  BRANCH_DISPATCH_LEAD: 'Trưởng chi nhánh',
 };
 
 function eligible(role: StaffIdentity['roleCode'], branchId?: string): Prisma.EmployeeWhereInput {
@@ -89,9 +87,7 @@ export class StaffAccountsService {
   }
 
   private async username(tx: Prisma.TransactionClient, dto: StaffIdentity, lock: boolean) {
-    const [branch] = await tx.$queryRaw<
-      Array<{ name: string; code: string }>
-    >`SELECT name,code FROM branches WHERE id=${dto.branchId} AND active FOR SHARE`;
+    const [branch] = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM branches WHERE id=${dto.branchId} AND active FOR SHARE`;
     if (!branch) throw new BadRequestException('Chi nhánh đã ngừng hoạt động.');
     let base: string;
     if (dto.roleCode === 'WAREHOUSE_OPERATOR') {
@@ -105,11 +101,7 @@ export class StaffAccountsService {
         (slug(loc.name.split(/\s+[-–—]\s+/)[0]).replace(/^kho(chinhanh|kcn|logistics)?/, '') || slug(loc.code));
     } else {
       if (dto.locationId) throw new BadRequestException('Chỉ nhân viên kho được cấp kho.');
-      const region = slug(branch.name.split(/\s+[-–—]\s+/)[0]).replace(/^(khovan|chinhanh)/, '') || slug(branch.code);
-      base =
-        dto.roleCode === 'DRIVER'
-          ? 'driver_' + slug(dto.fullName)
-          : (dto.roleCode === 'TRANSPORT_DISPATCHER' ? 'dpv_' : 'tcn_') + region;
+      base = 'driver_' + slug(dto.fullName);
     }
     if (base.endsWith('_')) throw new BadRequestException('Họ tên không tạo được tên đăng nhập.');
     base = base.slice(0, 85);

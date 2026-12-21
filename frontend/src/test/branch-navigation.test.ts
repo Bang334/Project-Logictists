@@ -8,23 +8,14 @@ function user(role: string, permissions: string[]): User {
     grants: [{ role, scopeType: 'BRANCH', branchId: 'a', permissions }] };
 }
 describe('role-based navigation', () => {
-  it.each([
-    ['BRANCH_DISPATCH_LEAD', ['trips.approve', 'trips.read', 'orders.read', 'vehicles.read', 'warehouses.read', 'customers.read', 'drivers.read'], 'dispatch-manual', ['trips', 'dispatch-manual', 'actual-costs', 'driver-payroll', 'warehouses', 'orders', 'fleet', 'customers'], ['hub-orders', 'dispatch-auto', 'demo-lich-tai-xe', 'dispatch-publish', 'accounts', 'audit-logs', 'driver-incidents']],
-    ['TRANSPORT_DISPATCHER', ['orders.read', 'orders.write', 'customers.read', 'trips.read', 'trips.plan', 'trips.publishSchedule', 'warehouses.read', 'drivers.read', 'settings.read'], 'hub-orders', ['hub-orders', 'customers', 'trips', 'dispatch-manual', 'dispatch-auto', 'dispatch-publish'], ['accounts', 'audit-logs', 'demo-lich-tai-xe', 'dashboard', 'settings', 'warehouses', 'fleet', 'orders', 'driver-incidents', 'driver-payroll']],
-  ] as const)('%s opens its working page and rejects direct URLs outside its duties', (role, permissions, home, allowed, denied) => {
-    const profile = user(role, [...permissions]); const can = (p: string) => profile.permissions.includes(p);
-    expect(defaultTab(profile, can, 'a')).toBe(home);
-    for (const page of allowed) expect(canOpenTab(profile, page, can, 'a')).toBe(true);
-    for (const page of denied) expect(canOpenTab(profile, page, can, 'a')).toBe(false);
-    expect(canOpenTab(profile, home, can, 'b')).toBe(false);
-    expect(canOpenTab(profile, 'demo-lich-tai-xe', can, 'b')).toBe(false);
-    expect(canOpenTab(profile, 'demo-lich-tai-xe', permission => permission !== 'trips.plan', 'a')).toBe(false);
-    expect(defaultTab(profile, () => false, 'a')).toBe('');
-  });
-  it('keeps three assignable roles and rejects retired roles in navigation', () => {
-    expect(Object.keys(branchRoleLabels)).toEqual(['BRANCH_DISPATCH_LEAD', 'TRANSPORT_DISPATCHER', 'WAREHOUSE_OPERATOR']);
-    for (const role of ['ORDER_SCHEDULER', 'RESOURCE_MANAGER', 'DISPATCHER', 'DRIVER']) {
-      expect(defaultTab(user(role, ['orders.read', 'drivers.manage']), () => true)).toBe('');
+  it('only assigns warehouse staff on Web and rejects retired roles at direct management URLs', () => {
+    expect(Object.keys(branchRoleLabels)).toEqual(['WAREHOUSE_OPERATOR']);
+    for (const role of ['BRANCH_DISPATCH_LEAD', 'TRANSPORT_DISPATCHER', 'ORDER_SCHEDULER', 'RESOURCE_MANAGER', 'DISPATCHER', 'DRIVER']) {
+      const profile = user(role, ['orders.read', 'orders.write', 'trips.plan', 'trips.approve', 'warehouses.read']);
+      expect(defaultTab(profile, () => true, 'a')).toBe('');
+      for (const tab of ['accounts', 'dispatch-manual', 'dispatch-publish', 'hub-orders', 'fleet', 'actual-costs', 'warehouses']) {
+        expect(canOpenTab(profile, tab, () => true, 'a')).toBe(false);
+      }
     }
   });
   it('gives the LOCATION warehouse role only its warehouse workspace', () => {
@@ -40,11 +31,11 @@ describe('role-based navigation', () => {
     expect(defaultTab(customer, () => false)).toBe('');
     expect(canOpenTab(customer, 'delivery-appointments', () => true)).toBe(false);
     const permissions = ['users.read', 'orders.read', 'orders.write', 'trips.read', 'trips.plan',
-      'trips.publishSchedule', 'branches.read', 'branches.manage', 'warehouses.read', 'warehouses.receive',
+      'trips.publish', 'trips.approve', 'branches.read', 'branches.manage', 'warehouses.read', 'warehouses.receive',
       'vehicles.read', 'customers.read', 'settings.read'];
     const admin: User = { ...user('ADMIN', permissions), role: 'ADMIN', companyScope: true, grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions }] };
     const can = (permission: string) => permissions.includes(permission);
-    for (const tab of ['accounts', 'dashboard', 'orders', 'trips', 'branches', 'branch-detail', 'warehouses', 'fleet', 'customers', 'settings']) {
+    for (const tab of ['accounts', 'dashboard', 'orders', 'hub-orders', 'trips', 'actual-costs', 'branches', 'branch-detail', 'warehouses', 'fleet', 'customers', 'settings']) {
       expect(canOpenTab(admin, tab, can, 'a')).toBe(true);
     }
     for (const tab of ['dispatch-auto', 'tracking-demo']) {
@@ -54,8 +45,9 @@ describe('role-based navigation', () => {
     }
     expect(canOpenTab(admin, 'dispatch-publish', can)).toBe(true);
     expect(canOpenTab(admin, 'dispatch-publish', can, 'a')).toBe(true);
-    expect(canOpenTab(admin, 'dispatch-publish', permission => permission !== 'trips.publishSchedule' && can(permission), 'a')).toBe(false);
-    for (const tab of ['hub-orders', 'dispatch', 'dispatch-manual', 'demo-lich-tai-xe']) {
+    expect(canOpenTab(admin, 'dispatch-publish', permission => permission !== 'trips.publish' && permission !== 'trips.approve' && can(permission), 'a')).toBe(false);
+    expect(canOpenTab(admin, 'actual-costs', permission => permission !== 'trips.approve' && can(permission), 'a')).toBe(false);
+    for (const tab of ['dispatch', 'dispatch-manual', 'demo-lich-tai-xe']) {
       expect(canOpenTab(admin, tab, can)).toBe(false);
       expect(canOpenTab(admin, tab, can, 'a')).toBe(false);
     }

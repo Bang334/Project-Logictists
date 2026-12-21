@@ -1,5 +1,5 @@
 import { monitoringScope } from './monitoring-scope';
-import { ConflictException, ForbiddenException, HttpException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { ConflictException, HttpException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { GpsAlert, Prisma } from '@prisma/client';
 import { Principal, tripFilter } from '../auth/access';
 import { HubCommandService, hubJson } from '../hub/hub-command.service';
@@ -81,10 +81,7 @@ export async function scanGpsAlerts(prisma:PrismaService) {
 
 async function scoped(db:Tx,user:Principal,id:string,driver:boolean) {
   const identity = driver ? await driverIdentity(db,user) : null;
-  const branches = user.grants.flatMap(g=>g.role==='TRANSPORT_DISPATCHER' && g.scopeType==='BRANCH' &&
-    g.permissions.includes('trips.publish') && g.branchId ? [g.branchId] : []);
-  if(!identity && !branches.length) throw new ForbiddenException();
-  const where = identity ? hubTripWhere(user,id) : {id,managingBranchId:{in:branches},AND:[tripFilter(user,'trips.publish'),monitoringScope(user),hubExecutionTripFilter]};
+  const where = identity ? hubTripWhere(user,id) : {id,AND:[tripFilter(user,'trips.publish'),monitoringScope(user),hubExecutionTripFilter]};
   const trip = await db.trip.findFirst({where,select});
   if(!trip || (identity && activeOwner(trip)?.driver.id!==identity.id)) throw new NotFoundException({code:'TRIP_NOT_FOUND'});
   return trip;

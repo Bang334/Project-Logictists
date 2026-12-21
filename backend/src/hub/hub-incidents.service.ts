@@ -97,13 +97,9 @@ export class HubIncidentsService {
   }
 
   async driverReports(user: Principal, q: HubPageDto) {
-    const dispatcher = {
-      ...user,
-      grants: user.grants.filter(grant => grant.role === 'TRANSPORT_DISPATCHER' && grant.scopeType === 'BRANCH'),
-    };
     const where: Prisma.HubIncidentEventWhereInput = {
       action: 'DRIVER_REPORTED',
-      incident: { stop: { trip: tripFilter(dispatcher, 'trips.read', q.branchId) } },
+      incident: { stop: { trip: tripFilter(user, 'trips.read', q.branchId) } },
     };
     const [total, rows] = await this.db.$transaction([
       this.db.hubIncidentEvent.count({ where }),

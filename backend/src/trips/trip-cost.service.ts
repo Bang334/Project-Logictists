@@ -19,10 +19,6 @@ const tripCostFields = {
   assignments: { where: { role: 'PRIMARY' }, select: { driverId: true } },
 } satisfies Prisma.TripSelect;
 
-function branchLead(user: Principal): Principal {
-  return { ...user, grants: user.grants.filter(grant => grant.role === 'BRANCH_DISPATCH_LEAD' && grant.scopeType === 'BRANCH') };
-}
-
 function costConfirmationToken(version: number, entries: { id: string; updatedAt: Date }[]) {
   return createHash('sha256').update(JSON.stringify([version, entries.map(entry => [entry.id, entry.updatedAt.toISOString()])])).digest('hex');
 }
@@ -33,7 +29,7 @@ export class TripCostService {
 
   listActualCosts(user: Principal, page: HubPageDto) {
     const where: Prisma.TripWhereInput = {
-      AND: [tripFilter(branchLead(user), 'trips.approve', page.branchId)],
+      AND: [tripFilter(user, 'trips.approve', page.branchId)],
       status: { in: ['DISPATCHED', 'IN_PROGRESS', 'COMPLETED'] },
     };
     return this.prisma.$transaction(async tx => {
@@ -84,7 +80,7 @@ export class TripCostService {
     const action = 'TRIP_ACTUAL_COSTS_CONFIRMED';
     return this.prisma.$transaction(async tx => {
       // Recording and reviewing individual expenses use the same trip lock.
-      const trip = await this.lockTrip(tx, id, branchLead(user), 'trips.approve');
+      const trip = await this.lockTrip(tx, id, user, 'trips.approve');
       if (trip.status !== 'COMPLETED') throw new ConflictException('Chỉ xác nhận chi phí sau khi chuyến kết thúc.');
       const previous = await tx.auditLog.findFirst({
         where: { entityType: 'Trip', entityId: id, action, changeSummary: { path: ['confirmationToken'], equals: confirmationToken } },

@@ -12,17 +12,17 @@ describe('LocationsService live branch grants', () => {
     expect(db.location.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { active: true } }));
     await expect(service.findMapLocations(principal([], { role: 'ADMIN' }))).rejects.toThrow();
   });
-  it.each(['DISPATCHER', 'STAFF'] as const)('uses operational branch grants for legacy account type %s', async role => {
-    const user = principal([{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-a', permissions: ['branches.read'] }], { role, branchId: 'foreign', locationId: 'foreign-location' });
+  it('limits map locations to the branch selected by Admin', async () => {
+    const user = principal([{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['branches.read'] }], { role: 'ADMIN', selectedBranchId: 'branch-a' });
     await service.findMapLocations(user);
-    expect(db.location.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { active: true, managingBranchId: { in: ['branch-a'] } } }));
+    expect(db.location.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { active: true, managingBranchId: { equals: 'branch-a' } } }));
     expect(db.location.findMany).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ latitude: true, longitude: true }) }));
     db.location.findMany.mockClear();
-    await expect(service.findMapLocations({ ...user, selectedBranchId: 'branch-b' })).rejects.toThrow();
-    expect(db.location.findMany).not.toHaveBeenCalled();
+    await service.findMapLocations({ ...user, selectedBranchId: 'branch-b' });
+    expect(db.location.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { active: true, managingBranchId: { equals: 'branch-b' } } }));
   });
   it('does not allow DRIVER or a retired role to obtain map locations using a legacy branch column', async () => {
-    for (const role of ['DRIVER', 'ORDER_SCHEDULER']) {
+    for (const role of ['DRIVER', 'ORDER_SCHEDULER', 'TRANSPORT_DISPATCHER', 'BRANCH_DISPATCH_LEAD']) {
       await expect(service.findMapLocations(principal([{ role, scopeType: 'BRANCH', branchId: 'branch-a', permissions: ['branches.read'] }], { branchId: 'branch-a' }))).rejects.toThrow();
     }
     expect(db.location.findMany).not.toHaveBeenCalled();

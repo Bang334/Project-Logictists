@@ -4,25 +4,25 @@ import { resolveBranchScope, resolveLocationScope, assertLocationAccess } from '
 import { branchFilter, Principal } from '../../src/auth/access';
 const principal = (grants: Principal['grants']): Principal => ({ id: 'u', username: 'u', fullName: 'U', sessionId: 's', grants });
 const dispatcher = principal([{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-sgn', permissions: ['trips.plan'] }]);
+const admin = principal([{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan'] }]);
 describe('resolveBranchScope with authoritative grants', () => {
   it('cho phép admin chọn chi nhánh khác', () => {
-    expect(resolveBranchScope(principal([{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan'] }]), 'branch-hn')).toBe('branch-hn');
+    expect(resolveBranchScope(admin, 'branch-hn')).toBe('branch-hn');
   });
-  it('giữ dispatcher trong chi nhánh được cấp', () => {
-    expect(resolveBranchScope(dispatcher)).toBe('branch-sgn');
+  it('từ chối quyền điều phối cũ kể cả tại chi nhánh từng được cấp', () => {
+    expect(() => resolveBranchScope(dispatcher)).toThrow(ForbiddenException);
     expect(() => resolveBranchScope(dispatcher, 'branch-hn')).toThrow(ForbiddenException);
   });
   it('từ chối tài khoản thiếu scope, không mặc định toàn công ty', () => {
     expect(() => resolveBranchScope(principal([]))).toThrow(ForbiddenException);
   });
-  it('hỗ trợ nhiều chi nhánh và yêu cầu chọn khi lập chuyến', () => {
-    const user = principal([...dispatcher.grants, { ...dispatcher.grants[0], branchId: 'branch-hn' }]);
-    expect(branchFilter(user, 'trips.plan')).toEqual({ in: ['branch-sgn', 'branch-hn'] });
-    expect(resolveBranchScope(user, 'branch-hn')).toBe('branch-hn');
-    expect(() => resolveBranchScope(user)).toThrow(BadRequestException);
+  it('đọc toàn công ty và yêu cầu Admin chọn chi nhánh khi lập chuyến theo chi nhánh', () => {
+    expect(branchFilter(admin, 'trips.plan')).toEqual({});
+    expect(resolveBranchScope(admin, 'branch-hn')).toBe('branch-hn');
+    expect(() => resolveBranchScope(admin)).toThrow(BadRequestException);
   });
-  it('không kết hợp quyền ở A với scope của B', () => {
-    const user = principal([...dispatcher.grants, { ...dispatcher.grants[0], branchId: 'branch-hn', permissions: ['orders.read'] }]);
+  it('từ chối truy cập ngoài chi nhánh Admin đang chọn', () => {
+    const user = { ...admin, selectedBranchId: 'branch-sgn' };
     expect(() => resolveBranchScope(user, 'branch-hn')).toThrow(ForbiddenException);
   });
 });

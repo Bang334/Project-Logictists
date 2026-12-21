@@ -45,7 +45,7 @@ describeIntegration('Reoptimization after the active delivery with PostgreSQL an
     const driverRow = await prisma.driver.create({ data: { fullName: tag, citizenId: tag, licenseNumber: tag, phone: tag, licenseExpiry: new Date('2035-01-01'), licenseClass: 'C', userId, homeBranchId: branchId } });
     driverId = driverRow.id;
     const identity = { id: userId, username: tag, fullName: tag, sessionId: tag, branchId };
-    dispatcher = { ...identity, grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId, permissions: ['trips.plan', 'trips.publish'] }] };
+    dispatcher = { ...identity, grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan', 'trips.publish'] }] };
     driver = { ...identity, grants: [{ role: 'DRIVER', scopeType: 'BRANCH', branchId, permissions: ['driver.assignments.respond'] }] };
     const auth = new AuthService(prisma, new JwtService(), new ConfigService({ JWT_SECRET: `test-${tag}` }));
     jest.spyOn(auth, 'authenticatePayload').mockResolvedValue(driver);

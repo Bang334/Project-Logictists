@@ -683,6 +683,7 @@ function DispatchVehicleReconciliation({ warehouse }: { warehouse: Warehouse }) 
   };
   const found = plate && !lookup.loading ? lookup.data : null;
   return <Space direction="vertical" style={{ width: '100%' }}>
+    <Typography.Title level={5}>Đối soát vị trí xe</Typography.Title>
     <Typography.Text type="secondary">Hệ thống dùng mốc đến kho từ chuyến gần nhất. Tra biển số khi xe chưa rõ vị trí hoặc đã rời kho ngoài chuyến.</Typography.Text>
     <Form<{ plateNumber: string }> layout="inline" onFinish={({ plateNumber }) => {
       mutation.clearError();
@@ -732,16 +733,14 @@ function DispatchVehicleReconciliation({ warehouse }: { warehouse: Warehouse }) 
       ]} />
   </Space>;
 }
-function WarehouseOperations({ warehouse, showHeading = true }: { warehouse: Warehouse; showHeading?: boolean }) {
+function WarehouseOperations({ warehouse, showHeading = true, readOnly = false }: { warehouse: Warehouse; showHeading?: boolean; readOnly?: boolean }) {
   const [tripPackageCode, setTripPackageCode] = useState('');
   const { can, user } = useAuth();
   const scope = { branchId: warehouse.managingBranchId, locationId: warehouse.id };
-  const canReceive = can('warehouses.receive', scope);
-  const canRelease = can('warehouses.release', scope);
-  const canSetReceivingStatus = canReceive && !!user?.grants.some(grant => grant.role === 'WAREHOUSE_OPERATOR' &&
+  const canReceive = !readOnly && can('warehouses.receive', scope);
+  const canRelease = !readOnly && can('warehouses.release', scope);
+  const canConfirmPayment = canReceive && !!user?.grants.some(grant => grant.role === 'WAREHOUSE_OPERATOR' &&
     grant.scopeType === 'LOCATION' && grant.locationId === warehouse.id && grant.branchId === warehouse.managingBranchId);
-  const canReconcileVehicles = can('trips.plan', scope) && !!user?.grants.some(g => g.role === 'TRANSPORT_DISPATCHER' &&
-    g.scopeType === 'BRANCH' && g.branchId === warehouse.managingBranchId && g.permissions.includes('trips.plan'));
   const canReleaseAtAssignedWarehouse = canRelease && !!user?.grants.some(g => g.role === 'WAREHOUSE_OPERATOR' &&
     g.scopeType === 'LOCATION' && g.branchId === warehouse.managingBranchId && g.locationId === warehouse.id && g.permissions.includes('warehouses.release'));
   const [receipt, setReceipt] = useState<ReceiptContext>(), [revision, setRevision] = useState(0), [tab, setTab] = useState('inbound');
@@ -765,13 +764,12 @@ function WarehouseOperations({ warehouse, showHeading = true }: { warehouse: War
     return () => { socket.off('connect', join); socket.off('warehouse:updated', refresh); socket.off('hub:order-updated', refresh); };
   }, [warehouse.id]);
   return <Card title={showHeading ? `${warehouse.code} — ${warehouse.name}` : undefined}><Typography.Paragraph>{warehouse.address}</Typography.Paragraph>
-    {canSetReceivingStatus && <WarehouseReceivingStatus warehouseId={warehouse.id} revision={revision} />}
     <Tabs activeKey={tab} onChange={nextTab => {
       if (nextTab !== 'stops') setTripPackageCode('');
       setTab(nextTab);
     }} destroyOnHidden items={[
       { key: 'inbound', label: 'Người gửi bàn giao', children:
-        <WarehouseInbound warehouse={warehouse} revision={revision} canReceive={canReceive} canConfirmPayment={canSetReceivingStatus}
+        <WarehouseInbound warehouse={warehouse} revision={revision} canReceive={canReceive} canConfirmPayment={canConfirmPayment}
           onReceipt={setReceipt} onChanged={refresh} manage={() => setReceiptQueueOpen(true)} openInventory={() => setInventoryOpen(true)} />
       },
       { key: 'temporary-orders', label: 'Đơn kho tạm', children: <WarehouseDestinationLookup warehouse={warehouse} revision={revision} view="temporary"
@@ -781,9 +779,7 @@ function WarehouseOperations({ warehouse, showHeading = true }: { warehouse: War
           onFindTrip={code => { setTripPackageCode(code); setTab('stops'); }} /> },
       { key: 'stops', label: 'Chuyến tại kho', children: <WarehouseStops warehouse={warehouse} revision={revision} initialPackageCode={tripPackageCode}
         canReceive={canReceive} canRelease={canRelease} canReceiveCancellation={canReleaseAtAssignedWarehouse} onReceipt={setReceipt} /> },
-      ...(canReconcileVehicles ? [{ key: 'parking-reconciliation', label: 'Đối soát vị trí xe',
-        children: <DispatchVehicleReconciliation key={revision} warehouse={warehouse} /> }] : []),
-      ...(canSetReceivingStatus ? [{ key: 'intake-bills', label: 'Hóa đơn',
+      ...(canConfirmPayment ? [{ key: 'intake-bills', label: 'Hóa đơn',
         children: <WarehouseIntakeInvoices warehouse={warehouse} revision={revision} /> }] : []),
     ]} />
     <Modal title="Quản lý phiếu kiểm đếm" open={receiptQueueOpen} destroyOnHidden width={1120} footer={null} onCancel={() => setReceiptQueueOpen(false)}>
@@ -797,30 +793,6 @@ function WarehouseOperations({ warehouse, showHeading = true }: { warehouse: War
       if (receipt?.order) setReceiptQueueOpen(true);
     }} />}
   </Card>;
-}
-
-function WarehouseReceivingStatus({ warehouseId, revision }: { warehouseId: string; revision: number }) {
-  const load = useCallback(() => hubApi.receivingStatus(warehouseId), [warehouseId]);
-  const status = useHubResource(load, revision);
-  const mutation = useHubMutation();
-  const current = status.data;
-  const change = async () => {
-    if (!current) return;
-    const body = { full: !current.full, expectedUpdatedAt: current.updatedAt };
-    const result = await mutation.run('warehouse-receiving-status', body, key => hubApi.setReceivingStatus(warehouseId, body, key));
-    if (result.ok || result.status === 409) status.reload();
-  };
-  return <Space wrap style={{ marginBottom: 12 }}>
-    <ResourceError error={status.error || mutation.error} reload={() => { mutation.clearError(); status.reload(); }} />
-    {status.loading && <Spin size="small" />}
-    {current && <>
-      <Tag color={current.full ? 'orange' : 'green'}>{current.full ? 'Kho đầy' : 'Tiếp nhận bình thường'}</Tag>
-      <Popconfirm title={current.full ? 'Mở lại tiếp nhận tại kho?' : 'Xác nhận kho đang đầy?'}
-        onConfirm={change} okText="Xác nhận" cancelText="Quay lại">
-        <Button loading={mutation.saving} disabled={!!status.error}>{current.full ? 'Chuyển về bình thường' : 'Xác nhận kho đầy'}</Button>
-      </Popconfirm>
-    </>}
-  </Space>;
 }
 
 const intakeMoney = (amount: number) => `${amount.toLocaleString('vi-VN')} ₫`;
@@ -941,6 +913,8 @@ export default function WarehousesPage() {
   const singleWarehouse = !admin && locationOnly && warehouseIds.size === 1;
   const assignedWarehouse = singleWarehouse ? r.data?.items.find(w => warehouseIds.has(w.id) && w.active !== false) : undefined;
   const canManage = admin && can('warehouses.manage');
+  const canReconcileVehicles = !!selected && selected.active !== false && admin &&
+    can('trips.plan', { branchId: selected.managingBranchId });
   const closeForm = () => { setOpen(false); setEditing(undefined); mutation.clearError(); };
   const save = async (values: CreateWarehouseValues) => {
     const { branchId, code, provinceCode, ...profile } = values;
@@ -1008,15 +982,20 @@ export default function WarehousesPage() {
     </> }, ...(!locationOnly ? [{ key: 'routes', label: 'Tuyến phục vụ toàn mạng', children: <ServiceRoutes /> }] : []), ...(can('warehouses.manage') ? [{ key: 'doors', label: 'Cửa xe & xếp dỡ', children: <VehicleDoorSettings /> }] : []), ...(can('warehouses.manage') && can('branches.manage') ? [{ key: 'network-config', label: 'Miền & mã tỉnh', children: <HubNetworkConfig /> }] : [])]} />}
     {!singleWarehouse && <Drawer
       title={selected ? `${admin ? 'Cấu hình kho' : 'Tra cứu kho'} ${selected.code} — ${selected.name}` : undefined}
-      width={admin ? 'min(100vw, 620px)' : 'min(100vw, 1120px)'}
+      width={admin && !canReconcileVehicles ? 'min(100vw, 620px)' : 'min(100vw, 1120px)'}
       open={!!selected}
       onClose={() => setSelected(undefined)}
     >
-      {selected && (admin ? <Descriptions size="small" column={1} items={[
+      {selected && (admin ? <Tabs key={selected.id} items={[
+        { key: 'overview', label: 'Thông tin kho', children: <Descriptions size="small" column={1} items={[
         { key: 'branch', label: 'Chi nhánh quản lý', children: user?.branches.find(branch => branch.id === selected.managingBranchId)?.name ?? '—' },
         { key: 'address', label: 'Địa chỉ', children: selected.address },
         { key: 'hours', label: 'Giờ phục vụ', children: selected.workStartTime && selected.workEndTime ? `${selected.workStartTime} – ${selected.workEndTime}` : 'Chưa ghi nhận' },
         { key: 'coordinates', label: 'Tọa độ', children: `${selected.latitude}, ${selected.longitude}` },
+        ]} /> },
+        { key: 'operations', label: 'Hàng và chuyến tại kho', children: <WarehouseOperations warehouse={selected} showHeading={false} readOnly /> },
+        ...(canReconcileVehicles ? [{ key: 'reconciliation', label: 'Đối soát vị trí xe',
+          children: <DispatchVehicleReconciliation warehouse={selected} /> }] : []),
       ]} /> : <WarehouseOperations key={selected.id} warehouse={selected} showHeading={false} />)}
     </Drawer>}
     <Modal title={deactivationTarget ? `Ngừng hoạt động kho ${deactivationTarget.code}?` : undefined}

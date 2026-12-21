@@ -1,7 +1,7 @@
 import * as dotenv from 'dotenv';
 import { PrismaClient, Branch, User } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
-import { PERMISSIONS, BRANCH_ROLE_PERMISSIONS, WAREHOUSE_PERMISSIONS } from '../src/auth/access';
+import { PERMISSIONS, WAREHOUSE_PERMISSIONS } from '../src/auth/access';
 
 export function requiredDemoPassword(): string {
   const value = process.env.AUTH_DEMO_PASSWORD;
@@ -14,10 +14,9 @@ export async function seedAuth(prisma: PrismaClient) {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(260926, 1)`;
     const roles: Record<string, string> = {};
     const branches: Branch[] = [];
-    for (const [code, permissions] of Object.entries({ ADMIN: PERMISSIONS, ...BRANCH_ROLE_PERMISSIONS, WAREHOUSE_OPERATOR: WAREHOUSE_PERMISSIONS })) {
+    for (const [code, permissions] of Object.entries({ ADMIN: PERMISSIONS, WAREHOUSE_OPERATOR: WAREHOUSE_PERMISSIONS })) {
       const role = await tx.accessRole.upsert({ where: { code }, update: {}, create: { code, name: code } });
       roles[code] = role.id;
-      if (code === 'BRANCH_DISPATCH_LEAD') await tx.rolePermission.deleteMany({ where: { roleId: role.id, permission: { code: 'trips.plan' } } });
       for (const permission of permissions) {
         const p = await tx.permission.upsert({ where: { code: permission }, update: {}, create: { code: permission, description: permission } });
         await tx.rolePermission.upsert({ where: { roleId_permissionId: { roleId: role.id, permissionId: p.id } }, update: {}, create: { roleId: role.id, permissionId: p.id } });
@@ -42,8 +41,8 @@ export async function seedAuth(prisma: PrismaClient) {
       const user = await tx.user.upsert({ where: { username }, update: {}, create: { username, password, role, branchId: branchIndex === null ? null : branches[branchIndex].id, fullName: '[DEMO AUTH] ' + username, active } });
       users.push(user);
       // Existing accounts are never silently reactivated or given revoked scopes on a rerun.
-      if (!existing && (role === 'ADMIN' || branchIndex !== null)) {
-        await tx.userRoleScope.create({ data: { userId: user.id, roleId: roles[role === 'ADMIN' ? 'ADMIN' : 'TRANSPORT_DISPATCHER'], scopeType: role === 'ADMIN' ? 'COMPANY' : 'BRANCH', branchId: branchIndex === null ? null : branches[branchIndex].id } });
+      if (!existing && role === 'ADMIN') {
+        await tx.userRoleScope.create({ data: { userId: user.id, roleId: roles.ADMIN, scopeType: 'COMPANY' } });
       }
     }
     for (let i = 0; i < branches.length; i++) {

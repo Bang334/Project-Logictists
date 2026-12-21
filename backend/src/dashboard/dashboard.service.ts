@@ -1,7 +1,7 @@
 import { hubOrderWhere, isHubOrder } from '../orders/hub-order-mode';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { Principal, branchFilter, grantAllows, hasCompanyPermission, hasPermission, tripFilter } from '../auth/access';
+import { Principal, branchFilter, hasCompanyPermission, hasPermission, tripFilter } from '../auth/access';
 import { PrismaService } from '../prisma/prisma.service';
 import { newDispatchOrderWhere } from '../orders/order-contract';
 import { minimumLicenseDate } from '../fleet/availability';
@@ -36,19 +36,11 @@ export class DashboardService {
   async branchPerformance(user: Principal, q: DashboardQuery) {
     const period = dashboardPeriod(q);
     const company = hasCompanyPermission(user, 'orders.read') && hasCompanyPermission(user, 'trips.read');
-    const leadBranches = [...new Set(user.grants.flatMap(grant =>
-      grant.role === 'BRANCH_DISPATCH_LEAD' && grant.branchId && grantAllows(grant, 'orders.read') &&
-      grantAllows(grant, 'trips.read') && grantAllows(grant, 'trips.approve') ? [grant.branchId] : []))];
-    if (!company && !leadBranches.length) throw new ForbiddenException('Không có quyền xem báo cáo chi nhánh.');
-    const requested = q.branchId ?? user.selectedBranchId;
-    if ((q.branchId && user.selectedBranchId && q.branchId !== user.selectedBranchId) ||
-        (!company && requested && !leadBranches.includes(requested))) {
+    if (!company) throw new ForbiddenException('Không có quyền xem báo cáo chi nhánh.');
+    if (q.branchId && user.selectedBranchId && q.branchId !== user.selectedBranchId) {
       throw new ForbiddenException('Không có quyền xem báo cáo chi nhánh này.');
     }
-    const selected = requested ?? (company ? undefined : leadBranches[0]);
-    if (!company && !requested && leadBranches.length > 1) {
-      throw new BadRequestException('Hãy chọn chi nhánh để xem báo cáo.');
-    }
+    const selected = q.branchId ?? user.selectedBranchId;
     return this.db.$transaction(async tx => {
       const branches = await tx.branch.findMany({
         where: { active: true, ...(selected ? { id: selected } : {}) },

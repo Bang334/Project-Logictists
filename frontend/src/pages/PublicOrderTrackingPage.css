@@ -1,0 +1,141 @@
+.public-tracking {
+  --tracking-width: 672px;
+  --tracking-gutter: clamp(16px, 4vw, 28px);
+  --tracking-panel-padding: clamp(16px, 4vw, 24px);
+  min-height: 100vh;
+  background: #f3f6fa;
+  color: var(--tms-ink);
+}
+
+.public-tracking__topbar {
+  border-bottom: 1px solid var(--tms-border);
+  background: var(--tms-surface);
+}
+
+.public-tracking__brand,
+.public-tracking__content {
+  width: min(var(--tracking-width), calc(100% - 2 * var(--tracking-gutter)));
+  margin-inline: auto;
+}
+
+.public-tracking__brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 62px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.public-tracking__mark,
+.public-tracking__status-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  border-radius: 10px;
+}
+
+.public-tracking__mark {
+  width: 34px;
+  height: 34px;
+  background: var(--tms-primary);
+  color: #fff;
+}
+
+.public-tracking__content { padding-block: clamp(32px, 7vw, 76px) 48px; }
+.public-tracking__intro { margin-bottom: 24px; }
+.public-tracking__intro h1 { font-size: clamp(27px, 5vw, 38px); letter-spacing: -.035em; line-height: 1.2; }
+.public-tracking__intro p { max-width: 475px; margin-top: 10px; color: var(--tms-muted); line-height: 1.6; }
+
+.public-tracking__form,
+.public-tracking__result {
+  border: 1px solid var(--tms-border);
+  border-radius: 14px;
+  background: var(--tms-surface);
+  box-shadow: 0 3px 12px rgba(24, 36, 58, .05);
+}
+
+.public-tracking__form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: var(--tracking-panel-padding);
+}
+
+.public-tracking__form .ant-form-item { margin-bottom: 0; }
+.public-tracking__form .ant-form-item-label label { font-weight: 600; }
+.public-tracking__form .ant-btn { align-self: start; min-width: 114px; height: 46px; margin-top: 30px; }
+.public-tracking__form .ant-input-affix-wrapper { min-height: 46px; }
+.public-tracking__loading { padding: 2px 0; color: var(--tms-muted); }
+
+.public-tracking__result {
+  --tracking-status-bg: #edf5fc;
+  --tracking-status-ink: #164775;
+  overflow: hidden;
+}
+
+.public-tracking__result:is([data-status='READY_FOR_PICKUP'], [data-status='COLLECTED']) {
+  --tracking-status-bg: #edf8f0;
+  --tracking-status-ink: #166534;
+}
+
+.public-tracking__result[data-status='ON_HOLD'] {
+  --tracking-status-bg: #fff7ea;
+  --tracking-status-ink: #854307;
+}
+
+.public-tracking__result[data-status='CANCELLED'] {
+  --tracking-status-bg: #f3f5f7;
+  --tracking-status-ink: #485364;
+}
+
+.public-tracking__status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px var(--tracking-panel-padding);
+  background: var(--tracking-status-bg);
+  color: var(--tracking-status-ink);
+}
+
+.public-tracking__status-icon { width: 42px; height: 42px; background: rgba(255, 255, 255, .8); }
+.public-tracking__status h2 { font-size: clamp(17px, 4vw, 20px); line-height: 1.35; }
+.public-tracking__code { margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; }
+
+.public-tracking__details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 16px 22px;
+  padding: var(--tracking-panel-padding);
+}
+
+.public-tracking__warehouse,
+.public-tracking__time { display: flex; align-items: flex-start; gap: 10px; line-height: 1.55; }
+.public-tracking__warehouse svg,
+.public-tracking__time svg { flex: none; margin-top: 1px; color: var(--tms-primary); }
+.public-tracking__warehouse div { min-width: 0; overflow-wrap: anywhere; }
+.public-tracking__warehouse strong,
+.public-tracking__progress strong,
+.public-tracking__time time,
+.public-tracking__time span { display: block; }
+
+.public-tracking__warehouse span,
+.public-tracking__warehouse p,
+.public-tracking__progress span,
+.public-tracking__time { color: var(--tms-muted); }
+
+.public-tracking__progress { min-width: 148px; }
+.public-tracking__progress strong { margin-top: 3px; font-size: 22px; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.public-tracking__time { padding: 14px var(--tracking-panel-padding); border-top: 1px solid var(--tms-border); }
+.public-tracking__time strong { color: var(--tms-ink); }
+.public-tracking__time span { font-size: 12px; }
+
+@media (max-width: 480px) {
+  .public-tracking__brand { min-height: 54px; }
+  .public-tracking__form,
+  .public-tracking__details { grid-template-columns: minmax(0, 1fr); }
+  .public-tracking__form .ant-btn { margin-top: 0; }
+  .public-tracking__form .ant-input { font-size: 16px; }
+  .public-tracking__progress { min-width: 0; }
+}

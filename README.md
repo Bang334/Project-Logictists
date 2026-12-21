@@ -62,6 +62,8 @@ database trong `.env`. Đổi cờ thành `false` rồi chạy lại Docker đ�
 một chạm; form tài khoản/mật khẩu vẫn dùng được. Không còn mở trang riêng tại 5182;
 script `backend/tests/start-web-role-demo.cjs` chuyển sang launcher Docker chính.
 
+Người nhận tra cứu đơn liên kho bằng mã đơn tại **http://localhost:5173/tra-cuu**. Xem [quy tắc hiển thị và API tra cứu](docs/HUB_WAREHOUSE_BOOKING_PAYMENT.md#tra-cứu-đơn-cho-người-nhận).
+
 **Trên Windows dùng `start_tms.bat`.** Launcher dùng `compose.yaml` cùng `compose.windows.yaml` và chạy optimizer từ `optimizer\.venv\Scripts\python.exe` trên Windows. Cần cài các gói trong `optimizer/requirements.txt` vào môi trường này trước lần đầu chạy.
 
 1. Mở Docker Desktop và chờ Engine sẵn sàng.

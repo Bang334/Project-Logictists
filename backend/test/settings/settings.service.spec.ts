@@ -48,20 +48,20 @@ function makeAdmin(): Principal {
   };
 }
 
-function makeDispatcher(branchId: string): Principal {
+function makeScopedAdmin(branchId: string): Principal {
   return {
     id: `disp-${branchId}`,
-    username: `dispatcher_${branchId}`,
-    fullName: `Điều phối ${branchId}`,
+    username: `admin_${branchId}`,
+    fullName: `Quản trị ${branchId}`,
     sessionId: `sess-${branchId}`,
-    role: Role.DISPATCHER,
+    role: Role.ADMIN,
     branchId,
+    selectedBranchId: branchId,
     grants: [
       {
-        role: 'TRANSPORT_DISPATCHER',
-        scopeType: 'BRANCH',
-        branchId,
-        // Even if .manage accidentally appeared in a raw grant row, access.ts blocks .manage for DISPATCHER
+        role: 'ADMIN',
+        scopeType: 'COMPANY',
+        branchId: null,
         permissions: ['settings.read', 'trips.plan'],
       },
     ],
@@ -107,7 +107,7 @@ function makeCompanyRow(overrides: Record<string, unknown> = {}) {
 
 describe('SettingsService & TMS DB Policy Integration', () => {
   const admin = makeAdmin();
-  const dispatcherB1 = makeDispatcher('branch-1');
+  const dispatcherB1 = makeScopedAdmin('branch-1');
 
   beforeEach(() => {
     jest.resetAllMocks();
@@ -218,13 +218,12 @@ describe('SettingsService & TMS DB Policy Integration', () => {
       service.resetBranchOverrides('branch-1', { expectedVersion: 1 }, dispatcherB1),
     ).rejects.toThrow(ForbiddenException);
 
-    // Dispatcher unfiltered audit logs must be scoped strictly to COMPANY + granted branch
+    // Company audit permission allows an unfiltered view.
     await service.getAuditLogs(dispatcherB1, {});
     expect(prisma.auditLog.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           entityType: 'SYSTEM_SETTING',
-          entityId: { in: ['COMPANY', 'branch-1'] },
         }),
       }),
     );
@@ -961,16 +960,17 @@ describe('SettingsService & TMS DB Policy Integration', () => {
         { expectedVersion: 2 },
         {
           id: 'user-1',
-          username: 'dispatcher',
-          fullName: 'Dispatcher',
+          username: 'admin',
+          fullName: 'Admin',
           sessionId: 'session',
           branchId: 'branch-1',
-          role: Role.DISPATCHER,
+          role: Role.ADMIN,
+          selectedBranchId: 'branch-1',
           grants: [
             {
-              role: 'TRANSPORT_DISPATCHER',
-              scopeType: 'BRANCH',
-              branchId: 'branch-1',
+              role: 'ADMIN',
+              scopeType: 'COMPANY',
+              branchId: null,
               permissions: ['trips.read', 'trips.plan', 'trips.publish'],
             },
           ],
