@@ -76,6 +76,21 @@ describe('OptimizationJobsService', () => {
     else process.env.TMS_OUTBOX_INSTANCE_ID = originalOutboxInstanceId;
   });
 
+  it('uses the authorized hub job creation time and scope for real day-two orders', async () => {
+    const user = {
+      id: 'user-1', role: Role.DISPATCHER,
+      grants: [{ role: 'TRANSPORT_DISPATCHER', scopeType: 'BRANCH', branchId: 'branch-1', permissions: ['trips.plan'] }],
+    } as Parameters<OptimizationJobsService['openRollingScheduleDemo']>[0];
+    const epoch = new Date('2026-10-04T17:00:00Z');
+    prisma.optimizationJob.findUnique.mockResolvedValue(job({
+      status: 'SUCCEEDED', completedAt: new Date(now.getTime() + 60000),
+      requestSnapshot: { transportMode: 'HUB_TO_HUB', planningEpochIso: epoch.toISOString(), scheduleDemoSeed: { request: {} } },
+    }));
+    await expect(service.authorizeRollingScheduleDemo(user, 'job-1')).resolves.toMatchObject({
+      liveScope: { createdAfter: now, branchId: 'branch-1', companyWide: false, planningEpoch: epoch },
+    });
+  });
+
   it('opens a simulation for the selected rolling candidate and checks job scope', async () => {
     const user = {
       id: 'user-1', role: Role.ADMIN,

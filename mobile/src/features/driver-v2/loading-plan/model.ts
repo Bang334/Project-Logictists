@@ -1,5 +1,5 @@
 import { resolveStep, validatePlan, type Placement, type Plan } from "./geometry";
-import type { PublishedPath, WeightBalance } from "./published-spatial";
+import type { PublishedPath } from "./published-spatial";
 
 export interface Scope {
   driverId: string;
@@ -34,7 +34,6 @@ export interface PlannedStep {
   taskIds: readonly string[];
   accessPaths?: readonly PublishedPath[];
   unloadPaths?: readonly PublishedPath[];
-  weightBalance?: WeightBalance | null;
 }
 export interface LoadingPlan extends Plan {
   id: string;

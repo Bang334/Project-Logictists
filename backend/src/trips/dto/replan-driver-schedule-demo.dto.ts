@@ -5,7 +5,7 @@ const DEMO_ORDER_IDS = [
   'DEMO-01', 'DEMO-02', 'DEMO-03', 'DEMO-04', 'DEMO-05',
   'DEMO-06', 'DEMO-07', 'DEMO-08', 'DEMO-09', 'DEMO-10',
 ] as const;
-export const DEMO_DATASET_IDS = ['500', '200', 'rolling_500_20_30'] as const;
+export const DEMO_DATASET_IDS = ['500', '200', 'rolling_500_20_30', 'lk200'] as const;
 export const DB_SNAPSHOT_DATASET_IDS = ['rolling_100_10_8'] as const;
 export const ALL_DEMO_DATASET_IDS = [...DEMO_DATASET_IDS, ...DB_SNAPSHOT_DATASET_IDS] as const;
 export type DemoDatasetId = (typeof ALL_DEMO_DATASET_IDS)[number];

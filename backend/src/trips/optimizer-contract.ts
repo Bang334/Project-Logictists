@@ -19,23 +19,6 @@ export type OptimizerStop = {
   current_weight_kg: number;
 };
 
-export type OptimizerWeightBalanceMetrics = {
-  total_weight_kg: number;
-  cg_x_cm: number;
-  cg_y_cm: number;
-  cg_x_percent: number;
-  cg_y_percent: number;
-  lateral_offset_cm: number;
-  longitudinal_offset_cm: number;
-  lateral_imbalance_percent: number;
-  longitudinal_imbalance_percent: number;
-  left_weight_kg: number;
-  right_weight_kg: number;
-  front_weight_kg: number;
-  rear_weight_kg: number;
-  status: 'EMPTY' | 'BALANCED' | 'MODERATE' | 'IMBALANCED';
-};
-
 export type OptimizerTimelineSegment = {
   type: 'DRIVE' | 'WAIT' | 'SERVICE' | 'REST_CONTINUOUS' | 'REST_DAILY';
   leg_after_sequence: number;
@@ -97,9 +80,6 @@ export type OptimizedRouteResult = {
       lift_clearance_cm: number;
       owner_mode?: 'SAME_CUSTOMER' | 'ANY_CUSTOMER';
       max_top_load_percent?: number;
-      enforce_weight_balance?: boolean;
-      max_lateral_imbalance_percent?: number | null;
-      max_longitudinal_imbalance_percent?: number | null;
     } | null;
     is_valid: boolean;
     violation_code?: string;
@@ -107,7 +87,6 @@ export type OptimizedRouteResult = {
     error_message?: string;
     max_weight_kg: number;
     max_area_cm2: number;
-    max_lateral_imbalance_percent?: number | null;
     step_states: Array<{
       step_index: number;
       stop_id: string;
@@ -133,7 +112,6 @@ export type OptimizedRouteResult = {
       floor_area_cm2: number;
       weight_utilization_percent: number;
       area_utilization_percent: number;
-      weight_balance?: OptimizerWeightBalanceMetrics | null;
       is_valid: boolean;
       unload_sequence?: string[];
       package_access_paths: OptimizerAccessPath[];
@@ -155,7 +133,6 @@ export type OptimizedRouteResult = {
     driver_trip_pay_vnd: number;
     toll_cost_vnd?: number;
     overnight_allowance_vnd?: number;
-    weight_balance_penalty_vnd?: number;
     transfer_fee_vnd?: number;
     split_fee_vnd?: number;
     total_cost_vnd: number;
@@ -201,7 +178,6 @@ export type CandidateCostBreakdown = {
   lateDeliveryPenaltyVnd: number;
   tollCostVnd?: number;
   overnightAllowanceVnd?: number;
-  weightBalancePenaltyVnd?: number;
   transferFeeVnd?: number;
   splitFeeVnd?: number;
 };
@@ -399,7 +375,6 @@ export function parseCandidateCostBreakdown(
   const latePenalty = raw.lateDeliveryPenaltyVnd ?? raw.late_delivery_penalty_vnd;
   const toll = raw.tollCostVnd ?? raw.toll_cost_vnd;
   const overnight = raw.overnightAllowanceVnd ?? raw.overnight_allowance_vnd;
-  const weightBalance = raw.weightBalancePenaltyVnd ?? raw.weight_balance_penalty_vnd;
   const transferFee = raw.transferFeeVnd ?? raw.transfer_fee_vnd;
   const splitFee = raw.splitFeeVnd ?? raw.split_fee_vnd;
   return {
@@ -410,7 +385,6 @@ export function parseCandidateCostBreakdown(
     lateDeliveryPenaltyVnd: isFiniteNumber(latePenalty) ? latePenalty : 0,
     ...(isFiniteNumber(toll) ? { tollCostVnd: toll } : {}),
     ...(isFiniteNumber(overnight) ? { overnightAllowanceVnd: overnight } : {}),
-    ...(isFiniteNumber(weightBalance) ? { weightBalancePenaltyVnd: weightBalance } : {}),
     ...(isFiniteNumber(transferFee) && transferFee > 0 ? { transferFeeVnd: transferFee } : {}),
     ...(isFiniteNumber(splitFee) && splitFee > 0 ? { splitFeeVnd: splitFee } : {}),
   };
@@ -429,7 +403,6 @@ export function extractCandidateCostBreakdown(
     if (Array.isArray(result.routes) && result.routes.length > 0) {
       let tollCostVnd = 0;
       let overnightAllowanceVnd = 0;
-      let weightBalancePenaltyVnd = 0;
       let transferFeeVnd = 0;
       let splitFeeVnd = 0;
       let hasRouteCost = false;
@@ -438,7 +411,6 @@ export function extractCandidateCostBreakdown(
         hasRouteCost = true;
         tollCostVnd += Number(route.cost.toll_cost_vnd ?? 0);
         overnightAllowanceVnd += Number(route.cost.overnight_allowance_vnd ?? 0);
-        weightBalancePenaltyVnd += Number(route.cost.weight_balance_penalty_vnd ?? 0);
         transferFeeVnd += Number(route.cost.transfer_fee_vnd ?? 0);
         splitFeeVnd += Number(route.cost.split_fee_vnd ?? 0);
       }
@@ -447,7 +419,6 @@ export function extractCandidateCostBreakdown(
           ...fromBenchmark,
           tollCostVnd: fromBenchmark.tollCostVnd ?? tollCostVnd,
           overnightAllowanceVnd: fromBenchmark.overnightAllowanceVnd ?? overnightAllowanceVnd,
-          weightBalancePenaltyVnd: fromBenchmark.weightBalancePenaltyVnd ?? weightBalancePenaltyVnd,
           ...(transferFeeVnd > 0 || fromBenchmark.transferFeeVnd ? { transferFeeVnd: fromBenchmark.transferFeeVnd ?? transferFeeVnd } : {}),
           ...(splitFeeVnd > 0 || fromBenchmark.splitFeeVnd ? { splitFeeVnd: fromBenchmark.splitFeeVnd ?? splitFeeVnd } : {}),
         };
@@ -465,7 +436,6 @@ export function extractCandidateCostBreakdown(
   let lateDeliveryPenaltyVnd = 0;
   let tollCostVnd = 0;
   let overnightAllowanceVnd = 0;
-  let weightBalancePenaltyVnd = 0;
   let transferFeeVnd = 0;
   let splitFeeVnd = 0;
   let hasAnyRouteCost = false;
@@ -480,7 +450,6 @@ export function extractCandidateCostBreakdown(
       late_delivery_penalty_vnd: latePenalty,
       toll_cost_vnd: toll,
       overnight_allowance_vnd: overnight,
-      weight_balance_penalty_vnd: weightBalance,
       transfer_fee_vnd: transferFee,
       split_fee_vnd: splitFee,
     } = route.cost;
@@ -495,7 +464,6 @@ export function extractCandidateCostBreakdown(
     lateDeliveryPenaltyVnd += isFiniteNumber(latePenalty) ? latePenalty : 0;
     tollCostVnd += isFiniteNumber(toll) ? toll : 0;
     overnightAllowanceVnd += isFiniteNumber(overnight) ? overnight : 0;
-    weightBalancePenaltyVnd += isFiniteNumber(weightBalance) ? weightBalance : 0;
     transferFeeVnd += isFiniteNumber(transferFee) ? transferFee : 0;
     splitFeeVnd += isFiniteNumber(splitFee) ? splitFee : 0;
   }
@@ -508,53 +476,12 @@ export function extractCandidateCostBreakdown(
     lateDeliveryPenaltyVnd,
     tollCostVnd,
     overnightAllowanceVnd,
-    weightBalancePenaltyVnd,
     ...(transferFeeVnd > 0 ? { transferFeeVnd } : {}),
     ...(splitFeeVnd > 0 ? { splitFeeVnd } : {}),
   };
 }
 
-const VALID_WEIGHT_BALANCE_STATUSES = new Set([
-  'EMPTY',
-  'BALANCED',
-  'MODERATE',
-  'IMBALANCED',
-]);
 const VALID_CARGO_KINDS = new Set(['UNCLASSIFIED', 'STANDARD', 'FRAGILE']);
-
-function assertWeightBalanceMetrics(value: unknown) {
-  if (!isRecord(value)) {
-    throw new Error('Optimizer trả spatial step.weight_balance không hợp lệ');
-  }
-  for (const field of [
-    'total_weight_kg',
-    'cg_x_cm',
-    'cg_y_cm',
-    'cg_x_percent',
-    'cg_y_percent',
-    'lateral_imbalance_percent',
-    'longitudinal_imbalance_percent',
-    'left_weight_kg',
-    'right_weight_kg',
-    'front_weight_kg',
-    'rear_weight_kg',
-  ]) {
-    if (!isFiniteNumber(value[field]) || Number(value[field]) < 0) {
-      throw new Error(`Optimizer trả weight_balance.${field} không hợp lệ`);
-    }
-  }
-  for (const signedField of ['lateral_offset_cm', 'longitudinal_offset_cm']) {
-    if (!isFiniteNumber(value[signedField])) {
-      throw new Error(`Optimizer trả weight_balance.${signedField} không hợp lệ`);
-    }
-  }
-  if (
-    typeof value.status !== 'string' ||
-    !VALID_WEIGHT_BALANCE_STATUSES.has(value.status)
-  ) {
-    throw new Error('Optimizer trả weight_balance.status không hợp lệ');
-  }
-}
 
 export function assertFleetOptimizationResult(
   value: unknown,
@@ -739,14 +666,6 @@ export function assertFleetOptimizationResult(
     ) {
       throw new Error('Optimizer trả thông tin xe/tài xế/spatial không hợp lệ');
     }
-    if (
-      route.spatial_validation.max_lateral_imbalance_percent !== undefined &&
-      route.spatial_validation.max_lateral_imbalance_percent !== null &&
-      (!isFiniteNumber(route.spatial_validation.max_lateral_imbalance_percent) ||
-        Number(route.spatial_validation.max_lateral_imbalance_percent) < 0)
-    ) {
-      throw new Error('Optimizer trả max_lateral_imbalance_percent không hợp lệ');
-    }
     for (const step of route.spatial_validation.step_states) {
       if (
         !isRecord(step) ||
@@ -762,9 +681,6 @@ export function assertFleetOptimizationResult(
         step.is_valid !== true
       ) {
         throw new Error('Optimizer trả spatial step không hợp lệ');
-      }
-      if (step.weight_balance !== undefined && step.weight_balance !== null) {
-        assertWeightBalanceMetrics(step.weight_balance);
       }
       const isAccessPath = (path: unknown) => isRecord(path) &&
         typeof path.item_id === 'string' && typeof path.is_clear === 'boolean' &&
@@ -957,7 +873,6 @@ export function assertFleetOptimizationResult(
     for (const optionalCostField of [
       'toll_cost_vnd',
       'overnight_allowance_vnd',
-      'weight_balance_penalty_vnd',
       'transfer_fee_vnd',
       'split_fee_vnd',
     ]) {

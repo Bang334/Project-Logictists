@@ -44,6 +44,12 @@ qua điều kiện lập kế hoạch. Cấu hình này vẫn áp dụng phạm 
 người dùng. Để demo ở nhiều chi nhánh, để trống
 `TMS_HUB_AUTO_DEMO_RESOURCE_TAG` nếu nhãn cũ chỉ trỏ đến một đội xe.
 
+Để giữ danh sách mẫu và nhận đơn mới của mọi khách hàng, đặt
+`TMS_HUB_AUTO_INCLUDE_CREATED_FROM` theo giờ UTC, ví dụ `2026-12-21T01:00:00.000Z`.
+Hệ thống xét thêm đơn tạo từ mốc này, kể cả đúng thời điểm đó. Đơn vẫn phải
+đủ điều kiện điều phối và thuộc phạm vi người dùng. Để trống để tắt lựa chọn
+theo ngày tạo. Quay lại tab điều phối để cập nhật danh sách trước lượt tối ưu mới.
+
 Kiểm chứng cho đăng nhập một chạm: backend build/lint đạt, 27 ca kiểm thử
 auth/quyền đạt; frontend build/lint đạt, 10 ca đăng nhập/phiên đạt. Trình duyệt
 đã nhấn từng tài khoản, tải lại trang, đọc profile, đăng xuất và xác nhận token

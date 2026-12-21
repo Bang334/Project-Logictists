@@ -31,7 +31,6 @@ const estimateCategories: Record<string, { title: string; basis: string; compone
 const modelAdjustmentLabels = {
   CARGO_HOLDING: 'Chi phí giữ hàng theo thời gian',
   LATE_DELIVERY: 'Chi phí trễ giao theo mô hình',
-  WEIGHT_BALANCE: 'Điểm phạt mất cân bằng tải quy đổi',
 };
 
 function EstimateBreakdown({ estimate }: { estimate: NonNullable<Awaited<ReturnType<typeof tripCostsApi.ledger>>['estimate']> }) {

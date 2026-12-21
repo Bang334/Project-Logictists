@@ -48,7 +48,6 @@
         "lateDeliveryPenaltyVnd": 0,
         "tollCostVnd": 180000,
         "overnightAllowanceVnd": 200000,
-        "weightBalancePenaltyVnd": 0,
         "transferFeeVnd": 50000
       }
     }
@@ -203,7 +202,6 @@
           "is_valid": true,
           "max_weight_kg": 2500,
           "max_area_cm2": 79800,
-          "max_lateral_imbalance_percent": 12.5,
           "step_states": [
             {
               "step_index": 0,
@@ -247,22 +245,6 @@
               "floor_area_cm2": 79800,
               "weight_utilization_percent": 18,
               "area_utilization_percent": 15.04,
-              "weight_balance": {
-                "total_weight_kg": 450,
-                "cg_x_cm": 60,
-                "cg_y_cm": 50,
-                "cg_x_percent": 14.3,
-                "cg_y_percent": 26.3,
-                "lateral_offset_cm": 45,
-                "longitudinal_offset_cm": 150,
-                "lateral_imbalance_percent": 12.5,
-                "longitudinal_imbalance_percent": 20.0,
-                "left_weight_kg": 250,
-                "right_weight_kg": 200,
-                "front_weight_kg": 300,
-                "rear_weight_kg": 150,
-                "status": "BALANCED"
-              },
               "is_valid": true,
               "unload_sequence": ["pkg-001-b", "pkg-001-a"],
               "package_access_paths": [
@@ -292,7 +274,6 @@
           "driver_trip_pay_vnd": 420000,
           "toll_cost_vnd": 80000,
           "overnight_allowance_vnd": 0,
-          "weight_balance_penalty_vnd": 0,
           "transfer_fee_vnd": 0,
           "total_cost_vnd": 1975000
         },
@@ -413,7 +394,6 @@
           "driver_trip_pay_vnd": 630000,
           "toll_cost_vnd": 100000,
           "overnight_allowance_vnd": 200000,
-          "weight_balance_penalty_vnd": 0,
           "transfer_fee_vnd": 50000,
           "total_cost_vnd": 2875000
         },

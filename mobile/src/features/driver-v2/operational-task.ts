@@ -27,7 +27,7 @@ function describe(stop: Stop) {
 }
 
 // Mirror hub-execution.service arrival/departure guards. Never authorize a command here.
-export function operationalTask({ stops, trip, assignment, tracking, readiness }: Snapshot, serverNow?: string) {
+export function operationalTask({ stops, trip, assignment, tracking, readiness }: Snapshot, _serverNow?: string) {
   const route = operationalRoute(stops);
   const end = route.at(-1);
   const completed = route.map((stop, i) => {
@@ -52,12 +52,12 @@ export function operationalTask({ stops, trip, assignment, tracking, readiness }
     next && next.locationId === current.locationId && next.status === "PENDING" &&
     !next.arrivedAt && !next.departedAt &&
     !(next.stopType === "DEPOT_END" && route[visitStart].stopType === "DEPOT_START"));
-  const earliestDeparture = !partialVisit && current?.status === "COMPLETED" && current.stopType !== "DEPOT_END" &&
+  const scheduledDeparture = !partialVisit && current?.status === "COMPLETED" && current.stopType !== "DEPOT_END" &&
     current.arrivedAt && !trip.actualStartTime ? trip.plannedStartTime : undefined;
   const gpsDeparture = current?.gpsDeparture === true;
   const readyAt = gpsDeparture && current ? route.find(stop => stop.locationId === current.locationId
     && stop.arrivedAt && !stop.departedAt && stop.departureReadyAt)?.departureReadyAt : undefined;
-  const base = { readiness, current, next, partialVisit, earliestDeparture, finishCandidate, gpsDeparture, departureReadyAt: readyAt, started: Boolean(trip.actualStartTime), sessionOpen: Boolean(tracking),
+  const base = { readiness, current, next, partialVisit, scheduledDeparture, finishCandidate, gpsDeparture, departureReadyAt: readyAt, started: Boolean(trip.actualStartTime), sessionOpen: Boolean(tracking),
     completed: completed.filter(Boolean).length, total: route.length };
   function state<P extends string>(phase: P, actor: "DRIVER" | "WAREHOUSE" | "SERVER", missing: string) {
     return { ...base, phase, actor, missing };
@@ -92,8 +92,6 @@ export function operationalTask({ stops, trip, assignment, tracking, readiness }
     return state("HANDOVER", "WAREHOUSE", unloading ? "Chờ kho xác nhận dỡ hàng" : "Chờ kho xác nhận xếp hàng");
   }
   if (current.status === "COMPLETED") {
-    if (earliestDeparture && serverNow && Date.parse(serverNow) < Date.parse(earliestDeparture))
-      return state("TOO_EARLY", "WAREHOUSE", "Chưa đến giờ kho được xác nhận rời");
     if (gpsDeparture) return state("DEPART", "SERVER", readyAt
       ? "Được phép rời kho · GPS sẽ tự ghi nhận"
       : "Đã bàn giao · Chờ đủ điều kiện rời kho");

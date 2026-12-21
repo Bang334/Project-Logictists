@@ -16,7 +16,6 @@ import {
   CarOutlined,
 } from '@ant-design/icons';
 import { OptimizedRouteUI, PlacedItemUI } from '../types';
-import { computeWeightBalance, getWeightBalanceMeta } from '../utils/weightBalance';
 
 const currency = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' });
 
@@ -194,15 +193,10 @@ export const LiveCargoStepTracker: React.FC<LiveCargoStepTrackerProps> = ({
       </div>
 
       {/* 3. Tải Trọng & Thể Tích Thực Tế */}
-      {(() => {
-        const balance = currentStepState?.weight_balance ?? computeWeightBalance(placedItems, vehicleLengthCm, vehicleWidthCm);
-        const balanceMeta = getWeightBalanceMeta(balance.status);
-        return (
-          <>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10, marginBottom: 12 }}>
-              <div style={{ background: '#f8fafc', padding: '8px 12px', borderRadius: 8, border: '1px solid #e2e8f0' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
-                  <span style={{ color: '#64748b' }}>Tải trọng trên xe:</span>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 12 }}>
+        <div style={{ background: '#f8fafc', padding: '8px 12px', borderRadius: 8, border: '1px solid #e2e8f0' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
+            <span style={{ color: '#64748b' }}>Tải trọng trên xe:</span>
                   <strong style={{ color: weightPercent > 85 ? '#dc2626' : '#1e3a8a' }}>
                     {currentWeightKg} / {maxWeightKg} kg ({weightPercent}%)
                   </strong>
@@ -230,21 +224,7 @@ export const LiveCargoStepTracker: React.FC<LiveCargoStepTrackerProps> = ({
                   showInfo={false}
                 />
               </div>
-
-              <div style={{ background: '#f8fafc', padding: '8px 12px', borderRadius: 8, border: '1px solid #e2e8f0' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, marginBottom: 4 }}>
-                  <span style={{ color: '#64748b' }}>Cân bằng trọng tâm:</span>
-                  <Tag color={balanceMeta.tagColor} style={{ margin: 0, fontSize: 11 }}>{balanceMeta.label}</Tag>
-                </div>
-                <div style={{ fontSize: 11, color: '#334155', display: 'flex', justifyContent: 'space-between' }}>
-                  <span>Trái {balance.left_weight_kg} / Phải {balance.right_weight_kg} kg</span>
-                  <span>Lệch T/P: {balance.lateral_imbalance_percent}%</span>
-                </div>
-              </div>
-            </div>
-          </>
-        );
-      })()}
+      </div>
 
       {/* 4. SƠ ĐỒ 2D MẶT SÀN THÙNG XE KHÔNG CHỒNG (SVG BLUEPRINT CHUẨN TỈ LỆ 100%) */}
       <div
@@ -401,35 +381,6 @@ export const LiveCargoStepTracker: React.FC<LiveCargoStepTrackerProps> = ({
                 );
               })
             )}
-            {placedItems.length > 0 && (() => {
-              const balance = currentStepState?.weight_balance ?? computeWeightBalance(placedItems, vehicleLengthCm, vehicleWidthCm);
-              const balanceMeta = getWeightBalanceMeta(balance.status);
-              const cgSvgX = bedStartX + balance.cg_x_cm;
-              const cgSvgY = bedStartY + balance.cg_y_cm;
-              return (
-                <g pointerEvents="none" data-testid="live-tracker-cg">
-                  <line
-                    x1={bedStartX}
-                    y1={bedStartY + vehicleWidthCm / 2}
-                    x2={bedStartX + vehicleLengthCm}
-                    y2={bedStartY + vehicleWidthCm / 2}
-                    stroke="rgba(148, 163, 184, 0.35)"
-                    strokeWidth="1"
-                    strokeDasharray="4,4"
-                  />
-                  <circle
-                    cx={cgSvgX}
-                    cy={cgSvgY}
-                    r="5"
-                    fill="#ffffff"
-                    stroke={balanceMeta.strokeColor}
-                    strokeWidth="2.5"
-                  />
-                  <line x1={cgSvgX - 8} y1={cgSvgY} x2={cgSvgX + 8} y2={cgSvgY} stroke={balanceMeta.strokeColor} strokeWidth="1.5" />
-                  <line x1={cgSvgX} y1={cgSvgY - 8} x2={cgSvgX} y2={cgSvgY + 8} stroke={balanceMeta.strokeColor} strokeWidth="1.5" />
-                </g>
-              );
-            })()}
           </svg>
         </div>
 

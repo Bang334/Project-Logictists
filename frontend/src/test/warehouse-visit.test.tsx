@@ -137,4 +137,11 @@ it('waits for the driver to complete arrival before enabling warehouse handoff',
   await act(async () => { fireEvent.click(screen.getByText('Xác nhận đã xuất')); });
   expect(load).toHaveBeenCalledWith('A', 's2', 4, expect.any(String), true, ['load']);
   expect(screen.queryByText('Xác nhận xe rời')).toBeNull();
+  stops.mockResolvedValue({ total: 1, page: 1, pageSize: 25, items: items.map(stop => stop.visitId === 's1'
+    ? { ...stop, status: 'COMPLETED', actualArrivalTime: items[0].actualArrivalTime,
+      earliestDepartureAt: '2099-12-01T09:00:00Z',
+      tasks: stop.tasks.map(task => ({ ...task, actualQuantity: 1 })),
+      trip: { ...stop.trip, version: 5, departureDriverStatus: 'ACCEPTED' } } : stop) });
+  await act(async () => rerender(view(2)));
+  expect(screen.getAllByText(/Đã bàn giao · Chờ tài xế xác nhận rời kho/).length).toBeGreaterThan(0);
 });

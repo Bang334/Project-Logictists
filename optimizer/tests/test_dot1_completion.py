@@ -1,14 +1,12 @@
-"""Tests for Đợt 1 completion: warehouse_location_id, HAZMAT, 2D/3D soft/hard WeightBalance, and VN 2024 48h/week policy."""
+"""Tests for Đợt 1 completion: warehouse_location_id, HAZMAT, and VN 2024 48h/week policy."""
 
 from __future__ import annotations
 
 import pytest
 
 from app.alns_engine import ALNSFleetOptimizer
-from app.baseline_calculator import BaselineCostCalculator
 from app.driver_matcher import DriverMatcher
-from app.hybrid_alns.packing_checker import FastPackingChecker
-from app.hybrid_alns.route_evaluator import _validate_route_packing_cached, schedule_and_evaluate_route
+from app.hybrid_alns.route_evaluator import schedule_and_evaluate_route
 from app.hybrid_alns_engine import PackingAwareHybridALNSOptimizer
 from app.interprovincial import (
     check_cross_day_resource_conflicts,
@@ -25,7 +23,6 @@ from app.interprovincial import (
 from app.models import (
     CargoItem,
     CostPolicy,
-    DemoStackingPolicy,
     DriverOption,
     DrivingRestPolicy,
     FleetOptimizationRequest,
@@ -36,18 +33,11 @@ from app.models import (
     RouteCostBreakdown,
     ScheduledStop,
     SpatialValidationResult,
-    StopAction,
-    default_stacking_policy,
 )
 from app.multi_start import is_fully_served
-from app.packing_rules import (
-    build_weight_balance_metrics,
-    calculate_route_weight_balance_penalty_vnd,
-)
 from app.request_preprocessor import split_orders_within_deadline
 from app.route_costing import build_route_cost_breakdown
 from app.routing_solver import FleetRoutingSolver
-from app.stacking import fast_validate_stacked_route, validate_stop_actions
 
 
 def _loc(
@@ -165,20 +155,12 @@ def _driver(
 def _policy(
     *,
     rest_policy: DrivingRestPolicy | None = None,
-    weight_balance_penalty_vnd_per_percent: int = 0,
-    enforce_weight_balance: bool = False,
-    max_lateral_imbalance_percent: float | None = None,
-    max_longitudinal_imbalance_percent: float | None = None,
 ) -> CostPolicy:
     return CostPolicy(
         fuel_price_per_liter_vnd=24_000,
         monthly_working_minutes=10_560,
         unassigned_order_penalty_vnd=1_000_000_000,
         driving_rest_policy=rest_policy,
-        weight_balance_penalty_vnd_per_percent=weight_balance_penalty_vnd_per_percent,
-        enforce_weight_balance=enforce_weight_balance,
-        max_lateral_imbalance_percent=max_lateral_imbalance_percent,
-        max_longitudinal_imbalance_percent=max_longitudinal_imbalance_percent,
     )
 
 
@@ -419,150 +401,6 @@ def test_hazmat_rules_across_unit_checks_and_all_solvers():
     for solver_cls in (ALNSFleetOptimizer, PackingAwareHybridALNSOptimizer, FleetRoutingSolver):
         blocked_res = solver_cls(blocked_req).solve()
         assert [u.order_id for u in blocked_res.unassigned_orders] == ["ord-haz"]
-
-
-def test_weight_balance_hard_and_soft_2d_3d_and_caching():
-    depot = _loc("d1", "Depot", 10.8, 106.6)
-    veh = _vehicle("vwb", depot, l=400.0, w=200.0, h=200.0, payload_kg=5000.0)
-    p_loc = _loc("pw", "Pickup", 10.81, 106.61)
-    d_loc = _loc("dw", "Delivery", 10.82, 106.62)
-
-    # Single off-center heavy box placed at corner (0,0) creates huge lateral & longitudinal imbalance
-    heavy_corner = _item("corner", "o-wb", l=80.0, w=50.0, h=80.0, kg=2000.0)
-    actions = [
-        StopAction(stop_id="pw", sequence=1, stop_type="PICKUP", items_to_load=[heavy_corner]),
-        StopAction(stop_id="dw", sequence=2, stop_type="DELIVERY", items_to_unload=["corner"]),
-    ]
-    stops = [
-        ScheduledStop(sequence=1, location_id="pw", location_name="Pickup", stop_type="PICKUP", order_id="o-wb", allocation_id="o-wb", latitude=10.81, longitude=106.61, arrival_time_sec=600, departure_time_sec=900, items_loaded=["corner"], current_weight_kg=2000.0),
-        ScheduledStop(sequence=2, location_id="dw", location_name="Delivery", stop_type="DELIVERY", order_id="o-wb", allocation_id="o-wb", latitude=10.82, longitude=106.62, arrival_time_sec=1500, departure_time_sec=1800, items_unloaded=["corner"], current_weight_kg=0.0),
-    ]
-
-    # 1. Hard 2D check via CostPolicy & FastPackingChecker (longitudinal + asymmetric lateral)
-    strict_2d_cost = _policy(
-        enforce_weight_balance=True,
-        max_lateral_imbalance_percent=10.0,
-        max_longitudinal_imbalance_percent=20.0,
-    )
-    res_2d = validate_stop_actions(None, veh, actions, cost_policy=strict_2d_cost)
-    assert not res_2d.is_valid
-    assert res_2d.violation_code == "WEIGHT_BALANCE_EXCEEDED"
-
-    ok_fast_2d, msg_fast_2d = FastPackingChecker(veh, demo_stacking=None, cost_policy=strict_2d_cost).validate_route_stops(
-        stops, {"corner": heavy_corner}
-    )
-    assert not ok_fast_2d
-    assert "WEIGHT_BALANCE_EXCEEDED" in msg_fast_2d
-
-    # Asymmetric lateral 2-box test where centering cannot eliminate left/right imbalance
-    heavy_left = _item("asym-l", "o-wb", l=390.0, w=100.0, h=80.0, kg=2500.0)
-    light_right = _item("asym-r", "o-wb", l=390.0, w=100.0, h=80.0, kg=200.0)
-    asym_actions = [
-        StopAction(stop_id="pw", sequence=1, stop_type="PICKUP", items_to_load=[heavy_left, light_right]),
-        StopAction(stop_id="dw", sequence=2, stop_type="DELIVERY", items_to_unload=["asym-l", "asym-r"]),
-    ]
-    strict_lat_2d = _policy(enforce_weight_balance=True, max_lateral_imbalance_percent=10.0)
-    res_lat_2d = validate_stop_actions(None, veh, asym_actions, cost_policy=strict_lat_2d)
-    assert not res_lat_2d.is_valid
-    assert res_lat_2d.violation_code == "WEIGHT_BALANCE_EXCEEDED"
-
-    # 2. 3D cache separation between relaxed and strict WeightBalance policy
-    relaxed_3d = default_stacking_policy()
-    strict_3d = DemoStackingPolicy(
-        max_tiers=3,
-        lift_clearance_cm=5.0,
-        owner_mode="ANY_CUSTOMER",
-        enforce_weight_balance=True,
-        max_lateral_imbalance_percent=10.0,
-        max_longitudinal_imbalance_percent=20.0,
-    )
-    ok_relaxed, _ = fast_validate_stacked_route(veh, stops, {"corner": heavy_corner}, relaxed_3d)
-    assert ok_relaxed
-    ok_strict, msg_strict = fast_validate_stacked_route(veh, stops, {"corner": heavy_corner}, strict_3d)
-    assert not ok_strict
-    assert "WEIGHT_BALANCE_EXCEEDED" in msg_strict
-
-    cache: dict = {}
-    ok_c1, _, _ = _validate_route_packing_cached(veh, stops, {"corner": heavy_corner}, _policy(), allow_layout_search=True, packing_cache=cache)
-    ok_c2, _, _ = _validate_route_packing_cached(veh, stops, {"corner": heavy_corner}, strict_2d_cost, allow_layout_search=True, packing_cache=cache)
-    assert ok_c1 is True
-    assert ok_c2 is False
-
-    # 3. Soft penalty propagation across FastPackingChecker, route_costing, and solvers
-    soft_pol = _policy(weight_balance_penalty_vnd_per_percent=10_000)
-    ok_bal, _, step_balances = FastPackingChecker(veh, demo_stacking=relaxed_3d, cost_policy=soft_pol).validate_route_stops_with_balances(
-        stops, {"corner": heavy_corner}
-    )
-    assert ok_bal
-    expected_soft = calculate_route_weight_balance_penalty_vnd(step_balances, soft_pol, relaxed_3d)
-    assert expected_soft > 0
-
-    ord_wb = OrderPair(
-        id="o-wb",
-        order_number="ORD-WB",
-        pickup_location=p_loc,
-        delivery_location=d_loc,
-        items=[heavy_corner],
-        service_time_sec=300,
-        pickup_service_time_sec=300,
-        delivery_service_time_sec=300,
-        order_value_vnd=3_000_000,
-        package_contract_version="1",
-    )
-    req_soft = FleetOptimizationRequest(
-        job_id="soft-wb",
-        vehicles=[veh],
-        drivers=[_driver("drv1")],
-        orders=[ord_wb],
-        policy=soft_pol,
-        max_time_seconds=8,
-        distance_matrix_meters=[[0, 5000, 6000], [5000, 0, 4000], [6000, 4000, 0]],
-        duration_matrix_seconds=[[0, 600, 720], [600, 0, 480], [720, 480, 0]],
-    )
-    for solver_cls in (ALNSFleetOptimizer, PackingAwareHybridALNSOptimizer, FleetRoutingSolver):
-        sol = solver_cls(req_soft).solve()
-        assert sol.status == "SUCCESS"
-        route_cost = sol.routes[0].cost
-        assert route_cost is not None
-        audited_wb = [
-            st.weight_balance
-            for st in sol.routes[0].spatial_validation.step_states
-            if st.weight_balance is not None
-        ]
-        audited_expected = calculate_route_weight_balance_penalty_vnd(
-            audited_wb, soft_pol, sol.routes[0].spatial_validation.demo_stacking
-        )
-        assert audited_expected > 0
-        assert route_cost.weight_balance_penalty_vnd == audited_expected
-        assert route_cost.total_cost_vnd == (
-            route_cost.fuel_cost_vnd
-            + route_cost.vehicle_fixed_cost_vnd
-            + route_cost.driver_fixed_salary_allocation_vnd
-            + route_cost.driver_trip_pay_vnd
-            + route_cost.cargo_holding_cost_vnd
-            + route_cost.late_delivery_penalty_vnd
-            + route_cost.toll_cost_vnd
-            + route_cost.overnight_allowance_vnd
-            + route_cost.weight_balance_penalty_vnd
-        )
-
-    # Balanced full-bed item (CG centered at 50%/50%) gets 0 soft penalty
-    balanced_item = _item("full", "o-wb", l=400.0, w=200.0, h=80.0, kg=2000.0)
-    ord_balanced = ord_wb.model_copy(update={"items": [balanced_item]})
-    sol_bal = ALNSFleetOptimizer(req_soft.model_copy(update={"orders": [ord_balanced]})).solve()
-    assert sol_bal.status == "SUCCESS"
-    assert sol_bal.routes[0].cost is not None
-    assert sol_bal.routes[0].cost.weight_balance_penalty_vnd == 0
-
-    nodes = [
-        {"id": depot.id, "latitude": depot.latitude, "longitude": depot.longitude},
-        {"id": p_loc.id, "latitude": p_loc.latitude, "longitude": p_loc.longitude},
-        {"id": d_loc.id, "latitude": d_loc.latitude, "longitude": d_loc.longitude},
-    ]
-    direct = BaselineCostCalculator(req_soft, nodes).compute_direct_dedicated()
-    assert direct.is_feasible
-    assert direct.routes[0].cost is not None
-    assert direct.routes[0].cost.weight_balance_penalty_vnd > 0
 
 
 def test_vn2024_policy_defaults_and_weekly_48h_driving_enforcement():

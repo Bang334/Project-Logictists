@@ -1,4 +1,3 @@
-import type { LoadRestrictionZone, CreateLoadRestrictionZonePayload, UpdateLoadRestrictionZonePayload } from '../types';
 import { parseDemoAccounts, type DemoRole } from '../types/demoAuth';
 import { BranchInput, parseBranchPage, parseManagedBranch } from '../types/branches';
 import { Order, OrderInput, OrderQuery, parseOrder, parseOrderPage } from '../types/orders';
@@ -640,17 +639,4 @@ export const settingsApi = {
     }),
   getAuditLogs: (params?: { branchId?: string; page?: number; pageSize?: number }) =>
     apiClient.get<SettingAuditLogsResponse>('/settings/audit-logs', { params }),
-};
-
-export const zonesApi = {
-  list: (branchId?: string) =>
-    apiClient.get<LoadRestrictionZone[]>('/zones', {
-      params: branchId ? { branchId } : undefined,
-    }),
-  create: (data: CreateLoadRestrictionZonePayload) =>
-    apiClient.post<LoadRestrictionZone>('/zones', data),
-  update: (id: string, data: UpdateLoadRestrictionZonePayload) =>
-    apiClient.patch<LoadRestrictionZone>(`/zones/${id}`, data),
-  remove: (id: string) =>
-    apiClient.delete<{ deleted: boolean; id: string }>(`/zones/${id}`),
 };

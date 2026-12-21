@@ -856,7 +856,7 @@ export class WarehousesService {
         (payload && typeof payload === 'object' && !Array.isArray(payload) && payload.version === trip.version))
         ? readiness.occurredAt : null;
       return { ...publicStop, ...visitIds?.get(stop.id),
-        ...(page.pageBy === 'trip' ? { earliestDepartureAt: actualStartTime ? null : plannedStartTime } : {}),
+        ...(page.pageBy === 'trip' ? { earliestDepartureAt: null } : {}),
         ...(gpsWarehouseDepartureEnabled() ? { gpsDeparture: true, departureReadyAt: readyAt } : {}),
         trip: { ...trip, departureDriverStatus: assignments[0]?.status ?? null,
           ...(assignments[0]?.status !== 'REJECTED' && assignments[0]?.driver.fullName

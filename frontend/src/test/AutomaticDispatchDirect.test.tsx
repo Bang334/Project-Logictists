@@ -2,7 +2,7 @@ import { App } from 'antd';
 import { AxiosHeaders } from 'axios';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
-import { mapboxApi, tripsApi } from '../api/client';
+import { mapboxApi, ordersApi, tripsApi } from '../api/client';
 import AutomaticDispatchPage from '../pages/AutomaticDispatchPage';
 import type { FleetOptimizationResultUI, OptimizationCandidateSummaryUI, OptimizedRouteUI } from '../types';
 
@@ -14,7 +14,6 @@ vi.mock('../api/client', async (importOriginal) => {
     ordersApi: { ...original.ordersApi, getAvailableForDispatch: vi.fn().mockResolvedValue({ data: [] }) },
     vehiclesApi: { ...original.vehiclesApi, getAvailable: vi.fn().mockResolvedValue({ data: [] }) },
     driversApi: { ...original.driversApi, getAvailable: vi.fn().mockResolvedValue({ data: [] }) },
-    zonesApi: { ...original.zonesApi, list: vi.fn().mockResolvedValue({ data: [] }) },
     settingsApi: { ...original.settingsApi, getEffective: vi.fn().mockResolvedValue({ data: null }) },
     mapboxApi: { ...original.mapboxApi, getDrivingRouteThrough: vi.fn() },
     tripsApi: {
@@ -66,6 +65,25 @@ afterEach(() => {
   cleanup();
   authScope.branchId = undefined;
   authScope.companyScope = false;
+});
+
+it('tải lại đơn đủ điều kiện khi quay lại tab điều phối', async () => {
+  authScope.companyScope = true;
+  const orders = vi.mocked(ordersApi.getAvailableForDispatch);
+  orders.mockClear();
+  await act(async () => { render(<App><AutomaticDispatchPage /></App>); });
+  const initial = orders.mock.calls.length;
+  expect(initial).toBeGreaterThan(0);
+  let resolveRefresh!: () => void;
+  orders.mockImplementationOnce(() => new Promise(resolve => {
+    resolveRefresh = () => resolve({ data: [], status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
+  }));
+  await act(async () => { fireEvent.focus(window); });
+  expect(screen.getByText('Đơn sẵn sàng')).toBeVisible();
+  expect(screen.getAllByText('Kiện vật lý')[0]).toBeVisible();
+  await act(async () => { resolveRefresh(); });
+  expect(orders).toHaveBeenCalledTimes(initial + 1);
+  expect(orders).toHaveBeenLastCalledWith('ALL', 'HUB_TO_HUB', 'AUTOMATIC', { limit: 2000 });
 });
 
 it.each([

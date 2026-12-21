@@ -125,7 +125,7 @@ describe('Cargo3DVisualizer', () => {
     expect(onSelect).toHaveBeenCalledWith('KIEN-B');
   });
 
-  it('renders Part A center-of-gravity HUD, 3D CG marker, and focused handling badges', () => {
+  it('renders Part A focused handling badges', () => {
     const partAItems: PlacedItemUI[] = [
       {
         ...stackedItems[0],
@@ -155,8 +155,6 @@ describe('Cargo3DVisualizer', () => {
       />,
     );
 
-    expect(screen.getByTestId('cargo-3d-cg')).toBeInTheDocument();
-    expect(screen.getByText(/Trọng tâm:/)).toBeInTheDocument();
     expect(screen.getByText('Dễ vỡ')).toBeInTheDocument();
     expect(screen.getByText('Cấm đè')).toBeInTheDocument();
     expect(screen.getByText('Khóa xoay 90°')).toBeInTheDocument();

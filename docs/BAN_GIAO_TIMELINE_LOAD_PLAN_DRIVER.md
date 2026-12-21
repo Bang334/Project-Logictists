@@ -19,11 +19,8 @@ Màn Driver hiện gọi endpoint này ở [product-read.tsx](../mobile/src/feat
 | `placements` | Bố trí sau khi hoàn tất bước. Liên kết kiện qua `packageId`, kiện đỡ qua `supportPackageId`. |
 | `accessPaths` | Đường ra cửa và vật cản của các kiện còn trên xe **sau** bước. |
 | `unloadPaths` | Đường dỡ theo thứ tự thực hiện. Khởi đầu từ bố trí cuối bước trước, rồi bỏ từng kiện khỏi sơ đồ theo thứ tự mảng. |
-| `weightBalance` | Phân bố hàng dự kiến **sau** bước. Hiển thị `status`: `EMPTY`, `BALANCED`, `MODERATE` hoặc `IMBALANCED`. |
 
 Mỗi đường có `packageId`, `isClear`, `points: [{ xMm, yMm, zMm }]` và `blockerPackageIds`. Các ID đều là `Package.id`. Tọa độ thùng và đường thao tác dùng mm, với x tăng về cửa sau, y theo chiều ngang và z hướng lên. Điểm trên đường biểu diễn vị trí góc neo của kiện, gồm đoạn nâng nếu có. Khi mảng `unloadPaths` rỗng tại một bước dỡ, hiển thị rằng kế hoạch chưa có đường thao tác cho bước đó.
-
-`weightBalance` có thể là `null`. Các trường gồm `cgXMm`, `cgYMm`, `lateralImbalancePercent`, `longitudinalImbalancePercent` và `totalWeightKg`. Các tỷ lệ biểu diễn độ lệch trọng tâm của hàng so với tâm thùng, tính theo nửa chiều rộng hoặc nửa chiều dài. Trạng thái do Optimizer tính. Dùng các số liệu này để mô tả phân bố hàng theo kế hoạch. Điều kiện cho phép Depart do backend quyết định.
 
 ## Ca kiểm tra khi lắp Mobile
 
@@ -31,5 +28,5 @@ Ghi nhận nghỉ qua `POST /hub/driver/assignments/{tripId}/executions/{executi
 
 1. Mở chuyến có nghỉ giữa chặng và thấy các đoạn lái trước và sau nghỉ theo timeline.
 2. Mở một bước dỡ hai kiện chồng. Kiện trên đi ra trước, rồi đường của kiện dưới dùng bố trí đã bỏ kiện trên.
-3. Mở bản kế hoạch cũ và kiểm tra UI với `schedule: null`, `weightBalance: null` hoặc `unloadPaths: []`.
+3. Mở bản kế hoạch cũ và kiểm tra UI với `schedule: null` hoặc `unloadPaths: []`.
 4. Tải lại kế hoạch khi revision đổi và dựng lại lịch cùng bố trí từ bản mới.

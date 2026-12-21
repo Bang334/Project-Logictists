@@ -149,6 +149,27 @@ def test_validate_spatial_places_small_box_on_larger_base():
     assert body["max_area_cm2"] == 10000
 
 
+def test_upper_load_uses_free_deck_from_prior_order_before_loading_another_base():
+    vehicle = VehicleFloor(id="truck", plate_number="TEST", length_cm=450,
+                           width_cm=120, height_cm=240, payload_limit_kg=1500)
+    base = _item("base", order_id="first", l=210, w=120, h=110, kg=350, max_top_load_g=105000)
+    fresh = _item("fresh", order_id="second", l=200, w=120, h=110, kg=300, max_top_load_g=90000)
+    top = _item("top", order_id="second", l=190, w=110, h=115, kg=55)
+    stops = [
+        StopAction(stop_id="p1", sequence=1, stop_type="PICKUP", items_to_load=[base]),
+        StopAction(stop_id="p2", sequence=2, stop_type="PICKUP", items_to_load=[fresh, top]),
+        StopAction(stop_id="d2", sequence=3, stop_type="DELIVERY", items_to_unload=["top", "fresh"]),
+        StopAction(stop_id="d1", sequence=4, stop_type="DELIVERY", items_to_unload=["base"]),
+    ]
+    result = validate_stop_actions(_policy("ANY_CUSTOMER"), vehicle, stops)
+    assert result.is_valid
+    loaded = {p.item_id: p for p in result.step_states[1].placed_items}
+    assert loaded["top"].support_item_id == "base"
+    assert loaded["top"].z == base.height_cm
+    assert result.step_states[2].unload_sequence == ["fresh", "top"]
+    assert not result.step_states[-1].placed_items
+
+
 def test_validate_spatial_packs_multiple_smaller_boxes_on_single_base():
     vehicle = VehicleFloor(
         id="v1", plate_number="MULTI-01",

@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import axios from 'axios';
 import { createHash } from 'node:crypto';
 import { OutboxService } from '../common/services/outbox.service';
+import { sanitizeDemoStackingPolicy } from '../trips/demo-stacking';
 import { packagesToCargoUnits } from '../trips/optimizer-payload';
 import { assertHubPackingState } from './hub-packing';
 import { hubJson } from './hub-command.service';
@@ -71,16 +72,10 @@ function loadPlan(tx: Prisma.TransactionClient, tripId: string) {
 
 function assertProjection(plan: Awaited<ReturnType<typeof loadPlan>>, removed: Set<string>) {
   if (!plan) return;
-  const geometry = jsonRecord(plan.geometrySnapshot) ? plan.geometrySnapshot : {};
-  const policy = jsonRecord(geometry.demoStackingPolicy) ? geometry.demoStackingPolicy : {};
-  const snapshot = jsonRecord(geometry.spatialValidation) ? geometry.spatialValidation : {};
-  const spatialPolicy = jsonRecord(snapshot.demo_stacking) ? snapshot.demo_stacking : {};
   for (const step of plan.steps) {
     const kept = step.placements.filter(p => !removed.has(p.packageId));
-    if (kept.some(p => p.supportPackageId && removed.has(p.supportPackageId))
-      || (kept.length > 0 && kept.length < step.placements.length
-        && (policy.enforceWeightBalance === true || policy.enforce_weight_balance === true || spatialPolicy.enforce_weight_balance === true))) {
-      throw cancellationConflict('HUB_CANCEL_REPLAN_REQUIRED', 'Cần lập lại phương án xếp dỡ vì kiện của đơn đang đỡ hàng khác hoặc ảnh hưởng cân bằng tải.');
+    if (kept.some(p => p.supportPackageId && removed.has(p.supportPackageId))) {
+      throw cancellationConflict('HUB_CANCEL_REPLAN_REQUIRED', 'Cần lập lại phương án xếp dỡ vì kiện của đơn đang đỡ hàng khác.');
     }
   }
 }
@@ -109,7 +104,8 @@ export async function prepareWarehouseUnload(tx: Prisma.TransactionClient, tripI
   const validation = jsonRecord(step.validationResult) ? step.validationResult : {};
   const geometry = jsonRecord(plan.geometrySnapshot) ? plan.geometrySnapshot : {};
   const savedSpatial = jsonRecord(geometry.spatialValidation) ? geometry.spatialValidation : {};
-  const policy = 'demo_stacking' in savedSpatial ? savedSpatial.demo_stacking : validation.demo_stacking;
+  const rawPolicy = 'demo_stacking' in savedSpatial ? savedSpatial.demo_stacking : validation.demo_stacking;
+  const policy = sanitizeDemoStackingPolicy(rawPolicy);
   const onboard = step.placements.map(p => {
     const pkg = cargo.find(item => item.id === p.packageId);
     if (!pkg?.orderItemId || !pkg.orderId) throw cancellationConflict('HUB_CARGO_STATE_CHANGED', 'Kiện trên xe đã thay đổi.');
@@ -182,7 +178,7 @@ export async function releaseCancelledHubOrder(tx: Prisma.TransactionClient, out
         const changed = Array.isArray(value.placed_items) && kept.length !== value.placed_items.length;
         return hubJson({ ...value, ...Object.fromEntries(['placed_items', 'unload_sequence', 'package_access_paths'].flatMap(key =>
           Array.isArray(value[key]) ? [[key, value[key].filter(relevant)]] : [])),
-          ...(changed ? { current_weight_kg: weight, current_occupied_area_cm2: area, weight_balance: null,
+          ...(changed ? { current_weight_kg: weight, current_occupied_area_cm2: area,
             ...(typeof value.current_weight_kg === 'number' && value.current_weight_kg > 0 && typeof value.weight_utilization_percent === 'number'
               ? { weight_utilization_percent: weight / value.current_weight_kg * value.weight_utilization_percent } : {}),
             ...(typeof value.floor_area_cm2 === 'number' && value.floor_area_cm2 > 0

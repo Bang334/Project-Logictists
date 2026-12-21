@@ -19,7 +19,6 @@ import {
   type Camera3DPresetKey,
   type Camera3DState,
 } from '../utils/cargo3d';
-import { computeWeightBalance, getWeightBalanceMeta } from '../utils/weightBalance';
 
 interface ItemColorStyle {
   bg: string;
@@ -126,12 +125,6 @@ export const Cargo3DVisualizer: React.FC<Cargo3DVisualizerProps> = ({
     (accessPaths || []).forEach((p) => map.set(p.item_id, p));
     return map;
   }, [accessPaths]);
-
-  const weightBalance = useMemo(
-    () => computeWeightBalance(items, lengthCm, widthCm),
-    [items, lengthCm, widthCm],
-  );
-  const weightBalanceMeta = getWeightBalanceMeta(weightBalance.status);
 
   const focusItemId =
     selectedItemId || hoveredItemId || (showingUnload && nextUnloadId ? nextUnloadId : null);
@@ -688,28 +681,6 @@ export const Cargo3DVisualizer: React.FC<Cargo3DVisualizerProps> = ({
 
           {/* Quỹ đạo dỡ hàng 3D */}
           {renderFocusPath()}
-
-          {/* Tâm trọng lượng (CG) trên mặt sàn 3D */}
-          {items.length > 0 && (() => {
-            const cgPt = projectPoint3D(ctx, {
-              x: weightBalance.cg_x_cm,
-              y: weightBalance.cg_y_cm,
-              z: 0,
-            });
-            return (
-              <g pointerEvents="none" data-testid="cargo-3d-cg">
-                <circle
-                  cx={cgPt.sx}
-                  cy={cgPt.sy}
-                  r={7}
-                  fill="rgba(255,255,255,0.88)"
-                  stroke={weightBalanceMeta.strokeColor}
-                  strokeWidth={2.5}
-                />
-                <circle cx={cgPt.sx} cy={cgPt.sy} r={2.5} fill={weightBalanceMeta.strokeColor} />
-              </g>
-            );
-          })()}
         </svg>
 
         {/* HUD thông tin nhanh góc trên trái & dưới phải */}
@@ -731,11 +702,6 @@ export const Cargo3DVisualizer: React.FC<Cargo3DVisualizerProps> = ({
           {items.length === 0 && (
             <Tag color="default" style={{ margin: 0, fontSize: 11 }}>
               Thùng xe đang rỗng
-            </Tag>
-          )}
-          {items.length > 0 && (
-            <Tag color={weightBalanceMeta.tagColor} style={{ margin: 0, fontSize: 11 }}>
-              Trọng tâm: {weightBalanceMeta.label} ({weightBalance.lateral_imbalance_percent}%)
             </Tag>
           )}
           {distinctTiers > 1 && (

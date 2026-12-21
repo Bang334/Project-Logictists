@@ -171,8 +171,7 @@
       "load_seconds": 300,
       "processing_seconds": 1200,
       "max_dwell_seconds": 64800,
-      "fee_per_order_vnd": 50000,
-      "curfews": []
+      "fee_per_order_vnd": 50000
     },
     {
       "location": {
@@ -194,8 +193,7 @@
       "load_seconds": 300,
       "processing_seconds": 1200,
       "max_dwell_seconds": 64800,
-      "fee_per_order_vnd": 50000,
-      "curfews": []
+      "fee_per_order_vnd": 50000
     },
     {
       "location": {
@@ -217,8 +215,7 @@
       "load_seconds": 300,
       "processing_seconds": 1200,
       "max_dwell_seconds": 64800,
-      "fee_per_order_vnd": 45000,
-      "curfews": []
+      "fee_per_order_vnd": 45000
     }
   ],
   "request": {

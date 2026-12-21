@@ -26,7 +26,7 @@ import { Order, OrderItem } from '../types';
 import type { HubOrder } from '../types/hub';
 import { cargoKindLabels } from '../types/orders';
 import { formatCurrency } from '../utils/format';
-import { isFloorRotationLocked } from '../utils/weightBalance';
+import { isFloorRotationLocked } from '../utils/packageOrientation';
 import { mapboxApi } from '../api/client';
 
 const { Text } = Typography;

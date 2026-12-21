@@ -3,7 +3,7 @@ import { choices, ensure, integer, list, object, text } from "../../hub-live/che
 import type { createDriverHubAdapter } from "../../hub-live/driver-adapter";
 import type { Vector } from "./geometry";
 import { validateProjection, type LoadingPlan, type ManifestTask, type Parcel, type PlannedPlacement } from "./model";
-import { readAccessPaths, readUnloadPaths, readWeightBalance } from "./published-spatial";
+import { readAccessPaths, readUnloadPaths } from "./published-spatial";
 
 type Detail = Awaited<ReturnType<ReturnType<typeof createDriverHubAdapter>["detail"]>>;
 
@@ -72,7 +72,7 @@ export function projectPublishedPlan(value: unknown, detail: Detail): LoadingPla
       placements, unloadIds, vehicleMm);
     previous = sequence;
     previousPlacements = placements;
-    return { id, placements, taskIds, accessPaths, unloadPaths, weightBalance: readWeightBalance(row.weightBalance, vehicleMm) };
+    return { id, placements, taskIds, accessPaths, unloadPaths };
   });
   return validateProjection({ id: text(raw.id), ...scope, scope, revision, publishedRevision: revision, publishedVersion, vehicleMm,
     steps, parcels: [...parcels.values()], tasks: [...tasks.values()] }, scope, revision);

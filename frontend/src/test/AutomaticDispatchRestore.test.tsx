@@ -22,7 +22,6 @@ vi.mock('../api/client', async (importOriginal) => {
     ordersApi: { ...original.ordersApi, getAvailableForDispatch: vi.fn().mockResolvedValue({ data: [] }) },
     vehiclesApi: { ...original.vehiclesApi, getAvailable: vi.fn().mockResolvedValue({ data: [] }) },
     driversApi: { ...original.driversApi, getAvailable: vi.fn().mockResolvedValue({ data: [] }) },
-    zonesApi: { ...original.zonesApi, list: vi.fn().mockResolvedValue({ data: [] }) },
     settingsApi: { ...original.settingsApi, getEffective: vi.fn().mockRejectedValue(new Error('skip')) },
     tripsApi: {
       ...original.tripsApi,
@@ -234,6 +233,15 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(tripsApi.applyAutomaticOptimization).not.toHaveBeenCalled();
   });
 
+  it('opens lk200 in the rolling file demo without running operational dispatch', async () => {
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(null));
+    render(<App><AutomaticDispatchPage /></App>);
+    fireEvent.mouseDown(await screen.findByRole('combobox', { name: 'Chọn chi nhánh điều phối tự động' }));
+    fireEvent.click(await screen.findByText('Bộ liên kho 200 đơn · 38 kho · 24 xe và 24 tài xế'));
+    expect(await screen.findByText('Demo file lk200 của admin-1')).toBeInTheDocument();
+    expect(tripsApi.runAutomaticOptimization).not.toHaveBeenCalled();
+  });
+
   it('opens the new rolling 500-order 20-warehouse 30-crew dataset from the scope dropdown without touching operational data', async () => {
     vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(null));
     render(<App><AutomaticDispatchPage /></App>);
@@ -278,6 +286,10 @@ describe('AutomaticDispatchPage reload restore', () => {
     await screen.findByText('Đang chờ xử lý');
     expect(screen.getByText('ORDER-PREVIEW')).toBeVisible();
     await screen.findByText('ALNS · Cải thiện phương án');
+    const requests = vi.mocked(ordersApi.getAvailableForDispatch).mock.calls.length;
+    fireEvent.focus(window);
+    fireEvent.focus(window);
+    expect(ordersApi.getAvailableForDispatch).toHaveBeenCalledTimes(requests);
     const row = screen.getByRole('row', { name: /ORDER-PREVIEW/ });
     fireEvent.click(within(row).getByRole('button', { name: /expand row/i }));
     expect(screen.getByText('PKG-PREVIEW')).toBeVisible();
@@ -285,6 +297,7 @@ describe('AutomaticDispatchPage reload restore', () => {
     vi.mocked(tripsApi.getAutomaticOptimizationJob).mockResolvedValue(axiosResponse(completed));
     expect(await screen.findByText('Chi tiết chi phí phương án tốt nhất', {}, { timeout: 15_000 })).toBeVisible();
     expect(screen.queryByText('ORDER-PREVIEW')).not.toBeInTheDocument();
+    await waitFor(() => expect(ordersApi.getAvailableForDispatch).toHaveBeenCalledTimes(requests + 1));
   }, 60_000);
 
   it('submits an Admin optimization for the whole company without a branch filter', async () => {

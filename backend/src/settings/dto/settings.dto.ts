@@ -90,22 +90,6 @@ export class OptimizationSettingsInputDto {
   @Min(0)
   @Max(240)
   dispatchPreparationMinutes?: number;
-
-  @IsOptional()
-  @IsBoolean()
-  enforceWeightBalance?: boolean;
-
-  @IsOptional()
-  @IsNumber()
-  @Min(0.01)
-  @Max(100)
-  maxLateralImbalancePercent?: number | null;
-
-  @IsOptional()
-  @IsNumber()
-  @Min(0.01)
-  @Max(100)
-  maxLongitudinalImbalancePercent?: number | null;
 }
 
 export class CostPenaltySettingsInputDto {

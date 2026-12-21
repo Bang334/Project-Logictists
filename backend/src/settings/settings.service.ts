@@ -34,9 +34,7 @@ import {
 } from './settings.helpers';
 import {
   CostPenaltySettings,
-  deriveSearchBudgetSeconds,
   EffectiveSettings,
-  OptimizationSettings,
   ResolvedStackingPolicy,
   resolveLatePenaltyModeFromVnd,
   ScopedSettingsResponse,
@@ -210,13 +208,6 @@ export class SettingsService {
                 ? null
                 : (nextOptimization.convergencePatienceSeconds ?? null),
             dispatchPreparationMinutes: nextOptimization.dispatchPreparationMinutes,
-            unassignedOrderPenaltyVnd: null,
-            maxRoutesPerDay: null,
-            enforceWeightBalance: nextOptimization.enforceWeightBalance,
-            weightBalancePenaltyVndPerPercent: 0,
-            maxLateralImbalancePercent: nextOptimization.maxLateralImbalancePercent,
-            maxLongitudinalImbalancePercent: nextOptimization.maxLongitudinalImbalancePercent,
-            demoAllowOverride: true,
             fuelPricePerLiter: nextCostPenalty.fuelPricePerLiter,
             monthlyWorkingMinutes: nextCostPenalty.monthlyWorkingMinutes,
             workStartTime: nextCostPenalty.workStartTime,
@@ -363,12 +354,6 @@ export class SettingsService {
           maxOptimizationTimeSeconds: nextOverrideOptimization
             ? nextOptimization.maxTimeSeconds
             : null,
-          unassignedOrderPenaltyVnd: null,
-          maxRoutesPerDay: null,
-          enforceWeightBalance: nextOverrideOptimization ? nextOptimization.enforceWeightBalance : null,
-          weightBalancePenaltyVndPerPercent: null,
-          maxLateralImbalancePercent: nextOverrideOptimization ? nextOptimization.maxLateralImbalancePercent : null,
-          maxLongitudinalImbalancePercent: nextOverrideOptimization ? nextOptimization.maxLongitudinalImbalancePercent : null,
           hybridSeedCount: nextOverrideOptimization ? nextOptimization.hybridSeedCount : null,
           planningMode: nextOverrideOptimization ? nextOptimization.planningMode : null,
           earlyStopPatience: nextOverrideOptimization
@@ -384,7 +369,6 @@ export class SettingsService {
           dispatchPreparationMinutes: nextOverrideOptimization
             ? nextOptimization.dispatchPreparationMinutes
             : null,
-          demoAllowOverride: null,
 
           overrideCostPenalty: nextOverrideCostPenalty,
           fuelPricePerLiter: nextOverrideCostPenalty ? nextCostPenalty.fuelPricePerLiter : null,
@@ -559,13 +543,6 @@ export class SettingsService {
               earlyStopPatience: null,
               convergencePatienceSeconds: null,
               dispatchPreparationMinutes: null,
-              unassignedOrderPenaltyVnd: null,
-              maxRoutesPerDay: null,
-              enforceWeightBalance: null,
-              weightBalancePenaltyVndPerPercent: null,
-              maxLateralImbalancePercent: null,
-              maxLongitudinalImbalancePercent: null,
-              demoAllowOverride: null,
             }
           : {}),
         ...(resetCostPenalty

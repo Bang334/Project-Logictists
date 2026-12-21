@@ -18,8 +18,6 @@ import { recoveryOrdersReady, recoveryPackageReady, relayEndpoint, relayOrdersRe
 import { isFloorRotationLocked } from '../orders/package-orientations';
 import { Principal, TRIP_SCHEDULE_PUBLISH, tripFilter, requireBranch, assertCompanyPermission, assertPermission, hasCompanyPermission, hasPermission } from '../auth/access';
 import { ResourceAccess } from '../auth/resource-access.service';
-import { ZonesService } from '../zones/zones.service';
-import { expandZoneCurfewsRelativeToEpoch, ZoneCurfewRecord } from '../zones/geo.utils';
 import {
   BadGatewayException,
   BadRequestException,
@@ -67,7 +65,7 @@ import {
   VehicleType,
 } from "@prisma/client";
 import { OptimizeTripDto } from "./dto/optimize-trip.dto";
-import { packagesToCargoUnits, splitOversizedOrdersAcrossFleet } from "./optimizer-payload";
+import { packagesToCargoUnits, splitOversizedOrdersAcrossFleet, type OptimizerFleetVehicle } from "./optimizer-payload";
 import { findReplaceableTripPlans, retainCompleteTripReplacements } from './remaining-trip-plans';
 import {
   ACTIVE_DRIVER_ASSIGNMENT_STATUSES,
@@ -160,6 +158,49 @@ import {
 } from '../vehicles/vehicle-capabilities';
 
 const HUB_PLANNING_WAREHOUSE_SELECT = { ...VEHICLE_HOME_DEPOT_SELECT, ...hubVehiclePresenceSelect };
+
+const ROLLING_ORDER_INCLUDE = {
+  stops: { orderBy: { sequence: 'asc' }, include: { location: true } },
+  items: {
+    include: {
+      packages: {
+        include: {
+          custodyLocation: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              address: true,
+              latitude: true,
+              longitude: true,
+            },
+          },
+        },
+      },
+    },
+  },
+  packages: true,
+} as const;
+const ROLLING_WAREHOUSE_SELECT = {
+  id: true,
+  name: true,
+  address: true,
+  latitude: true,
+  longitude: true,
+  provinceCode: true,
+  provinceName: true,
+  warehouseRole: true,
+  dockingTimeSec: true,
+  maxVehiclePayloadKg: true,
+  maxVehicleLengthCm: true,
+  hasForklift: true,
+  operatingWindows: true,
+  handlingSecPerTon: true,
+  handlingSecPerPackage: true,
+  capabilities: true,
+  transferReceivingProfile: true,
+} as const;
+type LiveOrderScope = { createdAfter: Date; planningEpoch: Date; branchId: string; companyWide: boolean };
 
 const ACTIVE_TRIP_STATUSES = [
   TripStatus.PLANNED,
@@ -336,7 +377,6 @@ export class TripsService {
     private access: ResourceAccess,
     @Optional() private settingsService?: SettingsService,
     @Optional() private jobControl?: OptimizationJobControlService,
-    @Optional() private zonesService?: ZonesService,
   ) {}
 
   private assertDriverCanOperateVehicle(
@@ -381,35 +421,6 @@ export class TripsService {
       liftClearanceMm: Math.round((policy?.lift_clearance_cm ?? 5) * 10),
       maxTopLoadPercent: policy?.max_top_load_percent ?? 30,
       policyVersion: 'env:fallback',
-    };
-  }
-
-  private async resolveManualStackingPolicy(
-    branchId?: string | null,
-    db?: Prisma.TransactionClient,
-  ) {
-    const stacking = await this.resolveBranchStackingPolicy(branchId, db);
-    if (!stacking.policy || !this.settingsService?.resolveEffectiveSettings) {
-      return stacking.policy;
-    }
-    const effective = await this.settingsService.resolveEffectiveSettings(branchId, db ?? this.prisma);
-    const opt = effective.optimization;
-    if (
-      !opt.enforceWeightBalance &&
-      opt.maxLateralImbalancePercent == null &&
-      opt.maxLongitudinalImbalancePercent == null
-    ) {
-      return stacking.policy;
-    }
-    return {
-      ...stacking.policy,
-      enforce_weight_balance: Boolean(opt.enforceWeightBalance),
-      ...(opt.maxLateralImbalancePercent != null
-        ? { max_lateral_imbalance_percent: opt.maxLateralImbalancePercent }
-        : {}),
-      ...(opt.maxLongitudinalImbalancePercent != null
-        ? { max_longitudinal_imbalance_percent: opt.maxLongitudinalImbalancePercent }
-        : {}),
     };
   }
 
@@ -920,7 +931,6 @@ export class TripsService {
     const schedule = await this.manualServiceSchedule(
       stopWithItemsList, roadMatrix.durationsSeconds, plannedStart, plannedEnd, dto.driverId, planningTimezone,
     );
-    await this.assertManualCurfews(vehicle, stopWithItemsList, schedule, plannedStart, plannedEnd, branchId, planningTimezone);
 
     const spatialValidation = await this.validateSpatialPlan(
       vehicle,
@@ -1403,7 +1413,6 @@ export class TripsService {
     const schedule = await this.manualServiceSchedule(
       stopWithItems, matrix.durationsSeconds, plannedStart, plannedEnd, dto.driverId, planningTimezone, id,
     );
-    await this.assertManualCurfews(vehicle, stopWithItems, schedule, plannedStart, plannedEnd, branchId, planningTimezone);
     const spatial = await this.validateSpatialPlan(vehicle, stopWithItems, schedule, branchId, planningTimezone);
     const requiredDurationMinutes =
       route.durationMinutes +
@@ -2395,16 +2404,11 @@ export class TripsService {
       planningTimezone,
       ...(hubMode ? [new Date()] : []),
     );
-    const activeZones = this.zonesService
-      ? await this.zonesService.findActiveByBranch(branchId)
-      : [];
     const drivingRestPolicy = await this.manualDrivingRestPolicy(planningEpoch);
     const optimizerOrders = this.buildOptimizerOrders(
       orderedOrders,
       planningEpoch,
       INITIAL_PLANNING_DAYS * 86400,
-      activeZones,
-      planningTimezone,
       warehouses,
     );
     const matrixCoordinates: [number, number][] = [
@@ -2472,7 +2476,7 @@ export class TripsService {
         week_start_sec: Math.ceil((startOfWeekInTimeZone(planningEpoch, planningTimezone).getTime() -
           planningEpoch.getTime()) / 1000),
       } } : {}),
-      demo_stacking: await this.resolveManualStackingPolicy(branchId),
+      demo_stacking: (await this.resolveBranchStackingPolicy(branchId)).policy,
       max_time_seconds: 15,
       distance_matrix_meters: matrix.distancesMeters,
       duration_matrix_seconds: matrix.durationsSeconds,
@@ -2530,7 +2534,6 @@ export class TripsService {
     const orderScope = demoCohort ? {
       AND: [baseOrderScope, demoCohort, (await hubDispatchRouteFilters(this.prisma, new Date())).direct],
     } : baseOrderScope;
-    const zonesService = this.zonesService;
 
     const rollingDispatch = typeof dto === 'object' && dto.rollingDispatch === true;
     const reoptimizeRemaining = typeof dto === 'object' && dto.reoptimizeRemaining === true;
@@ -2620,28 +2623,7 @@ export class TripsService {
             ],
           } : demoCohort ? { AND: [orderScope, newDispatchOrderWhere] } : { status: OrderStatus.CONFIRMED }),
         },
-        include: {
-          stops: { orderBy: { sequence: 'asc' }, include: { location: true } },
-          items: {
-            include: {
-              packages: {
-                include: {
-                  custodyLocation: {
-                    select: {
-                      id: true,
-                      code: true,
-                      name: true,
-                      address: true,
-                      latitude: true,
-                      longitude: true,
-                    },
-                  },
-                },
-              },
-            },
-          },
-          packages: true,
-        },
+        include: ROLLING_ORDER_INCLUDE,
         orderBy: [{ orderedAt: 'asc' }, { id: 'asc' }],
       }),
       this.prisma.workPolicy?.findMany
@@ -2653,25 +2635,7 @@ export class TripsService {
       this.prisma.location?.findMany
         ? this.prisma.location.findMany({
             where: { active: true, type: LocationType.CENTRAL_WAREHOUSE },
-            select: {
-              id: true,
-              name: true,
-              address: true,
-              latitude: true,
-              longitude: true,
-              provinceCode: true,
-              provinceName: true,
-              warehouseRole: true,
-              dockingTimeSec: true,
-              maxVehiclePayloadKg: true,
-              maxVehicleLengthCm: true,
-              hasForklift: true,
-              operatingWindows: true,
-              handlingSecPerTon: true,
-              handlingSecPerPackage: true,
-              capabilities: true,
-              transferReceivingProfile: true,
-            },
+            select: ROLLING_WAREHOUSE_SELECT,
           })
         : Promise.resolve([] as Array<LocationConstraintSource & { latitude: number; longitude: number; name?: string | null; address?: string | null }>),
     ]);
@@ -3120,17 +3084,10 @@ export class TripsService {
       }
       const horizonEndsAt = serviceDays[serviceDays.length - 1].endsAt;
       const horizonSeconds = Math.max(dayCount * 86400, serviceDays[serviceDays.length - 1].endSec);
-      const activeZones = zonesService
-        ? companyWide
-          ? (await Promise.all(companyBranches.map(item => zonesService.findActiveByBranch(item.id)))).flat()
-          : await zonesService.findActiveByBranch(branchId)
-        : [];
       const optimizerOrders = this.buildOptimizerOrders(
         orders,
         planningEpoch,
         horizonSeconds,
-        activeZones,
-        branch.timezone,
         activeWarehouses,
       );
       const departureDays = rollingDispatch ? serviceDays.slice(0, 1) : serviceDays;
@@ -3252,10 +3209,6 @@ export class TripsService {
             effectiveSettings?.costPenalty.deliveryGraceDays ?? branch.deliveryGraceDays,
           late_delivery_penalty_mode: resolveLatePenaltyModeFromVnd(resolvedLatePenaltyVnd),
           late_delivery_penalty_value: resolvedLatePenaltyVnd,
-          enforce_weight_balance: effectiveSettings?.optimization.enforceWeightBalance ?? false,
-          weight_balance_penalty_vnd_per_percent: 0,
-          max_lateral_imbalance_percent: effectiveSettings?.optimization.maxLateralImbalancePercent ?? null,
-          max_longitudinal_imbalance_percent: effectiveSettings?.optimization.maxLongitudinalImbalancePercent ?? null,
           ...(drivingRestPolicy ? { driving_rest_policy: {
             ...drivingRestPolicy, week_start_sec: Math.ceil((weekStart.getTime() - planningEpoch.getTime()) / 1000),
           } } : {}),
@@ -3619,9 +3572,9 @@ export class TripsService {
               request: {
                 job_id: payload.job_id,
                 orders: demoStacking
-                  ? this.buildOptimizerOrders(readyOrders, planningEpoch, horizonSeconds, activeZones, branch.timezone, activeWarehouses)
+                  ? this.buildOptimizerOrders(readyOrders, planningEpoch, horizonSeconds, activeWarehouses)
                   : splitOversizedOrdersAcrossFleet(
-                    this.buildOptimizerOrders(readyOrders, planningEpoch, horizonSeconds, activeZones, branch.timezone, activeWarehouses),
+                    this.buildOptimizerOrders(readyOrders, planningEpoch, horizonSeconds, activeWarehouses),
                     baseVehicles,
                   ),
                 vehicles: vehiclesForDays(serviceDays),
@@ -4669,34 +4622,6 @@ export class TripsService {
     return schedule;
   }
 
-  private async assertManualCurfews(
-    vehicle: VehicleRecordWithType,
-    stops: DispatchStopWithItems[],
-    schedule: ReturnType<TripsService['serviceSchedule']>,
-    start: Date,
-    end: Date,
-    branchId: string,
-    timezone: string,
-  ) {
-    const zones = await this.zonesService?.findActiveByBranch(branchId) ?? [];
-    if (!zones.length) return;
-    const days = (end.getTime() - start.getTime()) / 86_400_000;
-    for (const [index, { orderStop }] of stops.entries()) {
-      const arrival = (schedule[index].plannedArrivalTime.getTime() - start.getTime()) / 1000;
-      const departure = (schedule[index].plannedDepartureTime.getTime() - start.getTime()) / 1000;
-      const windows = expandZoneCurfewsRelativeToEpoch(
-        zones, orderStop.latitude, orderStop.longitude, start, days, timezone,
-      );
-      if (windows.some(window =>
-        vehicle.vehicleTypeRecord.payloadCapacityKg > window.max_payload_kg + 1e-6 &&
-        arrival < window.end_sec &&
-        (departure > arrival ? departure > window.start_sec : arrival >= window.start_sec)
-      )) {
-        throw new BadRequestException(`Điểm dừng ${index + 1} nằm trong giờ cấm tải của xe`);
-      }
-    }
-  }
-
   private async manualDrivingRestPolicy(at: Date) {
     const policies = await this.prisma.workPolicy?.findMany?.({
       where: { jurisdiction: 'VN' },
@@ -4986,7 +4911,7 @@ export class TripsService {
           },
           stops,
           locations_by_stop_id: locationsByStopId,
-          demo_stacking: await this.resolveManualStackingPolicy(branchId),
+          demo_stacking: (await this.resolveBranchStackingPolicy(branchId)).policy,
         },
         { timeout: 10_000 },
       );
@@ -6428,13 +6353,10 @@ export class TripsService {
     orders: OrderWithStopsAndItems[],
     planningEpoch: Date,
     horizonSeconds = INITIAL_PLANNING_DAYS * 86400,
-    restrictionZones: readonly ZoneCurfewRecord[] = [],
-    timeZone = 'Asia/Ho_Chi_Minh',
     warehouses: readonly (LocationConstraintSource & { latitude: number; longitude: number })[] = [],
   ) {
     // A negative offset preserves the waiting time before this planning day.
     const orderedSeconds = (value: Date) => Math.floor((value.getTime() - planningEpoch.getTime()) / 1000);
-    const totalDays = Math.max(1, Math.ceil(horizonSeconds / 86400));
 
     return orders.flatMap((order) => {
       assertDispatchableOrder(order);
@@ -6508,18 +6430,6 @@ export class TripsService {
         grouped.set(key, bucket);
       }
 
-      const dCurfews =
-        restrictionZones.length > 0
-          ? expandZoneCurfewsRelativeToEpoch(
-              restrictionZones,
-              delivery.latitude,
-              delivery.longitude,
-              planningEpoch,
-              totalDays,
-              timeZone,
-            )
-          : [];
-
       const entries = [...grouped.entries()];
       return entries.map(([groupKey, bucket]) => {
         const optimizerOrderId =
@@ -6554,17 +6464,6 @@ export class TripsService {
         const readyBaseMs = hub
           ? Math.max(order.orderedAt.getTime(), bucket.latestReturnedAtMs)
           : order.orderedAt.getTime();
-        const pCurfews =
-          restrictionZones.length > 0
-            ? expandZoneCurfewsRelativeToEpoch(
-                restrictionZones,
-                pickupLocation.latitude,
-                pickupLocation.longitude,
-                planningEpoch,
-                totalDays,
-                timeZone,
-              )
-            : [];
 
         const deliveryWarehouseId =
           deliveryLocationSource?.id ?? delivery.locationId ?? undefined;
@@ -6600,8 +6499,6 @@ export class TripsService {
           delivery_window_end_sec: deliveryEnd,
           pickup_service_time_sec: pickup.serviceDurationMinutes * 60,
           delivery_service_time_sec: delivery.serviceDurationMinutes * 60,
-          ...(pCurfews.length > 0 ? { pickup_curfew_windows: pCurfews } : {}),
-          ...(dCurfews.length > 0 ? { delivery_curfew_windows: dCurfews } : {}),
           time_window_basis: 'SERVICE_START' as const,
           package_contract_version: '1' as const,
           ordered_at_sec: orderedSeconds(order.orderedAt),
@@ -6650,22 +6547,55 @@ export class TripsService {
     };
   }
 
+  private async liveDayTwoOrders(scope: LiveOrderScope, known: Set<string>, horizon: number) {
+    const branches = await this.prisma.branch.findMany({
+      where: { active: true, ...(scope.companyWide ? {} : { id: scope.branchId }) },
+      select: { id: true, timezone: true },
+    });
+    if (!branches.length || branches.some(b => b.timezone !== branches[0].timezone)) {
+      throw new ConflictException('Phạm vi chi nhánh đã thay đổi. Hãy tối ưu lại ngày 1.');
+    }
+    const direct = (await hubDispatchRouteFilters(this.prisma, new Date())).direct;
+    const rows = await this.prisma.order.findMany({
+      where: {
+        AND: [automaticHubOrderScope({ in: branches.map(b => b.id) }), newDispatchOrderWhere, direct],
+        createdAt: { gt: scope.createdAfter },
+      },
+      include: ROLLING_ORDER_INCLUDE,
+      orderBy: [{ orderedAt: 'asc' }, { id: 'asc' }],
+    });
+    const fresh = rows.filter(o => !known.has(o.id) && this.isOrderEligibleForAutomaticOptimization(o));
+    if (!fresh.length) return [];
+    const warehouses = await this.prisma.location.findMany({
+      where: { active: true, type: LocationType.CENTRAL_WAREHOUSE },
+      select: ROLLING_WAREHOUSE_SELECT,
+    });
+    return this.buildOptimizerOrders(fresh, scope.planningEpoch, horizon, warehouses);
+  }
+
   private async buildRollingScheduleSeedRequest(storedSeed: unknown) {
     type Point = { latitude: number; longitude: number };
     type SeedRequest = {
-      vehicles: { depot: Point; end_depot?: Point | null }[];
+      vehicles: (OptimizerFleetVehicle & { depot: Point; end_depot?: Point | null })[];
+      demo_stacking?: unknown;
       orders: { id: string; source_order_id?: string; pickup_location: Point; delivery_location: Point }[];
     };
     const seed = storedSeed as {
       service_windows: [number, number][];
       request: SeedRequest;
+      liveScope?: LiveOrderScope;
     };
     const request = seed.request;
     // Rolling dispatch serves hub-to-hub trips whose endpoint uses the departure depot.
     if (request.vehicles.some(vehicle => vehicle.end_depot != null)) {
       throw new ConflictException('Không thể mở mô phỏng với kho kết thúc riêng trong đợt này.');
     }
-    const orders = request.orders;
+    const known = new Set(request.orders.map(order => order.source_order_id ?? order.id));
+    const horizon = seed.service_windows.length * 86400;
+    const fresh = seed.liveScope ? await this.liveDayTwoOrders(seed.liveScope, known, horizon) : [];
+    const incoming = request.demo_stacking || !fresh.length
+      ? fresh : splitOversizedOrdersAcrossFleet(fresh, request.vehicles);
+    const orders = [...request.orders, ...incoming];
     const coordinates: [number, number][] = [];
     const byCoordinate = new Map<string, number>();
     const indexes = [
@@ -6682,6 +6612,7 @@ export class TripsService {
     });
     const matrix = await this.mapboxService.getRoadMatrix(coordinates);
     return {
+      ...(seed.liveScope ? { live_order_ids: incoming.map(o => o.id) } : {}),
       service_windows: seed.service_windows,
       request: {
         ...request,

@@ -13,12 +13,12 @@ const end = { ...first, id: "end", stopType: "DEPOT_END", sequence: 3, locationI
 
 test("DM890901: completed origin remains current before departure even with a pending pickup", () => {
   expect(operationalTask(detail)).toMatchObject({ phase: "RESUME_VISIT", actor: "WAREHOUSE", current: { id: "first" },
-    completed: 0, earliestDeparture: undefined, next: { id: "pickup", packageCount: 1 }, finishCandidate: false });
+    completed: 0, scheduledDeparture: undefined, next: { id: "pickup", packageCount: 1 }, finishCandidate: false });
   expect(operationalTask({ ...detail, tracking: null })).toMatchObject({phase: "NO_SESSION", partialVisit: true});
 });
-test("a separate visit still requires departure and respects the server clock", () => {
+test("a separate visit permits early departure once handover is complete", () => {
   const separate = { ...detail, stops: [first, { ...pickup, locationId: "other" }] };
-  expect(operationalTask(separate, "2026-12-14T07:59:59+07:00").phase).toBe("TOO_EARLY");
+  expect(operationalTask(separate, "2026-12-14T07:59:59+07:00").phase).toBe("DEPART");
   expect(operationalTask(separate, time).phase).toBe("DEPART");
   expect(operationalTask({ ...detail, tracking: null }).phase).toBe("NO_SESSION");
 });

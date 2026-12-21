@@ -71,7 +71,7 @@ export function driverFixture(now: number) {
 
   add("DV1 · Chuyến QA", "main");
   add("DV1 · Phân công để từ chối", "reject");
-  add("DV1 · Chưa đến giờ", "early", { accepted: true, startOffset: 180 });
+  add("DV1 · Khởi hành sớm", "early", { accepted: true, startOffset: 180 });
   add("DV1 · Trễ giờ còn hiệu lực", "late", { accepted: true, startOffset: -90 });
   add("DV1 · Thiếu dữ liệu đủ điều kiện", "unknown", { accepted: true, eligibility: "UNKNOWN" });
   add("DV1 · Phân công đã thu hồi", "revoked", { accepted: true, active: false });

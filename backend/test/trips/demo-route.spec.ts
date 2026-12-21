@@ -419,7 +419,6 @@ describe('TripsService.runDemoOptimization road geometry', () => {
         late_delivery_penalty_value: 100_000,
       },
     });
-    expect(sentPayload.policy_overrides.cargo_holding_cost_vnd_per_ton_hour).toBeUndefined();
     expect(response.searchBudgetSeconds).toBe(151);
   });
 

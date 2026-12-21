@@ -25,16 +25,13 @@ const draft = (unloadPaths = [top, base], deliveryStep = 2) => ({ tripId: "trip"
     })),
     accessPaths: [{ packageId: "base", isClear: false, points: [], blockerPackageIds: ["top"] }, top,
       { ...base, packageId: "another-step" }],
-    weightBalance: { status: "MODERATE", totalWeightKg: 2, cgXMm: null, cgYMm: 220, lateralImbalancePercent: 15, longitudinalImbalancePercent: 30 },
-  }, { stepNumber: deliveryStep, taskIds: ["UNLOADbase", "UNLOADtop"], placements: [], unloadPaths, weightBalance: null }],
+  }, { stepNumber: deliveryStep, taskIds: ["UNLOADbase", "UNLOADtop"], placements: [], unloadPaths }],
 } });
 
 test("reads step-scoped paths and previews each unload on the previous layout", () => {
   const plan = projectPublishedPlan(draft(), detail)!;
   const loaded = loadStep(plan, "1");
   expect(loaded.step.accessPaths).toMatchObject([{ packageId: "base", isClear: false, blockerPackageIds: ["top"] }, { packageId: "top" }]);
-  expect(loaded.step.weightBalance).toMatchObject({ status: "MODERATE", totalWeightKg: 2, cgXMm: null });
-  expect(plan.steps[1].weightBalance).toBeNull();
   expect(packageSteps(plan, "base")).toMatchObject([
     { index: 0, task: { action: "LOAD" } },
     { index: 1, position: 1, task: { action: "UNLOAD" } },
@@ -72,9 +69,8 @@ test("shows blockers and supports previous, next and reset without changing the 
   fireEvent.press(screen.getByLabelText("Chọn kiện BASE"));
   expect(screen.getByText("Đường lấy kiện bị cản theo kế hoạch")).toBeTruthy();
   expect(screen.getByText("Kiện cản · TOP")).toBeTruthy();
-  fireEvent.press(screen.getByLabelText("Cân bằng và kích thước thùng"));
-  expect(screen.getByText("Trọng tâm X")).toBeTruthy();
-  expect(screen.getAllByText("Chưa có dữ liệu").length).toBeGreaterThan(0);
+  fireEvent.press(screen.getByLabelText("Kích thước thùng"));
+  expect(screen.getByText(/Khoang xe ·/)).toBeTruthy();
   fireEvent.press(screen.getByLabelText("Bước sau"));
   fireEvent.press(screen.getByLabelText("Xem từng kiện dỡ"));
   expect(screen.getByText("Kiện TOP")).toBeTruthy();

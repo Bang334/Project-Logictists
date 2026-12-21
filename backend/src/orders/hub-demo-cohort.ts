@@ -4,9 +4,17 @@ import { hubDispatchRouteFilters } from '../hub/hub-service-routes';
 export function configuredAutomaticDemoOrders(): Prisma.OrderWhereInput | undefined {
   const ids = process.env.TMS_HUB_AUTO_DEMO_ORDER_IDS?.split(',').map(id => id.trim()).filter(Boolean);
   const customerIds = process.env.TMS_HUB_AUTO_DEMO_CUSTOMER_IDS?.split(',').map(id => id.trim()).filter(Boolean);
+  const since = process.env.TMS_HUB_AUTO_INCLUDE_CREATED_FROM?.trim();
   const cohort: Prisma.OrderWhereInput[] = [];
   if (ids?.length) cohort.push({ id: { in: ids } });
   if (customerIds?.length) cohort.push({ customerId: { in: customerIds } });
+  if (since) {
+    const createdFrom = new Date(since);
+    if (!Number.isFinite(createdFrom.getTime()) || createdFrom.toISOString() !== since) {
+      throw new Error('TMS_HUB_AUTO_INCLUDE_CREATED_FROM must be a UTC ISO timestamp with milliseconds');
+    }
+    cohort.push({ createdAt: { gte: createdFrom } });
+  }
   return cohort.length > 1 ? { OR: cohort } : cohort[0];
 }
 

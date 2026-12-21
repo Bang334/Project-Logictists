@@ -68,8 +68,6 @@ class OrderPair:
     split_group_id: Optional[str] = None
     pickup_service_time_sec: Optional[int] = None
     delivery_service_time_sec: Optional[int] = None
-    pickup_curfew_windows: List[object] = field(default_factory=list)
-    delivery_curfew_windows: List[object] = field(default_factory=list)
     _weight_cache_key: Optional[Tuple[int, int]] = field(default=None, init=False, repr=False, compare=False)
     _weight_cache_val: float = field(default=0.0, init=False, repr=False, compare=False)
     _volume_cache_key: Optional[Tuple[int, int]] = field(default=None, init=False, repr=False, compare=False)
@@ -169,10 +167,6 @@ class CostPolicy:
     demo_stacking: Optional[object] = None
     driving_rest_policy: Optional[object] = None
     toll_matrix_vnd: Optional[List[List[float]]] = None
-    weight_balance_penalty_vnd_per_percent: int = 0
-    enforce_weight_balance: bool = False
-    max_lateral_imbalance_percent: Optional[float] = None
-    max_longitudinal_imbalance_percent: Optional[float] = None
     out_of_region_order_penalty_vnd: int = 250_000
     calendar_work_minutes_by_day: Dict[int, float] = field(default_factory=dict)
     calendar_payroll_by_span: Dict[int, int] = field(default_factory=dict)
@@ -222,7 +216,6 @@ class RouteCostBreakdown:
     late_delivery_penalty_vnd: int = 0
     toll_cost_vnd: int = 0
     overnight_allowance_vnd: int = 0
-    weight_balance_penalty_vnd: int = 0
     total_cost_vnd: int = 0
 
 

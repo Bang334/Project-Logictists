@@ -9,7 +9,7 @@ Tài liệu này mô tả **luồng chạy thực tế hiện tại** của engi
 Bài toán của hệ thống không chỉ là **VRP thông thường** (tìm đường ngắn nhất) mà là **VRPPDTW + 3D Dynamic LIFO Packing + Multi-Day Resource Scheduling**:
 - **Pickup & Delivery với Time Window:** Mỗi đơn hàng phải **lấy hàng trước rồi mới giao**, đúng khung giờ mở cửa và đúng ca làm việc theo ngày của xe và tài xế.
 - **Xe - tài xế theo từng ngày (`service_day_index`):** Một xe vật lý mở qua nhiều ngày được nhân bản thành các slot `xe-ngày` (ví dụ xe A Ngày 0, xe A Ngày 1...), ghép cặp đúng hạng bằng lái với tài xế cùng ngày.
-- **Xếp hàng 3D động theo từng điểm dừng (Dynamic LIFO + Stacking):** Mỗi lần xe dừng bốc hoặc dỡ hàng, khối hàng trên thùng xe phải xếp lọt vào không gian 3D (mặc định xếp chồng tối đa 3 tầng), không đè vỡ hàng dễ vỡ/quá tải đỉnh, giữ thăng bằng trọng tâm và **không bị hàng của đơn khác chắn đường ra cửa sau** khi dỡ. Hàng đã lên xe **không được tự ý xê dịch sang chỗ khác**.
+- **Xếp hàng 3D động theo từng điểm dừng (Dynamic LIFO + Stacking):** Mỗi lần xe dừng bốc hoặc dỡ hàng, khối hàng trên thùng xe phải xếp lọt vào không gian 3D (mặc định xếp chồng tối đa 3 tầng), không đè vỡ hàng dễ vỡ/quá tải đỉnh và **không bị hàng của đơn khác chắn đường ra cửa sau** khi dỡ. Hàng đã lên xe **không được tự ý xê dịch sang chỗ khác**.
 
 Vì OR-Tools thuần rất mạnh về chia chặng thời gian nhưng **không tự hiểu hình học 3D động theo từng chặng**, còn thuật toán heuristic (ALNS/ILS) lại **hiểu trực tiếp ràng buộc xếp hàng**, hệ thống hiện tại dùng kiến trúc **Hybrid-first Multi-Start**:
 > Chạy song song nhiều chiến lược độc lập — **OR-Tools Direct (làm baseline + mồi Direct warm-start)**, **5 luồng Packing-aware Hybrid ALNS (seed 0..4)** và **Packing-aware ILS** — tất cả dùng chung **một bộ thẩm định 3D (`SpatialValidator`)** và **một hàm mục tiêu 4 bậc (`planning_objective`)** để chọn ra top phương án tốt nhất.
@@ -203,8 +203,8 @@ Trong đó:
 - **`vehicle_fixed_cost`**: Chi phí cố định mở xe cho chuyến đó.
 - **`driver_fixed_salary_allocation`**: Phần lương tháng phân bổ đúng theo số phút chạy thực tế của tuyến (`fixed_salary_monthly_vnd * duration_minutes / monthly_working_minutes`).
 - **`driver_trip_pay`**: Phụ cấp theo chuyến (`trip_base_pay_vnd + per_km_pay_vnd * distance_km`).
-- **`cargo_holding_cost`**: Chi phí lưu giữ hàng trên xe (`tấn-giờ * cargo_holding_cost_vnd_per_ton_hour`).
-- **`late_delivery_penalty`**: Phạt giao trễ tài chính thực tế (chỉ > 0 nếu policy bật `FIXED_PER_DAY` hoặc `PERCENT_ORDER_VALUE_PER_DAY`; bằng `0` khi mode là `NONE`).
+- **`cargo_holding_cost`**: Phí giam hàng theo quãng đường đi vòng khi ghép chuyến (`detour_km = max(0, onboard_km - direct_km)` nhân với `cargo_detour_fixed_vnd_per_km + cargo_detour_value_rate_per_km * order_value_vnd`).
+- **`late_delivery_penalty`**: Phạt giao trễ tài chính thực tế (chỉ > 0 nếu policy bật `FIXED_PER_DAY`; bằng `0` khi mode là `NONE`).
 
 ### 4.2. Điểm xếp hạng toàn đội (`selection_score_vnd` / `solverObjective`)
 Tính trong `apply_planning_objective` (`planning_objective.py#L288-L328`):

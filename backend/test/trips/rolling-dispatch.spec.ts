@@ -13,6 +13,56 @@ describe('rolling dispatch search pool', () => {
   }));
   const drivers = Array.from({ length: 100 }, () => ({ license_class: 'C', available_end_sec: 1_200 }));
 
+  describe('automatic departures with a road matrix', () => {
+    const north = location;
+    const middle = { ...location, id: 'central', latitude: 16 };
+    const south = { ...location, id: 'south', latitude: 11 };
+    const settings = {
+      stopMode: 'CONVERGENCE' as const, shiftEndSec: 3600, nextDispatchSec: 86400,
+      roadMatrix: {
+        coordIndexByKey: new Map([north, middle, south].map((point, i) => [rollingCoordinateKey(point), i])),
+        durationsSeconds: [[0, 1200, 30000], [1200, 0, 28800], [30000, 28800, 0]],
+      },
+    };
+    const truck = { ...vehicles[0], available_end_sec: 3600, length_cm: 500, width_cm: 100, height_cm: 100 };
+    const driver = { ...drivers[0], available_end_sec: 3600 };
+    const freight = (id: string, start = north, end = middle) => ({
+      id, pickup_location: start, delivery_location: end,
+      pickup_service_time_sec: 200, delivery_service_time_sec: 200,
+      items: [{ length_cm: 250, width_cm: 100, height_cm: 100, weight_kg: 1000 }],
+    });
+
+    it('charges travel once per load, reserves handling per order and reuses the return leg', () => {
+      const pending = [freight('a'), freight('b'), freight('no-space'), freight('back', middle, north),
+        freight('no-time', middle, north)];
+      const result = sizeRollingDispatch(pending, [truck], [driver], new Set(), settings);
+      expect(result.orderIds).toEqual(['a', 'b', 'back']);
+      expect(result.estimatedOrderCount).toBe(3);
+    });
+
+    it('does not reserve a second local round trip against tomorrow’s shift', () => {
+      const pending = [freight('a'), freight('b'), freight('next-load')];
+      const result = sizeRollingDispatch(pending, [{ ...truck, available_end_sec: 172800 }],
+        [{ ...driver, allows_overnight: true, available_end_sec: 172800 }], new Set(), settings);
+      expect(result.orderIds).toEqual(['a', 'b']);
+    });
+
+    it('keeps work for the southern crew when the northern crew takes a long overnight trip', () => {
+      const pending = [freight('haul', north, south), freight('south', south, south), freight('local')];
+      const overnight = { ...driver, allows_overnight: true, available_end_sec: 172800 };
+      const result = sizeRollingDispatch(pending, [
+        { ...truck, available_end_sec: 172800 }, { ...truck, depot: south },
+      ], [overnight, driver], new Set(), { ...settings, maxDailyDrivingSec: 3600 });
+      expect(result.orderIds).toEqual(['haul', 'south']);
+    });
+
+    it('preserves required and urgent groups within the physical package cap', () => {
+      const result = sizeRollingDispatch([freight('a'), freight('b'), freight('urgent'), freight('locked')],
+        [truck], [driver], new Set(['locked']), { ...settings, urgentOrderIds: new Set(['urgent']), maxPackages: 2 });
+      expect(result.orderIds).toEqual(['locked', 'urgent']);
+    });
+  });
+
   it('estimates loads by the tighter of volume and weight without adding them twice', () => {
     const destination = { ...location, latitude: 21.1 };
     const vehicle = { ...vehicles[0], length_cm: 500, width_cm: 200, height_cm: 200, available_end_sec: 3600 };

@@ -5,8 +5,8 @@ import { createHash, randomUUID } from 'crypto';
 import { hasPermission, Principal } from '../auth/access';
 import { MapboxService } from '../mapbox/mapbox.service';
 import { normalizeAllowedOrientations } from '../orders/package-orientations';
-import { expandZoneCurfewsRelativeToEpoch } from '../zones/geo.utils';
 import { findActiveTripStop, STOP_EN_ROUTE } from './active-trip-stop';
+import { sanitizeDemoStackingPolicy } from './demo-stacking';
 import { expectedWarehouseStopServiceSec, findMatchingWarehouseLocation, parseOperatingWindows } from './interprovincial-policy';
 import { OptimizedRouteResult } from './optimizer-contract';
 import { readPublishedSchedule, type PublishedTripScheduleTimeline, type TripTimelineSegment } from './trip-timeline';
@@ -42,7 +42,7 @@ export type ActiveTripSuffix = {
   assignmentId: string;
   assignmentVersion: number;
   vehicleTypeUpdatedAt: string;
-  zonesFingerprint: string;
+  sitesFingerprint: string;
   savedDistanceKm: number;
   routeGeometry: string;
   steps: FloorState[];
@@ -204,20 +204,17 @@ function allowedAtSlot(stop: ActiveStop, slot: ActiveStop, sites: Site[], vehicl
   });
 }
 
-async function readLocationRules(tx: Prisma.TransactionClient, branchId: string, stops: ActiveStop[]) {
+async function readLocationRules(tx: Prisma.TransactionClient, stops: ActiveStop[]) {
   const explicit = stops.flatMap(stop => stop.tasks.flatMap(task => task.orderStop?.locationId ? [task.orderStop.locationId] : []));
-  const [zones, sites] = await Promise.all([
-    tx.loadRestrictionZone.findMany({ where: { branchId, active: true }, orderBy: { id: 'asc' } }),
-    tx.location.findMany({ where: { OR: [
-      { id: { in: explicit } },
-      { active: true, type: 'CENTRAL_WAREHOUSE', OR: stops.map(stop => ({
-        latitude: { gte: stop.latitude - 0.0002, lte: stop.latitude + 0.0002 },
-        longitude: { gte: stop.longitude - 0.0002, lte: stop.longitude + 0.0002 },
-      })) },
-    ] }, select: siteFields, orderBy: { id: 'asc' } }),
-  ]);
-  const fingerprint = createHash('sha256').update(JSON.stringify([zones, sites])).digest('hex');
-  return { zones, sites, fingerprint };
+  const sites = await tx.location.findMany({ where: { OR: [
+    { id: { in: explicit } },
+    { active: true, type: 'CENTRAL_WAREHOUSE', OR: stops.map(stop => ({
+      latitude: { gte: stop.latitude - 0.0002, lte: stop.latitude + 0.0002 },
+      longitude: { gte: stop.longitude - 0.0002, lte: stop.longitude + 0.0002 },
+    })) },
+  ] }, select: siteFields, orderBy: { id: 'asc' } });
+  const fingerprint = createHash('sha256').update(JSON.stringify(sites)).digest('hex');
+  return { sites, fingerprint };
 }
 
 function toCargo(task: ActiveStop['tasks'][number]) {
@@ -303,8 +300,7 @@ export async function prepareActiveTripSuffixes(
     const originalDeliveries = findDeliverySteps(plan.steps, anchorStep, stops);
     const finalStep = originalDeliveries?.at(-1);
     if (!finalStep) continue;
-    const { zones, sites, fingerprint } = await readLocationRules(db, row.managingBranchId, stops);
-    const timezone = trip.managingBranch.timezone;
+    const { sites, fingerprint } = await readLocationRules(db, stops);
 
     const anchorRemaining = anchor.tasks.filter(task => (task.actualQuantity ?? 0) < task.plannedQuantity);
     if (!anchorRemaining.length || anchorRemaining.some(task => task.plannedQuantity !== 1 || (task.actualQuantity ?? 0) !== 0 ||
@@ -336,17 +332,11 @@ export async function prepareActiveTripSuffixes(
     const slots = stops.map((stop, i) => ((stop.plannedArrivalTime?.getTime() ?? 0) -
       ((i === 0 ? anchor : stops[i - 1]).plannedDepartureTime?.getTime() ?? Infinity)) / 1000);
     if (slots.some(seconds => !Number.isFinite(seconds) || seconds < 0)) continue;
-    const allowedSlots = stops.map(stop => {
-      const curfews = expandZoneCurfewsRelativeToEpoch(zones, stop.latitude, stop.longitude, trip.plannedStartTime,
-        (trip.plannedEndTime.getTime() - trip.plannedStartTime.getTime()) / 86_400_000, timezone);
-      return stops.flatMap((slot, index) => {
-        if (!allowedAtSlot(stop, slot, sites, vehicleType) || !slot.plannedArrivalTime || !slot.plannedDepartureTime) return [];
-        const arrival = (slot.plannedArrivalTime.getTime() - trip.plannedStartTime.getTime()) / 1000;
-        const departure = (slot.plannedDepartureTime.getTime() - trip.plannedStartTime.getTime()) / 1000;
-        return curfews.some(window => Number(vehicleType.payloadCapacityKg) > window.max_payload_kg &&
-          arrival < window.end_sec && (departure > arrival ? departure > window.start_sec : arrival >= window.start_sec)) ? [] : [index];
-      });
-    });
+    const allowedSlots = stops.map(stop =>
+      stops.flatMap((slot, index) => (
+        allowedAtSlot(stop, slot, sites, vehicleType) && slot.plannedArrivalTime && slot.plannedDepartureTime ? [index] : []
+      )),
+    );
     if (allowedSlots.some((allowed, index) => !allowed.includes(index))) continue;
 
     try {
@@ -366,7 +356,7 @@ export async function prepareActiveTripSuffixes(
         `${optimizerUrl}/optimize-active-suffix`, {
           vehicle: { id: trip.vehicleId, plate_number: trip.vehicle.plateNumber, length_cm: vehicleType.lengthCm, width_cm: vehicleType.widthCm,
             height_cm: vehicleType.heightCm, payload_limit_kg: Number(vehicleType.payloadCapacityKg), door_position: 'REAR' },
-          stacking: geometry.demoStackingPolicy ?? (isRecord(geometry.spatialValidation) ? geometry.spatialValidation.demo_stacking ?? null : null),
+          stacking: sanitizeDemoStackingPolicy(geometry.demoStackingPolicy ?? (isRecord(geometry.spatialValidation) ? geometry.spatialValidation.demo_stacking ?? null : null)) ?? null,
           onboard,
           deliveries: stops.map((stop, index) => ({ id: stop.id, address: stop.address, package_ids: stop.tasks.map(task => task.packageId),
             allowed_slots: allowedSlots[index] })),
@@ -418,7 +408,7 @@ export async function prepareActiveTripSuffixes(
       plans.push({ tripId: trip.id, tripNumber: trip.tripNumber, anchorId: anchor.id, anchorAddress: anchor.address,
         version: trip.version, completionVersion: trip.version + (active?.warehouse ? 2 : anchorRemaining.length), loadPlanId: plan.id,
         assignmentId: trip.assignments[0].id, assignmentVersion: trip.assignments[0].version,
-        vehicleTypeUpdatedAt: vehicleType.updatedAt.toISOString(), zonesFingerprint: fingerprint, savedDistanceKm: data.saved_distance_m / 1000,
+        vehicleTypeUpdatedAt: vehicleType.updatedAt.toISOString(), sitesFingerprint: fingerprint, savedDistanceKm: data.saved_distance_m / 1000,
         routeGeometry: JSON.stringify(routeGeometry), steps: data.steps, schedule });
     } catch (error) {
       if (signal?.aborted) throw error;
@@ -473,13 +463,13 @@ export async function activateApprovedTripSuffix(
   const loaded = await tx.allocation.findMany({ where: { tripId, releasedAt: null, package: { status: PackageStatus.LOADED } }, select: { packageId: true } });
   const onboardIds = new Set(loaded.map(allocation => allocation.packageId));
   const assignment = trip?.assignments.find(item => item.id === plan.assignmentId);
-  const locationRules = trip?.managingBranchId && suffix ? await readLocationRules(tx, trip.managingBranchId, suffix) : null;
+  const locationRules = trip?.managingBranchId && suffix ? await readLocationRules(tx, suffix) : null;
   const valid = trip?.managingBranchId && anchor?.status === 'COMPLETED' && anchor.plannedDepartureTime && latest?.id === plan.loadPlanId &&
     occurredAt <= anchor.plannedDepartureTime && Date.now() <= anchor.plannedDepartureTime.getTime() &&
     nextVersion === plan.completionVersion && assignment?.version === plan.assignmentVersion &&
     trip.vehicle.vehicleTypeRecord.updatedAt.toISOString() === plan.vehicleTypeUpdatedAt &&
     suffix && originalDeliveries && finalStep && anchorStep && isRecord(geometry) && onboardIds.size === anchorStep.placements.length &&
-    anchorStep.placements.every(p => onboardIds.has(p.packageId)) && locationRules?.fingerprint === plan.zonesFingerprint &&
+    anchorStep.placements.every(p => onboardIds.has(p.packageId)) && locationRules?.fingerprint === plan.sitesFingerprint &&
     plan.schedule && readPublishedSchedule(plan.schedule) && isRecord(trip.planningSnapshot) &&
     validateStepStates(plan.steps, suffix, anchorStep, finalStep, locationRules.sites, trip.vehicle.vehicleTypeRecord);
   if (!valid) {

@@ -46,7 +46,7 @@ from .hybrid_alns.models import (
 )
 from .hybrid_alns.packing_checker import FastPackingChecker
 from .hybrid_alns.savings_constructor import build_savings_routes
-from .packing_rules import calculate_route_weight_balance_penalty_vnd, resolve_can_rotate
+from .packing_rules import resolve_can_rotate
 from .hybrid_alns.solver import solve_hybrid_alns
 from .hybrid_alns.stop_moves import (
     MAX_RESEQUENCE_STOPS,
@@ -59,7 +59,6 @@ from .hybrid_alns.stop_moves import (
 from .models import (
     FleetOptimizationRequest,
     FleetOptimizationResponse,
-    advance_past_curfews,
     UnassignedOrder,
     OrderPair,
     OptimizedRoute,
@@ -221,7 +220,7 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
     def _schedule_stops(
         self, v_idx: int, stops: List[ScheduledStop]
     ) -> Optional[Tuple[List[ScheduledStop], int, int]]:
-        """Schedule stops enforcing time windows, curfews, rest breaks and end-depot policy."""
+        """Schedule stops enforcing time windows, rest breaks and end-depot policy."""
         timeline = self._schedule_stops_detailed(v_idx, stops, apply_jit_start=False)
         if timeline is None:
             return None
@@ -1718,21 +1717,6 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                     timeline.rest_breaks,
                     getattr(self.policy, "driving_rest_policy", None),
                 )
-                wb_penalty_vnd = 0
-                if int(getattr(self.policy, "weight_balance_penalty_vnd_per_percent", 0) or 0) > 0:
-                    cargo_map = {item.id: item for o in self.orders for item in o.items}
-                    wb_ok, _, step_balances = FastPackingChecker(
-                        vehicle,
-                        allow_layout_search=False,
-                        demo_stacking=self.request.demo_stacking,
-                        cost_policy=self.policy,
-                    ).validate_route_stops_with_balances(scheduled_stops, cargo_map)
-                    if wb_ok:
-                        wb_penalty_vnd = calculate_route_weight_balance_penalty_vnd(
-                            step_balances,
-                            self.policy,
-                            getattr(self.request, "demo_stacking", None),
-                        )
                 start = timeline.route_start_sec
                 cached_route = OptimizedRoute(
                     route_id=vehicle.id, vehicle_id=vehicle.source_vehicle_id or vehicle.id,
@@ -1755,7 +1739,6 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         driver_fixed_salary_allocation_vnd=0, driver_trip_pay_vnd=0,
                         toll_cost_vnd=toll_cost_vnd,
                         overnight_allowance_vnd=overnight_allowance_vnd,
-                        weight_balance_penalty_vnd=wb_penalty_vnd,
                         total_cost_vnd=(
                             base
                             + surcharge
@@ -1764,7 +1747,6 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                             + vehicle.fixed_operating_cost_vnd
                             + toll_cost_vnd
                             + overnight_allowance_vnd
-                            + wb_penalty_vnd
                         ),
                     ),
                 )
@@ -5768,8 +5750,6 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
                         if order.delivery_service_time_sec is not None
                         else None
                     ),
-                    pickup_curfew_windows=list(order.pickup_curfew_windows),
-                    delivery_curfew_windows=list(order.delivery_curfew_windows),
                 )
             )
             node_id_to_index[pickup_key] = len(self.vehicles) + 2 * order_index
@@ -5800,18 +5780,6 @@ class PackingAwareHybridALNSOptimizer(PackingAwareILSOptimizer):
             demo_stacking=self.request.demo_stacking,
             driving_rest_policy=self.policy.driving_rest_policy,
             toll_matrix_vnd=getattr(self.request, "toll_matrix_vnd", None),
-            weight_balance_penalty_vnd_per_percent=int(
-                getattr(self.policy, "weight_balance_penalty_vnd_per_percent", 0) or 0
-            ),
-            enforce_weight_balance=bool(
-                getattr(self.policy, "enforce_weight_balance", False)
-            ),
-            max_lateral_imbalance_percent=getattr(
-                self.policy, "max_lateral_imbalance_percent", None
-            ),
-            max_longitudinal_imbalance_percent=getattr(
-                self.policy, "max_longitudinal_imbalance_percent", None
-            ),
             out_of_region_order_penalty_vnd=int(
                 getattr(self.policy, "out_of_region_order_penalty_vnd", 250_000) or 0
             ),

@@ -488,56 +488,6 @@ describe('MapboxMap vehicle simulation lifecycle', () => {
     expect(longZoom6).toBeGreaterThan(longZoom8 * 3);
   });
 
-  it('renders active restricted zones and shows zone details popup on click', () => {
-    render(
-      <MapboxMap
-        routeGeometry={firstRoute}
-        restrictedZones={[
-          {
-            id: 'zone-han',
-            branchId: 'branch-han',
-            name: 'Nội thành Hà Nội (Vành đai 3)',
-            active: true,
-            maxPayloadKg: 2500,
-            polygon: [[[105.78, 21.08], [105.82, 20.97], [105.86, 21.02], [105.78, 21.08]]],
-            curfewWindows: [
-              { startTime: '06:00', endTime: '09:00' },
-              { startTime: '16:00', endTime: '20:00' },
-            ],
-            createdAt: '2026-11-26T00:00:00.000Z',
-            updatedAt: '2026-11-26T00:00:00.000Z',
-          },
-        ]}
-      />,
-    );
-
-    const map = mapboxMocks.mapInstances[0] as InstanceType<typeof mapboxMocks.MockMap>;
-    expect(map.getLayer('restricted-zones-fill')).toBeDefined();
-    expect(map.getLayer('restricted-zones-outline')).toBeDefined();
-
-    const clickHandler = map.layerListeners.get('click:restricted-zones-fill');
-    expect(clickHandler).toBeTypeOf('function');
-    act(() => {
-      clickHandler?.({
-        lngLat: { lng: 105.85, lat: 21.02 },
-        features: [
-          {
-            properties: {
-              name: 'Nội thành Hà Nội (Vành đai 3)',
-              maxPayloadKg: 2500,
-              curfewSummary: '06:00–09:00, 16:00–20:00',
-            },
-          },
-        ],
-      });
-    });
-
-    const zonePopup = mapboxMocks.popupInstances[mapboxMocks.popupInstances.length - 1];
-    expect(zonePopup?.content).toHaveTextContent('Nội thành Hà Nội (Vành đai 3)');
-    expect(zonePopup?.content).toHaveTextContent('Hạn chế xe > 2.500 kg');
-    expect(zonePopup?.content).toHaveTextContent('Khung giờ cấm: 06:00–09:00, 16:00–20:00');
-  });
-
   it('defers MapLibre initialization and displays loading state until loading finishes', () => {
     const { getByRole, queryByRole, rerender } = render(
       <MapboxMap loading loadingMessage="Đang tải bản đồ tuyến đường bộ…" />,

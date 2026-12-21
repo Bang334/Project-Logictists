@@ -1,6 +1,24 @@
-import { warehouseDepartureEvidence } from './warehouse-departure';
+import type { Prisma } from '@prisma/client';
+import { readyWarehouseVisit, warehouseDepartureEvidence } from './warehouse-departure';
 
 describe('warehouse GPS departure', () => {
+  it('allows GPS readiness before the planned start only after handoff', async () => {
+    const task = { actualQuantity: 0, plannedQuantity: 1 };
+    const tx = {
+      trip: {
+        findUniqueOrThrow: async () => ({ status: 'DISPATCHED', plannedStartTime: new Date(Date.now() + 86400000) }),
+        count: async () => 0,
+      },
+      tripStop: { findMany: async () => [{ id: 'pickup', locationId: 'A', stopType: 'PICKUP',
+        status: 'COMPLETED', actualArrivalTime: new Date(), actualDepartureTime: null, tasks: [task] }] },
+      driverAssignment: { findFirst: async () => ({ id: 'accepted', driverId: 'driver' }) },
+      stopTask: { count: async () => 0 },
+    } as unknown as Prisma.TransactionClient;
+    await expect(readyWarehouseVisit(tx, 'trip')).resolves.toBeNull();
+    task.actualQuantity = 1;
+    await expect(readyWarehouseVisit(tx, 'trip')).resolves.toMatchObject({ first: { id: 'pickup' } });
+  });
+
   const depot = { latitude: 10, longitude: 106 };
   const point = (sec: number, offset: number, accuracyM = 10) => ({
     measuredAt: new Date(sec * 1000), latitude: depot.latitude + offset, longitude: depot.longitude, accuracyM,

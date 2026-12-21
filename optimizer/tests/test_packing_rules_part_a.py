@@ -1,4 +1,4 @@
-"""Part A tests for floor orientation locks, CG weight balance, and fragile cargo rules."""
+"""Part A tests for floor orientation locks and fragile cargo rules."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,7 +9,7 @@ from app.packing_rules import (
     is_floor_rotation_locked,
     normalize_allowed_orientations,
     resolve_can_rotate,
-    score_candidate_balance_and_fragility,
+    score_candidate_fragility,
 )
 from app.spatial_validator import SpatialValidator
 
@@ -145,45 +145,6 @@ def test_allowed_orientations_lwh_enforced_in_demo_stacking_endpoint():
     assert (placed["length_cm"], placed["width_cm"]) == (60.0, 100.0)
 
 
-def test_weight_balance_metrics_and_lateral_balancing():
-    floor = _floor(length_cm=300, width_cm=240)
-    heavy_left = CargoItem(
-        id="h1", order_id="o1", length_cm=80, width_cm=80, height_cm=60, weight_kg=250, can_rotate=False
-    )
-    heavy_right = CargoItem(
-        id="h2", order_id="o1", length_cm=80, width_cm=80, height_cm=60, weight_kg=250, can_rotate=False
-    )
-    stops = [
-        StopAction(stop_id="p1", sequence=1, stop_type="PICKUP", items_to_load=[heavy_left, heavy_right]),
-        StopAction(stop_id="d1", sequence=2, stop_type="DELIVERY", items_to_unload=["h1", "h2"]),
-    ]
-    res = SpatialValidator(floor).validate_plan(stops)
-    assert res.is_valid is True
-    pickup_state = res.step_states[0]
-    assert pickup_state.weight_balance is not None
-    assert pickup_state.weight_balance.lateral_imbalance_percent <= 1.0
-    assert pickup_state.weight_balance.left_weight_kg == 250.0
-    assert pickup_state.weight_balance.right_weight_kg == 250.0
-    assert abs(pickup_state.weight_balance.cg_y_cm - 120.0) <= 1.0
-    assert res.max_lateral_imbalance_percent <= 1.0
-    for item in pickup_state.placed_items:
-        assert item.weight_kg == 250.0
-
-    # Full 4-quadrant fill achieves BALANCED overall CG (lateral & longitudinal).
-    sym_floor = _floor(length_cm=160, width_cm=160)
-    quads = [
-        CargoItem(id=f"q{idx}", order_id="o2", length_cm=80, width_cm=80, height_cm=50, weight_kg=100, can_rotate=False)
-        for idx in range(4)
-    ]
-    sym_res = SpatialValidator(sym_floor).validate_plan([
-        StopAction(stop_id="p1", sequence=1, stop_type="PICKUP", items_to_load=quads),
-        StopAction(stop_id="d1", sequence=2, stop_type="DELIVERY", items_to_unload=[q.id for q in quads]),
-    ])
-    assert sym_res.is_valid is True
-    assert sym_res.step_states[0].weight_balance is not None
-    assert sym_res.step_states[0].weight_balance.status == "BALANCED"
-
-
 def test_fragile_heavy_first_loading_and_lateral_pinch_scoring():
     floor = _floor(length_cm=250, width_cm=200)
     fragile = CargoItem(
@@ -224,7 +185,7 @@ def test_fragile_heavy_first_loading_and_lateral_pinch_scoring():
     heavy_placed = PlacedItem(
         item_id="big", order_id="o1", x=0, y=60, length_cm=60, width_cm=60, height_cm=60, weight_kg=200
     )
-    _, pinch_near_heavy = score_candidate_balance_and_fragility(
+    pinch_near_heavy = score_candidate_fragility(
         cand_x=0,
         cand_y=0,
         cand_l=60,
@@ -236,7 +197,7 @@ def test_fragile_heavy_first_loading_and_lateral_pinch_scoring():
         floor_length_cm=250,
         floor_width_cm=200,
     )
-    _, pinch_clear = score_candidate_balance_and_fragility(
+    pinch_clear = score_candidate_fragility(
         cand_x=180,
         cand_y=140,
         cand_l=60,
@@ -250,84 +211,3 @@ def test_fragile_heavy_first_loading_and_lateral_pinch_scoring():
     )
     assert pinch_near_heavy > pinch_clear
 
-
-def test_demo_stacking_recomputes_weight_balance_across_unloads():
-    body = {
-        "vehicle": {
-            "id": "v1",
-            "plate_number": "TEST",
-            "length_cm": 160,
-            "width_cm": 160,
-            "height_cm": 120,
-            "payload_limit_kg": 1000,
-        },
-        "stops": [
-            {
-                "stop_id": "pickup-all",
-                "sequence": 1,
-                "stop_type": "PICKUP",
-                "items_to_load": [
-                    {
-                        "id": "left-base",
-                        "order_id": "o1",
-                        "customer_id": "c1",
-                        "length_cm": 80,
-                        "width_cm": 80,
-                        "height_cm": 30,
-                        "weight_kg": 100,
-                        "cargo_kind": "STANDARD",
-                        "allow_upper_tier": True,
-                        "max_top_load_g": 30000,
-                    },
-                    {
-                        "id": "left-top",
-                        "order_id": "o1",
-                        "customer_id": "c1",
-                        "length_cm": 80,
-                        "width_cm": 80,
-                        "height_cm": 30,
-                        "weight_kg": 20,
-                        "cargo_kind": "STANDARD",
-                        "allow_upper_tier": True,
-                        "max_top_load_g": 30000,
-                    },
-                    {
-                        "id": "right-counter",
-                        "order_id": "o2",
-                        "customer_id": "c2",
-                        "length_cm": 80,
-                        "width_cm": 80,
-                        "height_cm": 30,
-                        "weight_kg": 120,
-                        "cargo_kind": "STANDARD",
-                        "allow_upper_tier": False,
-                    },
-                ],
-            },
-            {
-                "stop_id": "drop-o2",
-                "sequence": 2,
-                "stop_type": "DELIVERY",
-                "items_to_unload": ["right-counter"],
-            },
-            {
-                "stop_id": "drop-o1",
-                "sequence": 3,
-                "stop_type": "DELIVERY",
-                "items_to_unload": ["left-base", "left-top"],
-            },
-        ],
-        "demo_stacking": {"max_tiers": 2, "lift_clearance_cm": 5},
-    }
-    resp = TestClient(app).post("/validate-spatial", json=body)
-    assert resp.status_code == 200, resp.text
-    data = resp.json()
-    assert data["is_valid"] is True
-
-    step0, step1, step2 = data["step_states"]
-    assert step0["weight_balance"]["total_weight_kg"] == 240.0
-    assert step0["weight_balance"]["lateral_imbalance_percent"] <= 1.0
-    # After dropping o2 (120kg), only the 120kg stacked pair remains on one half.
-    assert step1["weight_balance"]["total_weight_kg"] == 120.0
-    assert step1["weight_balance"]["lateral_imbalance_percent"] >= 40.0
-    assert step2["weight_balance"]["total_weight_kg"] == 0.0

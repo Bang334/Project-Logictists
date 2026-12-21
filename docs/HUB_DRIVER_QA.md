@@ -73,6 +73,8 @@ Nghiệm thu cùng Web kho với một chuyến có điểm kết thúc rõ ràn
 
 ### Driver xác nhận đến và rời kho
 
+Giờ kế hoạch chỉ dùng để tham khảo khi thực hiện chuyến. Tài xế đã nhận chuyến có thể xác nhận đến kho sớm. Kho được xuất và nhận hàng theo đúng lượt ghé ngay khi xe đến. Sau khi hoàn tất bàn giao, tài xế có thể xác nhận rời kho hoặc hệ thống ghi nhận qua GPS theo cấu hình, kể cả khi chuyến dự kiến khởi hành vào ngày mai. Giữ nguyên giờ kế hoạch và ghi riêng giờ thực tế.
+
 `GET /hub/driver/assignments/:tripId` trả `arrivalReadiness` và
 `departureReadiness` cùng `trip.version`.
 

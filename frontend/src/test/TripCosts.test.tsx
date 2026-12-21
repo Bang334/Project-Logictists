@@ -51,7 +51,7 @@ it('shows the saved route components and separates model figures from the operat
     breakdown: { FUEL: 100000, VEHICLE: 50000, DRIVER: 200000, TOLL: 40000, OVERNIGHT: 0 },
     costDetails: {
       components: { FUEL_BASE: 80000, FUEL_LOAD_SURCHARGE: 20000, DRIVER_FIXED_SALARY: 125000, DRIVER_TRIP_PAY: 75000 },
-      modelAdjustments: { CARGO_HOLDING: 5000, LATE_DELIVERY: 15000, WEIGHT_BALANCE: null },
+      modelAdjustments: { CARGO_HOLDING: 5000, LATE_DELIVERY: 15000 },
     },
   } } });
   render(<TripCosts tripId="test-trip" version={2} mode="plan" canEstimate={false} />);

@@ -54,7 +54,7 @@ from .routing_solver import OrToolsRoutingSolver
 from .demo_workload import annotate_batch_candidates
 from .multi_start import MultiStartFleetOptimizer
 from .planning_objective import plan_cost_with_lateness
-from .schedule_demo_transfers import refine_batch_candidates_with_transfers
+from .schedule_demo_transfers import refine_batch_candidates_with_transfers, reserve_transfer_time
 from .demo import router as demo_router
 from .schedule_demo import active_schedule_job_count, refine_driver_overtime, router as schedule_demo_router
 from .stacking import validate_stop_actions
@@ -335,7 +335,7 @@ def _fleet_job_worker(
             return
         started_at = time.perf_counter()
         optimizer = MultiStartFleetOptimizer(
-            request,
+            reserve_transfer_time(request),
             cancel_event=cancel_event,
             stop_event=stop_event,
             progress_callback=_on_progress,
@@ -576,7 +576,7 @@ async def _run_cancellable_fleet_solve(
     def _run_sync() -> FleetOptimizationBatchResponse:
         started_at = time.perf_counter()
         optimizer = MultiStartFleetOptimizer(
-            request,
+            reserve_transfer_time(request),
             cancel_event=cancel_event,
             stop_event=stop_event,
         )
