@@ -189,7 +189,7 @@ export const customersApi = {
   lookup: async (params: CustomerQuery) => parsePage((await client.get<unknown>('/customers/lookup', { params })).data, parseChoice),
   getOne: async (id: string, branchId?: string) => parseCustomer((await client.get<unknown>(`/customers/${id}`, { params: { branchId } })).data),
   orders: async (id: string, params: CustomerQuery) => parsePage((await client.get<unknown>(`/customers/${id}/orders`, { params })).data, parseCustomerOrder),
-  create: async (data: CustomerInput & { branchIds: string[] }, key: string) => parseCustomer((await client.post<unknown>('/customers', data, { headers: { 'Idempotency-Key': key }, timeout: 20000 })).data),
+  create: async (data: CustomerInput, key: string) => parseCustomer((await client.post<unknown>('/customers', data, { headers: { 'Idempotency-Key': key }, timeout: 20000 })).data),
   update: async (id: string, data: CustomerInput & { version: number }, key: string) => parseCustomer((await client.patch<unknown>(`/customers/${id}`, data, { headers: { 'Idempotency-Key': key }, timeout: 20000 })).data),
 };
 

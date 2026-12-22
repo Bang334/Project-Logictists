@@ -35,13 +35,13 @@ Người nhận mở `/tra-cuu` và nhập đầy đủ mã đơn liên kho đã
 
 ## Đặt đơn tại quầy
 
-- Trong **Kho & giao nhận kiện → Đặt đơn tại quầy**, Web tự tra số điện thoại hợp lệ qua `POST /warehouses/:locationId/counter/customers/lookup`. Kết quả nằm trong phạm vi chi nhánh quản lý kho. Web dùng hồ sơ duy nhất tìm thấy và yêu cầu nhân viên chọn hồ sơ đã đối chiếu khi một số có nhiều kết quả.
+- Trong **Kho & giao nhận kiện → Đặt đơn tại quầy**, nhân viên được phân công tại kho nguồn có thể tra số điện thoại trên toàn mạng qua `POST /warehouses/:locationId/counter/customers/lookup`. Web dùng hồ sơ duy nhất tìm thấy và yêu cầu chọn hồ sơ đã đối chiếu khi một số có nhiều kết quả.
 - `POST /warehouses/:locationId/counter/orders` lưu bản khai, liên kết tài khoản và lưu biểu cước dùng cho đơn trong cùng giao dịch. Gửi đơn đồng thời ghi nhận nhân viên đã đối chiếu thông tin khách tại quầy. Backend dùng lại tài khoản hoạt động hoặc tự cấp khi hồ sơ chưa có tài khoản, dùng số điện thoại chuẩn hóa làm tên đăng nhập và lưu băm bcrypt của mật khẩu mặc định đã chốt. Form chọn kho đích với tuyến trực tiếp. Khi không có thời lượng khai báo, Backend dùng 15 phút xếp và 15 phút dỡ để lập kế hoạch. Kho phải đang tiếp nhận và tuyến phải còn hiệu lực, có biểu cước hợp lệ.
 - Nhân viên xác nhận đã kiểm đếm, xác nhận kiện nguyên vẹn và đối chiếu số đo trước khi gửi đơn. Đơn ở trạng thái `DRAFT/SUBMITTED`. `GET /warehouses/:locationId/counter/orders` phân trang đơn và cho biết bước xử lý.
 - Admin duyệt tại **Duyệt đơn hàng** qua `POST /hub/orders/:id/review`. Cùng một giao dịch sẽ ghi quyết định, lập và xác nhận phiếu từ bản khai, ghi nhận kiện tại kho nguồn và chốt cước. Biên bản truy vết nhân viên đã kiểm tra và Admin đã duyệt. Nếu thao tác thất bại, đơn tiếp tục chờ duyệt.
 - Nhân viên chọn **Xử lý thanh toán** để đến đơn tương ứng trong **Người gửi bàn giao**. Chỉ xác nhận thanh toán khi thực thu đủ. Khi khách từ chối cước, kho hủy đơn với lý do khách không đồng ý cước và xác nhận trả kiện khi thực tế bàn giao. Các lệnh ghi dữ liệu dùng `Idempotency-Key`.
 - Báo giá đã lưu theo luồng tại quầy trước đây tiếp tục dùng các thao tác vốn có.
-- Shop tiếp tục đăng nhập và đọc đơn qua API hiện có. Đơn tại quầy xuất hiện trong danh sách, chi tiết và theo dõi của hồ sơ khách được liên kết. Khách vẫn có thể tự đặt, gửi và xác nhận đơn trên Shop.
+- Shop tiếp tục đăng nhập và đọc đơn qua API hiện có. Tài khoản Shop có thể đặt đơn từ kho nguồn tại mọi chi nhánh đang hoạt động khi có tuyến phục vụ. Tạo hồ sơ trên Web Admin, đăng ký Shop và cấp tài khoản tại quầy đều không yêu cầu chọn chi nhánh. Đơn xuất hiện trong danh sách, chi tiết và theo dõi của hồ sơ khách đã liên kết. Đơn vẫn do chi nhánh quản lý kho nguồn phụ trách.
 
 ## Cước theo dự toán tuyến
 

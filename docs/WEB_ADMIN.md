@@ -95,8 +95,8 @@ Tất cả API yêu cầu bearer session. `X-Branch-Id` và `branchId` phải th
 | GET `/customers/lookup` | Cùng query; mỗi item chỉ có `id,code,name` |
 | GET `/customers/:id` | Hồ sơ, `branches` trong quyền người xem, `canEdit`, `canManageScope`; giữ `orders` tối đa 10 đơn vận tải có quyền đọc để tương thích API cũ |
 | GET `/customers/:id/orders` | Phân trang đơn vận tải độc lập; kiểm tra cả quyền hồ sơ và `orders.read`; không trả đơn/số đếm ngoài quyền |
-| POST `/customers` | `name`, `phone`, `branchIds` bắt buộc; `email,address,contactPerson,taxCode` tùy chọn |
-| PATCH `/customers/:id` | Hồ sơ đầy đủ như form, `version` bắt buộc; chỉ ADMIN được gửi `branchIds`; trường tùy chọn trống được lưu null |
+| POST `/customers` | `name` và `phone` bắt buộc. Admin có thể tạo hồ sơ toàn mạng mà không gửi `branchIds`. `email,address,contactPerson,taxCode` tùy chọn. |
+| PATCH `/customers/:id` | Hồ sơ đầy đủ như form, `version` bắt buộc. Admin có thể chỉnh danh sách chi nhánh quản lý hồ sơ. Tài khoản Shop vẫn có thể đặt đơn trên toàn mạng. |
 | GET `/customers` | Giữ response mảng và `_count.orders` cho consumer cũ; tối đa 500 khách, vượt giới hạn trả `CUSTOMER_LOOKUP_REQUIRED`; frontend mới dùng lookup |
 
 POST/PATCH yêu cầu `Idempotency-Key` dài 16–100 ký tự chữ/số/gạch dưới/gạch ngang. Khóa theo actor + loại lệnh + key, payload đã chuẩn hóa có hash; cùng payload không ghi thêm, khác payload trả 409. Retry được kiểm tra lại quyền và trả hồ sơ hiện tại, không phát lại dữ liệu cache ngoài phạm vi.

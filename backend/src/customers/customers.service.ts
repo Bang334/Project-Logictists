@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
-import { Principal, assertPermission, branchFilter, hasPermission } from '../auth/access';
+import { Principal, assertCompanyPermission, assertPermission, branchFilter, hasPermission } from '../auth/access';
 import { canEditCustomer, customerFilter } from '../auth/customer-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateCustomerDto, CustomerProfileDto, CustomerQueryDto, UpdateCustomerDto } from './customers.dto';
@@ -30,9 +30,10 @@ export class CustomersService {
   }
   async list(user: Principal, query: CustomerQueryDto) {
     const { search, page, pageSize, branchId } = query;
-    const where: Prisma.CustomerWhereInput = { ...customerFilter(user, branchId), ...(search ? {
+    const scope = customerFilter(user, branchId);
+    const where: Prisma.CustomerWhereInput = search ? { AND: [scope, {
       OR: ['code', 'name', 'phone', 'email', 'contactPerson', 'taxCode'].map(field => ({ [field]: { contains: search, mode: 'insensitive' } })),
-    } : {}) };
+    }] } : scope;
     const [total, rows] = await this.prisma.$transaction([
       this.prisma.customer.count({ where }), this.prisma.customer.findMany({ where, select: profileSelect,
         orderBy: [{ name: 'asc' }, { id: 'asc' }], skip: (page - 1) * pageSize, take: pageSize }),
@@ -104,9 +105,10 @@ export class CustomersService {
     }
   }
   create(dto: CreateCustomerDto, user: Principal, key?: string) {
-    const branches = [...dto.branchIds].sort(), data = profileData(dto);
+    const branches = [...(dto.branchIds ?? [])].sort(), data = profileData(dto);
     return this.command(user, 'CUSTOMER_CREATE', key, { ...data, branchIds: branches }, async (tx, commandId) => {
-      await this.checkBranches(branches, user, tx);
+      if (branches.length) await this.checkBranches(branches, user, tx);
+      else assertCompanyPermission(user, 'customers.write');
       const id = randomUUID();
       await tx.customer.create({ data: { id, code: 'CUS-' + randomUUID().toUpperCase(), ...data, branches: { create: branches.map(branchId => ({ branchId })) } } });
       await tx.auditLog.create({ data: { entityType: 'Customer', entityId: id, action: 'CREATE', performedBy: user.id, actorUserId: user.id, correlationId: commandId, changeSummary: { version: 1, branchIds: branches, fields: Object.keys(data) } } });
@@ -122,7 +124,8 @@ export class CustomersService {
       if (old.version !== dto.version) throw new ConflictException({ code: 'CUSTOMER_VERSION_CONFLICT', message: 'Khách hàng đã được sửa. Tải lại hồ sơ để đối chiếu trước khi lưu' });
       if (branches) {
         assertPermission(user, 'customers.manage');
-        await this.checkBranches(branches, user, tx);
+        if (branches.length) await this.checkBranches(branches, user, tx);
+        else assertCompanyPermission(user, 'customers.manage');
         await tx.customerBranch.deleteMany({ where: { customerId: id, branchId: { notIn: branches } } });
         await tx.customerBranch.createMany({ data: branches.map(branchId => ({ customerId: id, branchId })), skipDuplicates: true });
       }

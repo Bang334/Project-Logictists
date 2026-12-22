@@ -3,7 +3,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { Principal, assertPermission, branchFilter, grantAllows, hasCompanyPermission, isWarehouseGrant } from '../auth/access';
-import { customerAccountFilter } from '../auth/customer-access';
+import { bookableCustomerAt, customerAccountFilter } from '../auth/customer-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
 import { CreateOrderDto } from '../orders/dto/create-order.dto';
@@ -190,12 +190,15 @@ export class HubOrdersService {
     const source = locations.find(l => l.id === input.sourceLocationId);
     const destination = locations.find(l => l.id === input.destinationLocationId);
     if (!source?.managingBranchId || !destination) throw new BadRequestException({ code: 'HUB_ENDPOINT_UNAVAILABLE', message: 'Kho nguồn hoặc đích không hoạt động.' });
-    if (user.role !== 'CUSTOMER' && (source.id !== counterWarehouse?.id || source.managingBranchId !== counterWarehouse.managingBranchId)) {
+    const isCounterWarehouse = source.id === counterWarehouse?.id && source.managingBranchId === counterWarehouse.managingBranchId;
+    if (user.role !== 'CUSTOMER' && !isCounterWarehouse) {
       assertPermission(user, 'orders.write', source.managingBranchId);
     }
-    const customer = await tx.customer.findFirst({ where: { id: input.customerId,
-      branches: { some: { branchId: source.managingBranchId } },
-      ...(user.role === 'CUSTOMER' ? customerAccountFilter(user.id) : {}) } });
+    const customerScope = user.role === 'CUSTOMER' ? customerAccountFilter(user.id)
+      : isCounterWarehouse ? {}
+        : hasCompanyPermission(user, 'orders.write') ? bookableCustomerAt(source.managingBranchId)
+          : { branches: { some: { branchId: source.managingBranchId } } };
+    const customer = await tx.customer.findFirst({ where: { id: input.customerId, ...customerScope } });
     if (!customer) throw new NotFoundException('Khách hàng không thuộc phạm vi phục vụ được cấp.');
     const contacts = [input.sender, input.recipient];
     const dto: CreateOrderDto = { customerId: customer.id, branchId: source.managingBranchId, items: input.items, notes: input.notes,
@@ -291,8 +294,8 @@ export class HubOrdersService {
 
   async counterCustomers(user: Principal, locationId: string, phone: string) {
     return this.prisma.$transaction(async tx => {
-      const source = await requireWarehouseIntakeOperator(tx, user, locationId);
-      return lookupCounterCustomers(tx, source.managingBranchId, phone);
+      await requireWarehouseIntakeOperator(tx, user, locationId);
+      return lookupCounterCustomers(tx, phone);
     });
   }
 

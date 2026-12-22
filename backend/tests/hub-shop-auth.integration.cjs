@@ -17,10 +17,11 @@ test('Shop Auth projects current Customer bindings and Hub rechecks ownership', 
   const [source, destination] = fixture.locations;
   const [branch] = fixture.branches;
 
-  async function request(path, expected, token, body) {
+  async function request(path, expected, token, body, branchId) {
     const response = await fetch(base + path, {
       method: body === undefined ? 'GET' : 'POST',
-      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID(), ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID(), ...(token ? { Authorization: 'Bearer ' + token } : {}),
+        ...(branchId ? { 'X-Branch-Id': branchId } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(12000),
     });
@@ -43,6 +44,13 @@ test('Shop Auth projects current Customer bindings and Hub rechecks ownership', 
       type: i === 0 ? 'PICKUP' : 'DELIVERY', sequence: i + 1, contactName: 'QA', contactPhone: '000',
     })) },
   } });
+  const booking = {
+    sourceLocationId: destination.id, destinationLocationId: source.id,
+    sender: { name: 'QA', phone: '0900000000' }, recipient: { name: 'QA', phone: '0900000001' },
+    pickupServiceDurationMinutes: 10, deliveryServiceDurationMinutes: 10,
+    items: [{ description: 'QA', packageType: 'CARTON',
+      packages: [{ lengthMm: 100, widthMm: 100, heightMm: 100, weightG: '1000' }] }],
+  };
   try {
     const account = await makeAccount('customer');
     const unbound = await makeAccount('unbound');
@@ -80,6 +88,29 @@ test('Shop Auth projects current Customer bindings and Hub rechecks ownership', 
       }],
     });
     await request('/trips', 403, signed.accessToken);
+
+    if (!await db.warehouseServiceRoute.findFirst({ where: {
+      sourceLocationId: destination.id, destinationLocationId: source.id, active: true, effectiveTo: null,
+    } })) await db.warehouseServiceRoute.create({ data: {
+      sourceLocationId: destination.id, destinationLocationId: source.id, effectiveFrom: new Date(Date.now() - 60000),
+    } });
+    const serviceBranch = destination.managingBranchId;
+    const crossBranch = await request('/hub/orders', 201, signed.accessToken, { ...booking, customerId: direct.id });
+    assert.equal(crossBranch.branchId, serviceBranch);
+    assert.equal((await request('/hub/orders/' + crossBranch.id + '/submit', 201, signed.accessToken, { version: crossBranch.version })).reviewStatus, 'SUBMITTED');
+    const options = await request('/customers/lookup?search=' + encodeURIComponent(direct.code), 200, staff.accessToken, undefined, serviceBranch);
+    assert.deepEqual(options.items, [customerFields(direct)]);
+    const standalone = await request('/customers', 201, staff.accessToken, { name: 'QA tạo toàn mạng ' + suffix, phone: '0900000003' }, serviceBranch);
+    assert.deepEqual(standalone.branches, []);
+    const adminCreated = await request('/hub/orders', 201, staff.accessToken, { ...booking, customerId: standalone.id }, serviceBranch);
+    assert.equal(adminCreated.branchId, serviceBranch);
+    const registeredUser = 'shop-global-' + suffix;
+    await request('/auth/register/customer', 201, undefined, { username: registeredUser, fullName: 'Shop toàn mạng', phone: '0900000004', password });
+    const registered = await login(registeredUser, 200);
+    const profileId = registered.user.customers[0].id;
+    assert.equal(await db.customerBranch.count({ where: { customerId: profileId } }), 0);
+    assert.equal((await request('/hub/orders', 201, registered.accessToken, { ...booking, customerId: profileId })).branchId, serviceBranch);
+    await request('/hub/orders', 404, registered.accessToken, { ...booking, customerId: direct.id });
 
     await db.customerUser.update({ where: { id: binding.id }, data: { active: false } });
     assert.deepEqual((await request('/auth/profile', 200, signed.accessToken)).customers, [customerFields(direct)]);

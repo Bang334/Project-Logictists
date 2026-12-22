@@ -136,6 +136,7 @@ test('warehouse counter booking and Shop share orders and keep the source receip
     assert.equal(stored.measuredByUserId, warehouse.id);
 
     const shopOrder = await expect(orderPath, customerToken, 200);
+    assert.equal(await db.customerBranch.count({ where: { customerId: shopOrder.customerId } }), 0);
     assert.equal(shopOrder.status, 'CONFIRMED');
     assert.equal(shopOrder.reviewStatus, 'APPROVED');
     assert.deepEqual(shopOrder.stops.map(stop => stop.serviceDurationMinutes), [15, 15]);
@@ -153,6 +154,21 @@ test('warehouse counter booking and Shop share orders and keep the source receip
 
     const matches = await expect(path + '/counter/customers/lookup', staff, 200, { phone });
     assert.deepEqual(matches.map(match => [match.id, match.accountStatus]), [[shopOrder.customerId, 'ACTIVE']]);
+    const otherWarehousePath = '/warehouses/' + destination.id + '/counter';
+    const otherMatches = await expect(otherWarehousePath + '/customers/lookup', otherStaff, 200, { phone });
+    assert.deepEqual(otherMatches.map(match => match.id), [shopOrder.customerId]);
+    const reverseRoute = await db.warehouseServiceRoute.findFirst({ where: { sourceLocationId: destination.id, destinationLocationId: source.id } }) ??
+      await db.warehouseServiceRoute.create({ data: { sourceLocationId: destination.id, destinationLocationId: source.id,
+        effectiveFrom: new Date(Date.now() - 60000) } });
+    await db.warehouseServiceRoute.update({ where: { id: reverseRoute.id }, data: { freightTariff: {
+      routeId: reverseRoute.id, referenceTripNumber: 'COUNTER-QA', referenceRevision: '1', operatingCostVnd: 20000,
+      referenceLoadKg: 20, minimumVnd: 10000, volumetricKgPerM3: 200,
+    } } });
+    const crossBranch = await expect(otherWarehousePath + '/orders', otherStaff, 201, { ...booking, destinationLocationId: source.id });
+    assert.equal(crossBranch.createdUsername, null);
+    const crossBranchDetail = await expect(orders + '/' + crossBranch.id, customerToken, 200);
+    assert.equal(crossBranchDetail.branchId, destination.managingBranchId);
+    assert.equal(crossBranchDetail.customerId, shopOrder.customerId);
     const existing = await expect(counter, staff, 201, {
       ...booking, pickupServiceDurationMinutes: 0, deliveryServiceDurationMinutes: 10,
     });
@@ -187,7 +203,7 @@ test('warehouse counter booking and Shop share orders and keep the source receip
     const unlinkedPhone = '07' + phone.slice(2);
     const unlinked = await db.customer.create({ data: {
       name: 'Khách cũ chưa có tài khoản', code: 'COUNTER-UNLINKED-' + tag, phone: unlinkedPhone,
-      branches: { create: { branchId: source.managingBranchId } },
+      branches: { create: { branchId: destination.managingBranchId } },
     } });
     const linked = await expect(counter, staff, 201, {
       ...booking, sender: { name: unlinked.name, phone: unlinkedPhone },

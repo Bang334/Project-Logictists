@@ -50,7 +50,7 @@ export default function CustomersPage() {
       if (current && !current.canEdit) { message.error('Bạn không có quyền sửa hồ sơ này'); return; }
       setEditing(current); form.resetFields();
       form.setFieldsValue(current ? { name: current.name, phone: current.phone, email: current.email, contactPerson: current.contactPerson, address: current.address, taxCode: current.taxCode, branchIds: current.branches.map(b => b.id) }
-        : { branchIds: branchId ? [branchId] : user?.branches.length === 1 ? [user.branches[0].id] : [] });
+        : user?.companyScope ? {} : { branchIds: branchId ? [branchId] : user?.branches.length === 1 ? [user.branches[0].id] : [] });
       setOpen(true);
     } catch (e) { if (!axios.isCancel(e)) message.error(apiErrorMessage(e)); }
   };
@@ -58,12 +58,12 @@ export default function CustomersPage() {
     if (busy.current) return;
     busy.current = true; setSaving(true); setSaveError(''); setConflict(false);
     const data: CustomerInput = { name: values.name.trim(), phone: values.phone.trim(), email: values.email?.trim() || null, contactPerson: values.contactPerson?.trim() || null, address: values.address?.trim() || null, taxCode: values.taxCode?.trim() || null };
-    if (!editing || editing.canManageScope) data.branchIds = values.branchIds;
+    if (editing?.canManageScope || (!editing && !user?.companyScope)) data.branchIds = values.branchIds;
     const payload = JSON.stringify({ id: editing?.id, version: editing?.version, ...data });
     if (!command.current || command.current.payload !== payload) command.current = { payload, key: crypto.randomUUID() };
     try {
       const saved = editing ? await customersApi.update(editing.id, { ...data, version: editing.version }, command.current.key)
-        : await customersApi.create({ ...data, branchIds: values.branchIds }, command.current.key);
+        : await customersApi.create(data, command.current.key);
       if (!mounted.current) return;
       setOpen(false); setDetailId(saved.id); setOrderPage(1); setReload(n => n + 1); command.current = undefined;
       message.success('Đã lưu hồ sơ khách hàng trên server');
@@ -92,7 +92,7 @@ export default function CustomersPage() {
       pagination={{ current: page, pageSize, total, showSizeChanger: true, onChange: (p, size) => { setPage(p); setPageSize(size); } }} columns={[
         { title: 'Mã khách', dataIndex: 'code', width: 230, render: (v: string) => <span style={{ overflowWrap: 'anywhere' }}>{v}</span> },
         { title: 'Tên khách hàng', dataIndex: 'name' }, { title: 'Điện thoại', dataIndex: 'phone' },
-        { title: 'Người liên hệ', dataIndex: 'contactPerson' }, { title: 'Chi nhánh được cấp', render: (_, c) => c.branches.map(b => b.name).join(', ') || 'Chưa cấp' },
+        { title: 'Người liên hệ', dataIndex: 'contactPerson' }, { title: 'Chi nhánh quản lý hồ sơ', render: (_, c) => c.branches.map(b => b.name).join(', ') || 'Toàn mạng' },
         { title: 'Thao tác', render: (_, c) => <Space><Button onClick={() => { setDetailId(c.id); setOrderPage(1); }}>Chi tiết</Button>{c.canEdit && <Button onClick={() => void begin(c)}>Sửa</Button>}</Space> },
       ]} />
     <Drawer title="Hồ sơ khách hàng" open={!!detailId} onClose={() => setDetailId(undefined)} width={740}>
@@ -103,7 +103,7 @@ export default function CustomersPage() {
           { key: 'code', label: 'Mã khách', children: detail.code }, { key: 'name', label: 'Tên khách hàng', children: detail.name },
           { key: 'phone', label: 'Điện thoại', children: detail.phone }, { key: 'email', label: 'Email', children: detail.email || '—' },
           { key: 'contact', label: 'Người liên hệ', children: detail.contactPerson || '—' }, { key: 'address', label: 'Địa chỉ', children: detail.address || '—' },
-          { key: 'tax', label: 'Mã số thuế', children: detail.taxCode || '—' }, { key: 'branches', label: 'Chi nhánh được cấp trong quyền của bạn', children: detail.branches.map(b => b.name).join(', ') || 'Chưa cấp' },
+          { key: 'tax', label: 'Mã số thuế', children: detail.taxCode || '—' }, { key: 'branches', label: 'Chi nhánh quản lý hồ sơ', children: detail.branches.map(b => b.name).join(', ') || 'Toàn mạng' },
         ]} />
         {detail.canEdit ? <Button onClick={() => void begin(detail)}>Sửa hồ sơ</Button> : <Alert type="info" message="Bạn có quyền xem; hồ sơ này cần người có đủ phạm vi chỉnh sửa" />}
         {can('orders.read') && <><Typography.Title level={4}>Đơn vận tải trong phạm vi của bạn</Typography.Title>
@@ -123,9 +123,10 @@ export default function CustomersPage() {
         <Row gutter={16}><Col xs={24} sm={12}><Form.Item name="email" label="Email" rules={[{ type: 'email', message: 'Email chưa hợp lệ' }]}><Input maxLength={254} /></Form.Item></Col>
           <Col xs={24} sm={12}><Form.Item name="taxCode" label="Mã số thuế"><Input maxLength={50} /></Form.Item></Col></Row>
         <Form.Item name="address" label="Địa chỉ"><Input.TextArea maxLength={1000} /></Form.Item>
-        <Form.Item name="branchIds" label="Chi nhánh được phục vụ" rules={[{ required: true, type: 'array', min: 1, message: 'Chọn ít nhất một chi nhánh' }]}>
+        {(editing || !user?.companyScope) && <Form.Item name="branchIds" label="Chi nhánh quản lý hồ sơ"
+          rules={user?.companyScope ? [] : [{ required: true, type: 'array', min: 1, message: 'Chọn ít nhất một chi nhánh' }]}>
           <Select mode="multiple" disabled={saving || (!!editing && !editing.canManageScope)} options={user?.branches.map(b => ({ value: b.id, label: b.name }))} />
-        </Form.Item>
+        </Form.Item>}
         <Typography.Paragraph type="secondary">Thay đổi hồ sơ không sửa địa chỉ hoặc người liên hệ đã lưu trên đơn cũ.</Typography.Paragraph>
         <Space><Button type="primary" htmlType="submit" loading={saving}>Lưu khách hàng</Button><Button disabled={saving} onClick={() => setOpen(false)}>Đóng</Button></Space>
       </Form>

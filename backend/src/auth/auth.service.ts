@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ServiceUnavailableException, ForbiddenException, HttpException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
@@ -55,14 +55,11 @@ export class AuthService {
           });
           return result;
         }
-        const branches = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM branches WHERE active ORDER BY id FOR SHARE`;
-        if (!branches.length) throw new ServiceUnavailableException({ code: 'NO_ACTIVE_BRANCH', message: 'Chưa có chi nhánh phục vụ.' });
         const user = await tx.user.create({ data: { username, fullName, password, phone, role: 'CUSTOMER' }, select: { id: true } });
         // Contact data is not proof of ownership. Never attach a pre-existing customer by phone.
         const customer = await tx.customer.create({ data: {
           code: 'SHOP-' + randomUUID(), name: fullName, phone,
           userAccounts: { create: { userId: user.id } },
-          branches: { createMany: { data: branches.map(({ id }) => ({ branchId: id })) } },
         }, select: { id: true } });
         await tx.auditLog.create({ data: { entityType: 'User', entityId: user.id, action: 'ACCOUNT_CREATED',
           performedBy: user.id, actorUserId: user.id, changeSummary: { source: commandType, customerId: customer.id } } });
