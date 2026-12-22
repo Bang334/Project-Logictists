@@ -5,7 +5,8 @@ import { getRealtimeSocket } from '../api/realtime';
 import { useAuth } from '../context/AuthContext';
 import { HubOrder, HubOrderInput, HubReadyOrder } from '../types/hub';
 import { useHubMutation, useHubResource } from '../utils/useHubResource';
-import { isFloorRotationLocked } from '../utils/packageOrientation';
+import { prepareHubOrderItems } from '../utils/hubOrderItems';
+import { isCompanyAdmin } from '../utils/navigationAccess';
 import AssignedWarehouseSelect from '../components/AssignedWarehouseSelect';
 import WarehouseSelect from '../components/WarehouseSelect';
 import CustomerSelect from '../components/CustomerSelect';
@@ -21,7 +22,7 @@ const intakeLabels = { AWAITING_QUOTE: 'Chờ gửi cước đối soát', AWAIT
   AWAITING_FINAL_CUSTOMER: 'Chờ khách xác nhận cước cuối', ACCEPTED: 'Đã xác nhận đối soát', CANCELLED: 'Đã hủy khi đối soát' };
 
 export default function HubOrdersPage() {
-  const { can, branchId } = useAuth();
+  const { can, branchId, user } = useAuth();
   const { message } = App.useApp();
   const [page, setPage] = useState(1), [pageSize, setPageSize] = useState(25), [ready, setReady] = useState(false);
   const [filters, setFilters] = useState<HubOrderFilters>({}), [filterForm] = Form.useForm<HubOrderFilters>();
@@ -41,7 +42,8 @@ export default function HubOrdersPage() {
   const [form] = Form.useForm<HubOrderInput>(), [reviewForm] = Form.useForm<HubReviewFields>(), [cancelForm] = Form.useForm<{ reason: string }>();
   const reviewDecision = Form.useWatch('decision', reviewForm);
   const reviewId = reviewing?.id;
-  const loadWarehouseOptions = useCallback(async () => reviewId ? hubApi.warehouseOptions(reviewId) : undefined, [reviewId]);
+  const counterReview = reviewing?.hubCounterAutoReceipt === true;
+  const loadWarehouseOptions = useCallback(async () => reviewId && !counterReview ? hubApi.warehouseOptions(reviewId) : undefined, [reviewId, counterReview]);
   const warehouseOptions = useHubResource(loadWarehouseOptions);
   const options = warehouseOptions.data?.version === reviewing?.version ? warehouseOptions.data : undefined;
   const sourceReplacementId = Form.useWatch('sourceReplacementId', reviewForm);
@@ -81,10 +83,8 @@ export default function HubOrdersPage() {
     setOpen(true);
   };
   const save = async (values: HubOrderInput) => {
-    const body: HubOrderInput = { ...values, ...(editing ? { relayLocationId: values.relayLocationId ?? null } : {}), items: values.items.map(i => ({ id: i.id, sku: i.sku, description: i.description, packageType: i.packageType,
-      packages: i.packages.map(p => ({ id: p.id, lengthMm: p.lengthMm, widthMm: p.widthMm, heightMm: p.heightMm, weightG: String(p.weightG), cargoKind: p.cargoKind,
-        allowUpperTier: p.cargoKind === 'STANDARD' && !!p.allowUpperTier, noTopLoadRequested: p.cargoKind === 'STANDARD' && !!p.noTopLoadRequested,
-        maxTopLoadG: p.cargoKind === 'STANDARD' ? p.maxTopLoadG ?? null : null, allowedOrientations: isFloorRotationLocked(p.allowedOrientations) ? ['LWH'] : null })) })) };
+    const body: HubOrderInput = { ...values, ...(editing ? { relayLocationId: values.relayLocationId ?? null } : {}),
+      items: prepareHubOrderItems(values.items) };
     const result = await mutation.run('save-hub-order', { id: editing?.id, version: editing?.version, ...body }, key => editing ? hubApi.updateOrder(editing.id, { ...body, version: editing.version }, key) : hubApi.createOrder(body, key));
     if (result.ok) { setOpen(false); setDetail(result.value); resource.reload(); void message.success('Đã lưu yêu cầu liên kho'); }
   };
@@ -102,7 +102,7 @@ export default function HubOrdersPage() {
       (!order.hubIntakeReview || order.hubIntakeReview.state === 'ACCEPTED') &&
       ['DRAFT', 'CONFIRMED', 'ASSIGNED'].includes(order.status);
   return <main id="main-content" className="tms-page" style={{ padding: 20 }}>
-    <Typography.Title level={2}>Yêu cầu vận chuyển liên kho</Typography.Title>
+    <Typography.Title level={2}>{isCompanyAdmin(user) ? 'Duyệt đơn hàng' : 'Yêu cầu vận chuyển liên kho'}</Typography.Title>
     <Typography.Paragraph>{ready
       ? 'Đơn đã sẵn sàng để lập chuyến trên toàn mạng lưới.'
       : can('orders.write') ? 'Tiếp nhận, duyệt yêu cầu và theo dõi đối soát kiện trong phạm vi đang làm việc.'
@@ -150,6 +150,7 @@ export default function HubOrdersPage() {
           {!cancelled && o.packageDataStatus === 'INTAKE_REVIEW' && <Tag color="orange">Chờ đối soát kiện</Tag>}
           {o.hubCancellationPending && <Tag color="orange">Chờ kho nhận lại kiện</Tag>}
           {!cancelled && <Tag color={o.reviewStatus === 'APPROVED' ? 'green' : 'orange'}>{o.reviewStatus ? reviewLabels[o.reviewStatus] : 'Bản nháp'}</Tag>}
+          {o.hubCounterAutoReceipt && <Tag>Đặt tại quầy</Tag>}
           {!cancelled && o.hubIntakeReview && <Tag color="gold">{
             o.hubIntakeReview.missingPackageIds.length > 0 && ['AWAITING_QUOTE', 'AWAITING_CUSTOMER'].includes(o.hubIntakeReview.state)
               ? 'Thiếu kiện · Chờ khách chọn bổ sung hoặc hủy' : intakeLabels[o.hubIntakeReview.state]
@@ -171,7 +172,8 @@ export default function HubOrdersPage() {
           <Button onClick={() => { mutation.clearError(); quoteForm.resetFields(); quoteForm.setFieldsValue({ amountVnd: o.hubIntakeReview?.amountVnd ?? undefined }); setQuoting(o); }}>Gửi cước đối soát</Button>}
         {canWrite(o) && o.status === 'DRAFT' && <>
           {(!o.reviewStatus || o.reviewStatus === 'NEEDS_INFORMATION') && <><Button disabled={mutation.saving} onClick={() => void begin(o)}>Sửa bản khai</Button><Button disabled={mutation.saving} onClick={() => void act(o, 'submit')}>Gửi duyệt yêu cầu</Button></>}
-          {o.reviewStatus === 'SUBMITTED' && <Button onClick={() => { reviewForm.resetFields(); mutation.clearError(); setReviewing(o); }}>Duyệt yêu cầu</Button>}
+          {o.reviewStatus === 'SUBMITTED' && (!o.hubCounterAutoReceipt || isCompanyAdmin(user)) &&
+            <Button onClick={() => { reviewForm.resetFields(); mutation.clearError(); setReviewing(o); }}>Duyệt yêu cầu</Button>}
           {o.reviewStatus === 'APPROVED' && <><Tag color="gold">Chờ khách xác nhận trên app</Tag>
               {o.hubEstimatedAmountVnd != null && <Button onClick={() => {
                 reviewForm.resetFields(); reviewForm.setFieldsValue({ decision: 'APPROVED', estimatedAmountVnd: o.hubEstimatedAmountVnd ?? undefined });
@@ -234,24 +236,34 @@ export default function HubOrdersPage() {
         <Button type="primary" htmlType="submit" loading={mutation.saving}>Lưu bản khai liên kho</Button>
       </Form>
     </Modal>
-    <Modal title="Duyệt yêu cầu vận chuyển" open={!!reviewing} footer={null} onCancel={() => { if (!mutation.saving) setReviewing(undefined); }}>
+    <Modal title={counterReview ? 'Duyệt đơn tại quầy' : 'Duyệt yêu cầu vận chuyển'} open={!!reviewing} footer={null} onCancel={() => { if (!mutation.saving) setReviewing(undefined); }}>
       {reviewing && <Space direction="vertical" size={2} style={{ marginBottom: 16 }}>
         {reviewing.stops.map(stop => <Typography.Text key={stop.id}>
           <strong>{stop.type === 'PICKUP' ? 'Kho nguồn' : 'Kho đích'}</strong> · {stop.address}
         </Typography.Text>)}
       </Space>}
       {mutation.error && <Alert type="error" message={mutation.error} />}
-      {warehouseOptions.error && <Alert type="error" message={warehouseOptions.error} action={<Button onClick={warehouseOptions.reload}>Tải lại kho</Button>} />}
+      {!counterReview && warehouseOptions.error && <Alert type="error" message={warehouseOptions.error} action={<Button onClick={warehouseOptions.reload}>Tải lại kho</Button>} />}
+      {counterReview && <Alert showIcon type="info" message={`Duyệt xong, hệ thống xác nhận phiếu kiểm đếm ${reviewing?.totalPackages ?? 0} kiện theo bản khai tại quầy.`}
+        description={reviewing?.hubEstimatedAmountVnd == null ? undefined : `Cước dự kiến ${reviewing.hubEstimatedAmountVnd.toLocaleString('vi-VN')} ₫. Kho sẽ ghi nhận thanh toán sau khi thu đủ tiền.`} />}
       <Form form={reviewForm} layout="vertical" disabled={mutation.saving} onFinish={values => {
         if (!reviewing) return;
+        if (counterReview) {
+          void act(reviewing, 'review', { decision: values.decision, note: values.note });
+          return;
+        }
         if (values.decision === 'APPROVED') {
           if (replacingWarehouse && !currentQuote) return;
           void act(reviewing, 'review', { ...values, expectedAutomaticAmountVnd: currentQuote?.amountVnd ?? undefined });
         }
         else void act(reviewing, 'review', { decision: values.decision, note: values.note });
       }}>
-        <Form.Item name="decision" label="Quyết định" rules={required}><Select options={[{ value: 'APPROVED', label: 'Thông tin đầy đủ — duyệt' }, { value: 'NEEDS_INFORMATION', label: 'Yêu cầu bổ sung' }, { value: 'REJECTED', label: 'Từ chối yêu cầu' }]} /></Form.Item>
-        {reviewDecision === 'APPROVED' && options && <>
+        <Form.Item name="decision" label="Quyết định" rules={required}><Select options={[
+          { value: 'APPROVED', label: 'Thông tin đầy đủ — duyệt' },
+          ...(!counterReview ? [{ value: 'NEEDS_INFORMATION', label: 'Yêu cầu bổ sung' }] : []),
+          { value: 'REJECTED', label: 'Từ chối yêu cầu' },
+        ]} /></Form.Item>
+        {!counterReview && reviewDecision === 'APPROVED' && options && <>
           <Typography.Paragraph>Kho nguồn {options.source.full ? 'đang đầy' : 'đang tiếp nhận'} · Kho đích {options.destination.full ? 'đang đầy' : 'đang tiếp nhận'}</Typography.Paragraph>
           {([{ name: 'sourceReplacementId', label: 'Kho nguồn thay thế', end: options.source },
             { name: 'destinationReplacementId', label: 'Kho đích thay thế', end: options.destination }] as const)
@@ -277,9 +289,9 @@ export default function HubOrdersPage() {
           </Form.Item>}
         </>}
         <Form.Item name="note" label="Lý do / thông tin cần bổ sung" dependencies={['decision']} rules={[{ validator: (_, value: string) => reviewForm.getFieldValue('decision') !== 'APPROVED' && !value?.trim() ? Promise.reject(new Error('Cần ghi lý do hoặc thông tin thiếu')) : Promise.resolve() }]}><Input.TextArea maxLength={2000} /></Form.Item>
-        <Button htmlType="submit" type="primary" loading={mutation.saving || (reviewDecision === 'APPROVED' && warehouseOptions.loading)}
-          disabled={reviewDecision === 'APPROVED' && (!options || (replacingWarehouse && (!currentQuote || !!warehouseQuote.error)))}>
-          {replacingWarehouse ? 'Gửi phương án cho khách' : 'Lưu quyết định'}
+        <Button htmlType="submit" type="primary" loading={mutation.saving || (!counterReview && reviewDecision === 'APPROVED' && warehouseOptions.loading)}
+          disabled={!counterReview && reviewDecision === 'APPROVED' && (!options || (replacingWarehouse && (!currentQuote || !!warehouseQuote.error)))}>
+          {counterReview && reviewDecision === 'APPROVED' ? 'Duyệt và xác nhận kiểm đếm' : replacingWarehouse ? 'Gửi phương án cho khách' : 'Lưu quyết định'}
         </Button>
       </Form>
     </Modal>

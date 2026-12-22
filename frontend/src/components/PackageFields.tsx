@@ -5,7 +5,11 @@ import { cargoKindLabels } from '../types/orders';
 import { isFloorRotationLocked } from '../utils/packageOrientation';
 export const blankPackage = () => ({ lengthMm: undefined, widthMm: undefined, heightMm: undefined, weightG: undefined, cargoKind: 'STANDARD' as const, allowUpperTier: true, noTopLoadRequested: false });
 const required = [{ required: true, message: 'Vui lòng nhập trường này' }];
-export default function PackageFields({ index, maxPackages = 500 }: { index: number; maxPackages?: number }) {
+export default function PackageFields({ index, maxPackages = 500, showTopLoad = true }: {
+  index: number;
+  maxPackages?: number;
+  showTopLoad?: boolean;
+}) {
   const form = Form.useFormInstance<{ items: OrderLineInput[] }>();
   const [count, setCount] = useState(1);
   return <Form.List name={[index, 'packages']} rules={[{ validator: async (_, value: unknown[]) => { if (!value?.length || value.length > maxPackages) throw new Error(`Mỗi dòng cần từ 1 đến ${maxPackages} kiện`); } }]}>
@@ -38,9 +42,9 @@ export default function PackageFields({ index, maxPackages = 500 }: { index: num
               <Form.Item name={[field.name, 'allowUpperTier']} valuePropName="checked"><Checkbox>Được đặt ở tầng trên</Checkbox></Form.Item>
               <Form.Item name={[field.name, 'noTopLoadRequested']} valuePropName="checked"><Checkbox>Khách yêu cầu không đặt hàng lên trên</Checkbox></Form.Item>
             </Space>
-            <Form.Item name={[field.name, 'maxTopLoadG']} label="Tải tối đa bao bì chịu được phía trên (g)" extra="Để trống nếu chưa xác nhận sức chịu tải.">
+            {showTopLoad && <Form.Item name={[field.name, 'maxTopLoadG']} label="Tải tối đa bao bì chịu được phía trên (g)" extra="Để trống nếu chưa xác nhận sức chịu tải.">
               <InputNumber min={1} max={2147483647} precision={0} style={{ width: '100%' }} />
-            </Form.Item>
+            </Form.Item>}
           </>}
         </Form.Item>
         {form.getFieldValue(['items', index, 'packages', field.name, 'id']) && <Typography.Text type="secondary">ID: {String(form.getFieldValue(['items', index, 'packages', field.name, 'id']))}</Typography.Text>}

@@ -40,7 +40,7 @@ suite('Hub commands: PostgreSQL transactions and concurrent receipts', () => {
     warehouse = new WarehousesService(prisma, commands, outbox);
     network = new HubNetworkService(prisma, commands);
     // These tests exercise receipts/cancellation; shared order-content creation is not invoked.
-    orders = new HubOrdersService(prisma, commands, {} as OrdersService, outbox, {} as MapboxService);
+    orders = new HubOrdersService(prisma, commands, {} as OrdersService, outbox, {} as MapboxService, warehouse);
     const region = await db.region.upsert({ where: { code: 'SOUTH' }, update: {}, create: { code: 'SOUTH', name: 'Miền Nam' } });
     branchId = (await db.branch.upsert({ where: { code: 'BRANCH-SGN' }, update: {}, create: { code: 'BRANCH-SGN', regionId: region.id, name: 'Hub test branch', address: 'Fixture', latitude: 10, longitude: 106 } })).id;
     customerId = (await db.customer.create({ data: { code: 'HUB-' + randomUUID(), name: 'Hub test customer', phone: 'fixture-' + randomUUID(), branches: { create: { branchId } } } })).id;

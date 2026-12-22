@@ -1,7 +1,7 @@
 import { hubOrderWhere } from '../orders/hub-order-mode';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { grantAllows, PermissionCode, Principal } from '../auth/access';
+import { grantAllows, isWarehouseGrant, PermissionCode, Principal } from '../auth/access';
 
 export const hubExecutionTripFilter: Prisma.TripWhereInput = {
   stops: {
@@ -25,4 +25,16 @@ export async function requireWarehouse(tx: Prisma.TransactionClient, user: Princ
   const warehouse = await tx.location.findFirst({ where: { id, active: true, type: 'CENTRAL_WAREHOUSE', managingBranch: { active: true }, ...warehouseFilter(user, permission) } });
   if (!warehouse) throw new NotFoundException({ code: 'WAREHOUSE_NOT_FOUND', message: 'Kho không tồn tại, đã ngừng hoạt động hoặc ngoài phạm vi.' });
   return warehouse;
+}
+
+export async function requireWarehouseIntakeOperator(tx: Prisma.TransactionClient, user: Principal, id: string) {
+  if (!user.grants.some(grant => isWarehouseGrant(grant) && grant.locationId === id && grantAllows(grant, 'warehouses.receive'))) {
+    throw new ForbiddenException('Chỉ nhân viên được phân công tại kho mới có quyền thực hiện.');
+  }
+  const warehouse = await requireWarehouse(tx, user, id, 'warehouses.receive');
+  if (!warehouse.managingBranchId || !user.grants.some(grant => isWarehouseGrant(grant) && grant.locationId === id &&
+    grant.branchId === warehouse.managingBranchId && grantAllows(grant, 'warehouses.receive'))) {
+    throw new ForbiddenException('Phân công nhân viên kho không khớp chi nhánh quản lý.');
+  }
+  return { ...warehouse, managingBranchId: warehouse.managingBranchId };
 }

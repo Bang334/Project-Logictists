@@ -2254,7 +2254,7 @@ test('Admin confirms actual costs only for a completed trip', async ({ page }) =
   });
   await page.goto('/actual-costs');
   const nav = page.getByRole('menu', { name: 'Danh mục chức năng' });
-  for (const name of ['Kho và tuyến phục vụ', 'Yêu cầu liên kho', 'Giám sát chuyến']) {
+  for (const name of ['Kho và tuyến phục vụ', 'Duyệt đơn hàng', 'Giám sát chuyến']) {
     await expect(nav.getByRole('menuitem', { name, exact: true })).toBeVisible();
   }
   const completed = page.getByRole('row').filter({ hasText: 'TRIP-DONE' });

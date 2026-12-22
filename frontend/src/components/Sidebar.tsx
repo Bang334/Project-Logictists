@@ -40,7 +40,7 @@ const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab, mobileOpen, 
       { key: 'actual-costs', icon: <WalletOutlined />, label: 'Chi phí thực tế' },
     ] },
     { label: 'Vận hành', items: [
-      { key: 'hub-orders', icon: <InboxOutlined />, label: 'Yêu cầu liên kho' },
+      { key: 'hub-orders', icon: <InboxOutlined />, label: 'Duyệt đơn hàng' },
       { key: 'dispatch-auto', icon: <ThunderboltOutlined />, label: 'Điều phối tự động' },
     ] },
     { label: 'Danh mục & mạng lưới', items: [

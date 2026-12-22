@@ -38,7 +38,7 @@
 
 > **Cập nhật phân quyền Backend:** Admin là vai trò quản lý duy nhất và tiếp nhận quyền điều phối, duyệt chi phí, xét ca, xử lý đơn, chuyến và sự cố. Ngừng cấp quyền Điều phối viên và Trưởng chi nhánh, thu hồi phiên liên quan, giữ hồ sơ và nhật ký. Nhân viên kho, tài xế và khách hàng tiếp tục nghiệp vụ theo quyền hiện có. Bỏ tạo và sửa kế hoạch chuyến thủ công qua API. Admin áp dụng job tối ưu để phát hành chuyến mới và có thể duyệt, phát hành lại chuyến sau khi thay tài xế.
 >
-> **Giao diện Admin:** Duyệt yêu cầu và báo giá đối soát tại Yêu cầu liên kho. Giám sát chuyến có thao tác GPS, sự cố, thay tài xế và xử lý chuyến theo quyền. Chi phí thực tế có màn xác nhận riêng. Xe và tài xế có mục Duyệt ca và xe theo chi nhánh. Chi tiết kho cho phép tra cứu giao nhận và đối soát vị trí xe. Chuyến mới phát hành khi áp dụng phương án tối ưu. Màn Phát hành lại chuyến đã được gỡ khỏi Web Admin.
+> **Giao diện Admin:** Duyệt yêu cầu và báo giá đối soát tại Duyệt đơn hàng. Giám sát chuyến có thao tác GPS, sự cố, thay tài xế và xử lý chuyến theo quyền. Chi phí thực tế có màn xác nhận riêng. Xe và tài xế có mục Duyệt ca và xe theo chi nhánh. Chi tiết kho cho phép tra cứu giao nhận và đối soát vị trí xe. Chuyến mới phát hành khi áp dụng phương án tối ưu. Màn Phát hành lại chuyến đã được gỡ khỏi Web Admin.
 
 > **Chốt — thiếu kiện tại kho nguồn.** Kho ghi số kiện thực nhận và số kiện thiếu trên phiếu. Khách có thể hủy đơn gốc, làm thủ tục bàn giao lại kiện tại quầy và đặt đơn mới cho số kiện thực có, hoặc giữ đơn để bổ sung đủ kiện rồi gửi chung. Cả hai luồng chốt cước và xác nhận thanh toán theo đơn đủ điều kiện trước khi lập kế hoạch. Không xác nhận vận chuyển thiếu trên đơn gốc. Luồng đối soát kiện dư vẫn cho khách lựa chọn theo báo giá. [Hợp đồng bàn giao Mobile](docs/HUB_SOURCE_INTAKE_MOBILE_HANDOFF.md).
 
@@ -259,6 +259,8 @@ Phân công hiện hành có mobile khách hàng do Người 2 phụ trách; thi
 | 7. Đủ điều kiện lập chuyến | Sau khi kho xác nhận đã thu đủ, hệ thống tự động đưa đơn có đủ kiện hợp lệ vào hàng chờ lập chuyến. |
 
 Web kho thao tác xác nhận thanh toán và hủy do từ chối cước ở tab **Người gửi bàn giao** sau khi xác nhận phiếu kiểm đếm và đủ điều kiện xử lý cước. Tab **Hóa đơn** dùng để tra cứu và xem chi tiết các khoản đã thu hoặc cước đã bị khách từ chối tại kho.
+
+**Đặt đơn tại quầy.** Nhân viên kho nguồn đối chiếu hồ sơ khách, khai kiện đã kiểm đếm và gửi đơn chờ Admin duyệt. Khi Admin duyệt, hệ thống tự lập và xác nhận phiếu kiểm đếm theo bản khai đã được nhân viên kiểm tra, rồi chốt cước. Nếu khách đồng ý cước và đã trả đủ tiền, nhân viên kho xác nhận thanh toán để đơn đủ điều kiện lập kế hoạch. Nếu khách từ chối cước, nhân viên kho hủy đơn với lý do tương ứng và làm thủ tục trả kiện. Khách vẫn xem đơn và tự đặt các đơn khác trên Shop. [Hợp đồng Web và API tại quầy](docs/HUB_WAREHOUSE_BOOKING_PAYMENT.md#đặt-đơn-tại-quầy).
 
 Tab **Đơn kho đích** liệt kê các đơn giao về kho đang mở. Tab **Đơn kho tạm** liệt kê các đơn có ít nhất một kiện đang ở kho này, với điều kiện kho này khác kho nguồn và kho đích. Mỗi dòng cho biết số kiện có mặt so với số kiện của đơn. Mở dòng để xem từng kiện, kết quả phiếu đã xác nhận và vị trí hiện tại. Kiện nhận hỏng vẫn tính là đã nhận khi còn tại kho. Kiện báo thiếu, bị từ chối, nhận giữ hoặc chỉ có phiếu nháp hiển thị riêng. Nút **Tìm chuyến** lọc chuyến có nhiệm vụ dỡ kiện đó về kho đang mở. Tra cứu và trả kiện cho khách vẫn thực hiện được qua nút **Kiện tại kho** trong tab **Người gửi bàn giao**.
 

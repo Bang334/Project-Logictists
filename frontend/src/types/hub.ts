@@ -11,7 +11,7 @@ export interface HubIntakeReview {
   declaredCount: number; receivedCount: number; damagedCount: number; priorAmountVnd: string;
   amountVnd: number | null; missingPackageIds: string[]; extraPackageIds: string[];
 }
-export interface HubOrder extends Order { transportMode: 'HUB_TO_HUB'; reviewStatus: 'SUBMITTED' | 'NEEDS_INFORMATION' | 'APPROVED' | 'REJECTED' | null; hubCancellationPending?: boolean; hubRelayLocationId?: string; hubIntakeReview?: HubIntakeReview | null; hubEstimatedAmountVnd?: number | null; hubFinalAmountVnd?: number | null; hubAutomaticFreight?: boolean; hubPaidAt?: string | null; hubPaidAmountVnd?: number | null; fullWarehouseStops?: string[]; warehouseFullReportedAt?: Record<string, string | null> }
+export interface HubOrder extends Order { transportMode: 'HUB_TO_HUB'; reviewStatus: 'SUBMITTED' | 'NEEDS_INFORMATION' | 'APPROVED' | 'REJECTED' | null; hubCancellationPending?: boolean; hubRelayLocationId?: string; hubIntakeReview?: HubIntakeReview | null; hubEstimatedAmountVnd?: number | null; hubFinalAmountVnd?: number | null; hubAutomaticFreight?: boolean; hubPaidAt?: string | null; hubPaidAmountVnd?: number | null; fullWarehouseStops?: string[]; warehouseFullReportedAt?: Record<string, string | null>; hubCounterAutoReceipt?: boolean }
 export interface HubReadyStop {
   id: string; type: 'PICKUP' | 'DELIVERY'; sequence: number; locationId: string;
   warehouseCode: string; warehouseName: string; address: string; latitude: number; longitude: number;
@@ -106,6 +106,7 @@ export interface InboundOrder {
   intakeSupplement?: boolean;
   payment?: { version: number; amountVnd: number | null };
   canCancelAtWarehouse?: boolean;
+  counterIntake?: { version: number; amountVnd: number | null; canAccept: boolean; canSupplement: boolean; canCancel: boolean };
   damageReview?: { version: number; packages: { id: string; packageCode: string }[]; shippableCount: number; missingCount: number; amountVnd: number | null };
   id: string;
   orderNumber: string;
@@ -193,6 +194,7 @@ export function parseHubOrder(v: unknown): HubOrder {
     ...(hubRecord(v) && nullableTimestamp(v.hubPaidAt) ? { hubPaidAt: v.hubPaidAt } : {}),
     ...(intake != null ? { hubIntakeReview: parseHubIntake(intake) } : {}),
     hubCancellationPending: hubRecord(v) && v.hubCancellationPending === true,
+    ...(hubRecord(v) && v.hubCounterAutoReceipt === true ? { hubCounterAutoReceipt: true } : {}),
     ...(hubRecord(v) && typeof v.hubRelayLocationId === 'string' ? { hubRelayLocationId: v.hubRelayLocationId } : {}) };
 }
 function parseHubIntake(v: unknown): HubIntakeReview {
@@ -290,6 +292,17 @@ export function parseInbound(v: unknown): InboundOrder {
   });
   const canCancelAtWarehouse = v.canCancelAtWarehouse;
   if (canCancelAtWarehouse !== undefined && typeof canCancelAtWarehouse !== 'boolean') throw new Error('Thông tin hủy tại kho không hợp lệ');
+  const counter = v.counterIntake;
+  let counterIntake: InboundOrder['counterIntake'];
+  if (counter !== undefined) {
+    if (!hubRecord(counter) || !positiveInteger(counter.version) ||
+      !(counter.amountVnd === null || counter.amountVnd === 0 || positiveInteger(counter.amountVnd)) ||
+      typeof counter.canAccept !== 'boolean' || typeof counter.canSupplement !== 'boolean' || typeof counter.canCancel !== 'boolean') {
+      throw new Error('Thông tin đối soát đơn tại quầy không hợp lệ');
+    }
+    counterIntake = { version: counter.version, amountVnd: counter.amountVnd,
+      canAccept: counter.canAccept, canSupplement: counter.canSupplement, canCancel: counter.canCancel };
+  }
   const damage = v.damageReview;
   let damageReview: InboundOrder['damageReview'];
   if (damage !== undefined) {
@@ -326,6 +339,7 @@ export function parseInbound(v: unknown): InboundOrder {
     draftReceipts,
     ...(payment === undefined ? {} : { payment: payment as NonNullable<InboundOrder['payment']> }),
     canCancelAtWarehouse,
+    counterIntake,
     damageReview,
     packages: v.packages.map(parseWarehousePackage),
   };

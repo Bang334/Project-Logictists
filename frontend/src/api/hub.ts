@@ -31,6 +31,47 @@ function parseWarehouseEnd(value: unknown) {
   return { full: value.full, options };
 }
 const nullableText = (value: unknown): value is string | null => value === null || typeof value === 'string';
+const isAmount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+export type CounterOrderInput = Omit<HubOrderInput,
+  'sourceLocationId' | 'customerId' | 'relayLocationId' | 'sender' | 'recipient' | 'pickupServiceDurationMinutes' | 'deliveryServiceDurationMinutes'
+> & {
+  customerId?: string;
+  sender: Pick<HubOrderInput['sender'], 'name' | 'phone'>;
+  recipient: Pick<HubOrderInput['recipient'], 'name' | 'phone'>;
+  packagesVerified: true;
+};
+export type CounterIntakeInput = {
+  version: number;
+  decision: 'ACCEPT' | 'SUPPLEMENT' | 'CANCEL';
+  acceptedAmountVnd?: number;
+  customerAgreed: true;
+};
+function parseCounterCustomer(value: unknown) {
+  if (!apiRecord(value) || typeof value.id !== 'string' || typeof value.name !== 'string' || typeof value.phone !== 'string' ||
+    !nullableText(value.email) || (value.accountStatus !== 'UNLINKED' && value.accountStatus !== 'ACTIVE' && value.accountStatus !== 'UNAVAILABLE')) {
+    throw new Error('Hồ sơ khách tại quầy không hợp lệ.');
+  }
+  return { id: value.id, name: value.name, phone: value.phone, email: value.email, accountStatus: value.accountStatus };
+}
+export const counterStages = {
+  LEGACY_DRAFT: 'Báo giá chờ xác nhận', PENDING_REVIEW: 'Chờ Admin duyệt', REJECTED: 'Admin từ chối',
+  WAITING_RECEIPT: 'Chờ kiểm đếm', PAYMENT_DUE: 'Chờ thanh toán', PAID: 'Đã thanh toán', CANCELLED: 'Đã hủy',
+} as const;
+function parseCounterOrder(value: unknown) {
+  if (!apiRecord(value) || typeof value.id !== 'string' || typeof value.orderNumber !== 'string' ||
+    typeof value.customerName !== 'string' || typeof value.destinationAddress !== 'string' || !isAmount(value.amountVnd) ||
+    !isAmount(value.protectionFeeVnd) || !isAmount(value.version) || value.version < 1 || !nullableText(value.createdUsername) ||
+    !nullableText(value.reviewNote) || typeof value.stage !== 'string' || !Object.prototype.hasOwnProperty.call(counterStages, value.stage)) {
+    throw new Error('Thông tin đơn tại quầy không hợp lệ.');
+  }
+  return { id: value.id, orderNumber: value.orderNumber, customerName: value.customerName, destinationAddress: value.destinationAddress,
+    amountVnd: value.amountVnd, protectionFeeVnd: value.protectionFeeVnd, version: value.version,
+    stage: value.stage as keyof typeof counterStages, reviewNote: value.reviewNote, createdUsername: value.createdUsername };
+}
+export type CounterCustomer = ReturnType<typeof parseCounterCustomer>;
+export type CounterOrder = ReturnType<typeof parseCounterOrder>;
+const counterOrdersAt = (warehouseId: string) => `/warehouses/${warehouseId}/counter/orders`;
 const nullableTimestamp = (value: unknown): value is string | null => nullableText(value) && (value === null || Number.isFinite(Date.parse(value)));
 function parseIntakeInvoice(value: unknown) {
   if (!apiRecord(value) || typeof value.id !== 'string' || typeof value.orderNumber !== 'string' ||
@@ -42,6 +83,25 @@ function parseIntakeInvoice(value: unknown) {
 }
 export type WarehouseIntakeInvoice = ReturnType<typeof parseIntakeInvoice>;
 export const hubApi = {
+  counterCustomers: async (warehouseId: string, phone: string) => {
+    const { data } = await apiClient.post<unknown>(`/warehouses/${warehouseId}/counter/customers/lookup`, { phone });
+    if (!Array.isArray(data)) throw new Error('Kết quả tìm khách tại quầy không hợp lệ.');
+    return data.map(parseCounterCustomer);
+  },
+  counterOrders: async (warehouseId: string, page: number) =>
+    parseHubPage((await apiClient.get<unknown>(counterOrdersAt(warehouseId), warehousePageRequest(page))).data, parseCounterOrder),
+  createCounterOrder: async (warehouseId: string, body: CounterOrderInput, key: string) =>
+    parseCounterOrder((await apiClient.post<unknown>(counterOrdersAt(warehouseId), body, command(key))).data),
+  confirmCounterOrder: async (warehouseId: string, order: CounterOrder, key: string) =>
+    parseCounterOrder((await apiClient.post<unknown>(`${counterOrdersAt(warehouseId)}/${order.id}/confirm-service`, {
+      version: order.version, acceptedEstimatedAmountVnd: order.amountVnd, acceptedProtectionFeeVnd: order.protectionFeeVnd, customerAgreed: true,
+    }, command(key))).data),
+  cancelCounterDraft: async (warehouseId: string, orderId: string, body: { version: number; reason: string }, key: string) => {
+    await apiClient.post<unknown>(`${counterOrdersAt(warehouseId)}/${orderId}/cancel-draft`, body, command(key));
+  },
+  decideCounterIntake: async (warehouseId: string, orderId: string, body: CounterIntakeInput, key: string) => {
+    await apiClient.post<unknown>(`${counterOrdersAt(warehouseId)}/${orderId}/intake-decision`, body, command(key));
+  },
   driverIncidentReports: async (page: number, pageSize: number) =>
     parseHubPage((await apiClient.get<unknown>('/hub/driver-incident-reports', { params: { page, pageSize }, timeout: 15000 })).data, parseDriverIncidentReport),
   regions: async () => { const data: unknown = (await apiClient.get<unknown>('/hub/network/regions')).data; if (!Array.isArray(data)) throw new Error('Danh sách miền không hợp lệ'); return data.map(parseHubRegion); },

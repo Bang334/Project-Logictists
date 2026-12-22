@@ -12,9 +12,12 @@ import { hubReadyOrderSelect, serializeHubReadyOrder } from '../orders/hub-ready
 import { hubDemoCohort, withOperationalOrders } from '../orders/hub-demo-cohort';
 import { OutboxService } from '../common/services/outbox.service';
 import { HubCommandService, hubJson } from './hub-command.service';
-import { ConfirmHubServiceDto, CreateHubOrderDto, HubCancelDto, HubOrderQueryDto, HubWarehouseQuoteDto, ReviewHubOrderDto, UpdateHubOrderDto } from './hub.dto';
+import { ConfirmHubServiceDto, CreateHubOrderDto, HubCancelDto, HubOrderQueryDto, HubPageDto, HubWarehouseQuoteDto, ReviewHubOrderDto, UpdateHubOrderDto } from './hub.dto';
 import { hubOrderQuery } from './hub-order-query';
-import { requireWarehouse } from './hub-access';
+import { requireWarehouse, requireWarehouseIntakeOperator } from './hub-access';
+import { ConfirmCounterOrderDto, CounterIntakeDecisionDto, CreateCounterOrderDto, counterPhone, counterServiceConfirmedEvent } from './counter-order.dto';
+import { lookupCounterCustomers, prepareCounterCustomer } from './counter-customers';
+import { WarehousesService } from './warehouses.service';
 import { requireRelayWarehouse } from './hub-relay';
 import { hubDispatchRouteFilters } from './hub-service-routes';
 import { acceptedReceipt } from './shop-visit-eta';
@@ -28,9 +31,11 @@ import { MapboxService } from '../mapbox/mapbox.service';
 import { nearbyWarehouseOptions, optionSelection, receivingWarehouse, requestedPoint } from './warehouse-options';
 import { calculateFreight, networkFreightLeg, networkFreightPolicyId, readFreightTariff } from './freight-tariff';
 
+const counterOrderCreatedEvent = 'HUB_COUNTER_ORDER_CREATED';
+const counterOrderSubmittedEvent = 'HUB_COUNTER_ORDER_SUBMITTED';
 const hubOrderInclude = {
   ...orderInclude,
-  _count: { select: { packages: { where: { OR: [
+  _count: { select: { events: { where: { eventType: counterOrderSubmittedEvent } }, packages: { where: { OR: [
     { currentLocationId: { not: null } },
     { currentTripId: { not: null } },
     { events: { some: { eventType: 'HANDED_OVER' } } },
@@ -38,6 +43,27 @@ const hubOrderInclude = {
   ] } } } },
 } satisfies Prisma.OrderInclude;
 type HubOrderRecord = Prisma.OrderGetPayload<{ include: typeof hubOrderInclude }>;
+
+// Match the OrderStop schema and the Shop booking default.
+const defaultCounterStopMinutes = 15;
+const counterDraftState = { status: 'DRAFT', reviewStatus: null, version: 1 } satisfies Prisma.OrderWhereInput;
+const counterOrderSummary = {
+  id: true, orderNumber: true, version: true, hubEstimatedAmountVnd: true, hubFinalAmountVnd: true,
+  reviewStatus: true, reviewNote: true, status: true, hubPaidAt: true,
+  customer: { select: { name: true } },
+  stops: { where: { type: 'DELIVERY' }, select: { address: true } },
+  charges: orderInclude.charges,
+} satisfies Prisma.OrderSelect;
+
+function counterSummary(order: Prisma.OrderGetPayload<{ select: typeof counterOrderSummary }>, createdUsername: string | null = null) {
+  const stage = order.status === 'CANCELLED' ? 'CANCELLED' : order.hubPaidAt ? 'PAID'
+    : order.reviewStatus === 'REJECTED' ? 'REJECTED' : order.reviewStatus === 'SUBMITTED' ? 'PENDING_REVIEW'
+      : order.status === 'CONFIRMED' && order.hubFinalAmountVnd !== null ? 'PAYMENT_DUE'
+        : order.status === 'DRAFT' ? 'LEGACY_DRAFT' : 'WAITING_RECEIPT';
+  return { id: order.id, orderNumber: order.orderNumber, version: order.version, customerName: order.customer.name,
+    destinationAddress: order.stops[0]?.address ?? '', amountVnd: order.hubFinalAmountVnd ?? order.hubEstimatedAmountVnd,
+    protectionFeeVnd: Number(order.charges[0]?.amount ?? 0), status: order.status, stage, reviewNote: order.reviewNote, createdUsername };
+}
 
 function customerCanCancel(order: HubOrderRecord) {
   return ['DRAFT', 'CONFIRMED'].includes(order.status) && !order.hubPaidAt && !order.hubCancelReason
@@ -63,7 +89,7 @@ function hubIntakeState(order: HubOrderRecord) {
 
 function serializeHubOrder(order: HubOrderRecord) {
   const { _count, ...record } = order;
-  return { ...serializeOrder(record), ...hubIntakeState(order) };
+  return { ...serializeOrder(record), ...hubIntakeState(order), ...(order._count.events > 0 ? { hubCounterAutoReceipt: true } : {}) };
 }
 
 function damageReview(order: HubOrderRecord, quote: SourceDamageQuote): IntakeReview {
@@ -81,7 +107,8 @@ function damageReview(order: HubOrderRecord, quote: SourceDamageQuote): IntakeRe
 @Injectable()
 export class HubOrdersService {
   constructor(private readonly prisma: PrismaService, private readonly commands: HubCommandService,
-    private readonly orders: OrdersService, private readonly outbox: OutboxService, private readonly routing: MapboxService) {}
+    private readonly orders: OrdersService, private readonly outbox: OutboxService, private readonly routing: MapboxService,
+    private readonly warehouses: WarehousesService) {}
 
   private filter(user: Principal, permission: 'orders.read' | 'orders.write'): Prisma.OrderWhereInput {
     return { ...hubOrderWhere, ...(user.role === 'CUSTOMER'
@@ -153,7 +180,8 @@ export class HubOrdersService {
       warehouseFullReportedAt: Object.fromEntries(reportedAt) };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
-  private async canonical(tx: Prisma.TransactionClient, user: Principal, input: CreateHubOrderDto, relayId = input.relayLocationId): Promise<CreateOrderDto> {
+  private async canonical(tx: Prisma.TransactionClient, user: Principal, input: CreateHubOrderDto, relayId = input.relayLocationId,
+    counterWarehouse?: { id: string; managingBranchId: string }): Promise<CreateOrderDto> {
     if (input.sourceLocationId === input.destinationLocationId) throw new BadRequestException('Kho nguồn và kho đích phải khác nhau.');
     const locationIds = [...new Set([input.sourceLocationId, input.destinationLocationId, ...(relayId ? [relayId] : [])])];
     await tx.$queryRaw(Prisma.sql`SELECT id FROM locations WHERE id IN (${Prisma.join(locationIds)}) ORDER BY id FOR SHARE`);
@@ -162,7 +190,9 @@ export class HubOrdersService {
     const source = locations.find(l => l.id === input.sourceLocationId);
     const destination = locations.find(l => l.id === input.destinationLocationId);
     if (!source?.managingBranchId || !destination) throw new BadRequestException({ code: 'HUB_ENDPOINT_UNAVAILABLE', message: 'Kho nguồn hoặc đích không hoạt động.' });
-    if (user.role !== 'CUSTOMER') assertPermission(user, 'orders.write', source.managingBranchId);
+    if (user.role !== 'CUSTOMER' && (source.id !== counterWarehouse?.id || source.managingBranchId !== counterWarehouse.managingBranchId)) {
+      assertPermission(user, 'orders.write', source.managingBranchId);
+    }
     const customer = await tx.customer.findFirst({ where: { id: input.customerId,
       branches: { some: { branchId: source.managingBranchId } },
       ...(user.role === 'CUSTOMER' ? customerAccountFilter(user.id) : {}) } });
@@ -212,20 +242,144 @@ export class HubOrdersService {
   }
   async create(user: Principal, input: CreateHubOrderDto, key?: string) {
     return this.commands.run(user, 'HUB_ORDER_CREATE', key, input, async (tx, current) => { await this.canonical(tx, current, input); }, async (tx, commandId, current) => {
-      if (input.items.some(i => i.id || i.packages.some(p => p.id))) throw new BadRequestException('Yêu cầu mới không nhận ID kiện/dòng có sẵn.');
       const dto = await this.canonical(tx, current, input);
       const routes = await this.servicePath(tx, dto.stops[0].locationId ?? null, dto.stops[1].locationId ?? null, input.relayLocationId, dto.branchId);
-      const id = randomUUID();
-      await tx.order.create({ data: { id, orderNumber: HUB_ORDER_NUMBER_PREFIX + randomUUID().toUpperCase(),
-        customerId: dto.customerId, branchId: dto.branchId, hubRelayLocationId: input.relayLocationId, status: 'DRAFT', packageDataStatus: 'COMPLETE', notes: dto.notes,
-        ...(input.requestedAddresses ? { hubRequestedAddresses: hubJson(input.requestedAddresses) } : {}) } });
-      await this.orders.writeContents(tx, id, dto, 'DRAFT', undefined, true);
-      await this.orders.saveDraftProtectionFee(tx, id, dto);
-      const draft = await this.detail(tx, current, id, 'orders.write');
+      const draft = await this.writeDraft(tx, dto, input);
       const estimate = await this.freightQuote(tx, draft, routes, true);
-      if (estimate) await tx.order.update({ where: { id }, data: { hubEstimatedAmountVnd: estimate.amountVnd } });
-      return this.emit(tx, id, current, commandId, 'CREATED');
+      if (estimate) await tx.order.update({ where: { id: draft.id }, data: { hubEstimatedAmountVnd: estimate.amountVnd } });
+      return this.emit(tx, draft.id, current, commandId, 'CREATED');
     });
+  }
+
+  private async writeDraft(tx: Prisma.TransactionClient, dto: CreateOrderDto, input: CreateHubOrderDto) {
+    if (input.items.some(i => i.id || i.packages.some(p => p.id))) throw new BadRequestException('Yêu cầu mới không nhận ID kiện/dòng có sẵn.');
+    const id = randomUUID();
+    await tx.order.create({ data: { id, orderNumber: HUB_ORDER_NUMBER_PREFIX + randomUUID().toUpperCase(),
+      customerId: dto.customerId, branchId: dto.branchId, hubRelayLocationId: input.relayLocationId, status: 'DRAFT', packageDataStatus: 'COMPLETE', notes: dto.notes,
+      ...(input.requestedAddresses ? { hubRequestedAddresses: hubJson(input.requestedAddresses) } : {}) } });
+    await this.orders.writeContents(tx, id, dto, 'DRAFT', undefined, true);
+    await this.orders.saveDraftProtectionFee(tx, id, dto);
+    return tx.order.findUniqueOrThrow({ where: { id }, include: hubOrderInclude });
+  }
+
+  private counterOrderAt(locationId: string, branchId: string): Prisma.OrderWhereInput {
+    return { ...hubOrderWhere, branchId, stops: { some: { type: 'PICKUP', locationId } },
+      events: { some: { eventType: counterOrderCreatedEvent } } };
+  }
+
+  private async counterLock(tx: Prisma.TransactionClient, locationId: string, branchId: string, id: string, version: number) {
+    const where = { ...this.counterOrderAt(locationId, branchId), id };
+    if (!await tx.order.findFirst({ where, select: { id: true } })) throw new NotFoundException('Đơn tại quầy không thuộc kho này.');
+    await tx.$queryRaw`SELECT id FROM orders WHERE id=${id} FOR UPDATE`;
+    const order = await tx.order.findFirst({ where, include: hubOrderInclude });
+    if (!order) throw new NotFoundException('Đơn tại quầy không thuộc kho này.');
+    if (order.version !== version) throw new ConflictException({ code: 'ORDER_VERSION_CONFLICT', message: 'Đơn đã thay đổi. Hãy tải lại.' });
+    return order;
+  }
+
+  private async checkCounterEndpoints(tx: Prisma.TransactionClient, source: string, destination: string, checkedBranchId?: string) {
+    const ids = [source, destination].sort();
+    await tx.$queryRaw(Prisma.sql`SELECT id FROM locations WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR SHARE`);
+    // A full source can still confirm goods it verified before marking itself full.
+    if (await tx.location.count({ where: { ...receivingWarehouse, OR: [
+      { id: source, ...(checkedBranchId ? { managingBranchId: checkedBranchId } : { receivingFull: false }) },
+      { id: destination, receivingFull: false },
+    ] } }) !== 2) {
+      throw new ConflictException({ code: 'HUB_WAREHOUSE_RECEIVING_CHANGED', message: 'Kho nguồn hoặc kho đích hiện không tiếp nhận.' });
+    }
+  }
+
+  async counterCustomers(user: Principal, locationId: string, phone: string) {
+    return this.prisma.$transaction(async tx => {
+      const source = await requireWarehouseIntakeOperator(tx, user, locationId);
+      return lookupCounterCustomers(tx, source.managingBranchId, phone);
+    });
+  }
+
+  async counterDrafts(user: Principal, locationId: string, page: HubPageDto) {
+    return this.prisma.$transaction(async tx => {
+      const source = await requireWarehouseIntakeOperator(tx, user, locationId);
+      const where: Prisma.OrderWhereInput = { ...hubOrderWhere, branchId: source.managingBranchId, stops: { some: { type: 'PICKUP', locationId } },
+        OR: [{ events: { some: { eventType: counterOrderSubmittedEvent } } }, { ...this.counterOrderAt(locationId, source.managingBranchId), ...counterDraftState }] };
+      const total = await tx.order.count({ where });
+      const rows = await tx.order.findMany({ where, select: counterOrderSummary, orderBy: [{ orderedAt: 'desc' }, { id: 'asc' }],
+        skip: (page.page - 1) * page.pageSize, take: page.pageSize });
+      return { total, items: rows.map(row => counterSummary(row)), page: page.page, pageSize: page.pageSize };
+    });
+  }
+
+  async createAtCounter(user: Principal, locationId: string, input: CreateCounterOrderDto, key?: string) {
+    return this.commands.run(user, 'HUB_COUNTER_ORDER_CREATE', key, { locationId, ...input },
+      async (tx, current) => { await requireWarehouseIntakeOperator(tx, current, locationId); },
+      async (tx, commandId, current) => {
+        if (input.packagesVerified !== true) throw new BadRequestException('Cần xác nhận đã kiểm đếm và đối chiếu số đo từng kiện tại quầy.');
+        if (input.items.some(item => item.packages.some(pkg => pkg.cargoKind === 'FROZEN'))) {
+          throw new BadRequestException('Luồng đặt đơn tại quầy hiện chưa tiếp nhận hàng đông lạnh.');
+        }
+        const source = await requireWarehouseIntakeOperator(tx, current, locationId);
+        const customer = await prepareCounterCustomer(tx, source.managingBranchId, current.id, input);
+        const booking: CreateHubOrderDto = { customerId: customer.id, sourceLocationId: locationId,
+          destinationLocationId: input.destinationLocationId, relayLocationId: input.relayLocationId,
+          recipient: input.recipient, items: input.items, notes: input.notes,
+          pickupServiceDurationMinutes: input.pickupServiceDurationMinutes ?? defaultCounterStopMinutes,
+          deliveryServiceDurationMinutes: input.deliveryServiceDurationMinutes ?? defaultCounterStopMinutes,
+          sender: { ...input.sender, phone: counterPhone(input.sender.phone) } };
+        const dto = await this.canonical(tx, current, booking, booking.relayLocationId, source);
+        await this.checkCounterEndpoints(tx, locationId, booking.destinationLocationId);
+        const routes = await this.servicePath(tx, locationId, booking.destinationLocationId, booking.relayLocationId, dto.branchId);
+        const draft = await this.writeDraft(tx, dto, booking);
+        const quote = await this.freightQuote(tx, draft, routes);
+        if (!quote || quote.amountVnd <= 0 || quote.amountVnd > 999999999) {
+          throw new ConflictException({ code: 'HUB_COUNTER_TARIFF_REQUIRED', message: 'Chưa có cước hợp lệ cho phương án này. Hãy kiểm tra biểu cước tuyến.' });
+        }
+        const order = await tx.order.update({ where: { id: draft.id }, data: {
+          hubEstimatedAmountVnd: quote.amountVnd, hubTariffSnapshot: hubJson(quote.tariffs), reviewStatus: 'SUBMITTED', submittedAt: new Date(),
+        }, include: hubOrderInclude });
+        await this.recordOrderUpdate(tx, order, current.id, commandId, counterOrderSubmittedEvent,
+          { locationId, packagesVerified: input.packagesVerified, customerIdentityVerified: true,
+            customerVerificationSource: 'WAREHOUSE_SUBMISSION', createdAccount: customer.createdUsername !== null });
+        const summary = await tx.order.findUniqueOrThrow({ where: { id: order.id }, select: counterOrderSummary });
+        return counterSummary(summary, customer.createdUsername);
+      });
+  }
+
+  async confirmAtCounter(user: Principal, locationId: string, id: string, input: ConfirmCounterOrderDto, key?: string) {
+    return this.commands.run(user, 'HUB_COUNTER_ORDER_CONFIRM', key, { locationId, id, ...input },
+      async (tx, current) => { await requireWarehouseIntakeOperator(tx, current, locationId); },
+      async (tx, commandId, current) => {
+        const source = await requireWarehouseIntakeOperator(tx, current, locationId);
+        const order = await this.counterLock(tx, locationId, source.managingBranchId, id, input.version);
+        if (order.status !== counterDraftState.status || order.reviewStatus !== null || order.version !== counterDraftState.version ||
+          order.hubEstimatedAmountVnd === null || !order.hubTariffSnapshot) {
+          throw new ConflictException('Đơn không còn chờ xác nhận tại quầy.');
+        }
+        const destination = order.stops.find(stop => stop.type === 'DELIVERY')?.locationId;
+        if (!destination) throw new ConflictException('Đơn chưa có kho đích.');
+        await this.checkCounterEndpoints(tx, locationId, destination);
+        await this.acceptService(tx, order, input, { reviewStatus: 'APPROVED', reviewedByUserId: current.id, reviewedAt: new Date() });
+        const updated = await tx.order.findUniqueOrThrow({ where: { id }, include: hubOrderInclude });
+        await this.recordOrderUpdate(tx, updated, current.id, commandId, counterServiceConfirmedEvent,
+          { locationId, customerAgreed: input.customerAgreed, amountVnd: order.hubEstimatedAmountVnd });
+        const summary = await tx.order.findUniqueOrThrow({ where: { id }, select: counterOrderSummary });
+        return counterSummary(summary);
+      });
+  }
+
+  async cancelCounterDraft(user: Principal, locationId: string, id: string, input: HubCancelDto, key?: string) {
+    return this.commands.run(user, 'HUB_COUNTER_DRAFT_CANCEL', key, { locationId, id, ...input },
+      async (tx, current) => { await requireWarehouseIntakeOperator(tx, current, locationId); },
+      async (tx, commandId, current) => {
+        const source = await requireWarehouseIntakeOperator(tx, current, locationId);
+        const order = await this.counterLock(tx, locationId, source.managingBranchId, id, input.version);
+        if (order.status !== 'DRAFT' || order.reviewStatus !== null || order.version !== counterDraftState.version || order._count.packages) {
+          throw new ConflictException('Đơn không còn là báo giá chờ xác nhận tại quầy.');
+        }
+        const reason = input.reason.trim();
+        await this.finalizeCancellation(tx, id, reason, order.branchId, current.id, commandId, [], order.items.flatMap(item => item.packages.map(pkg => pkg.id)));
+        const updated = await tx.order.findUniqueOrThrow({ where: { id }, include: hubOrderInclude });
+        await this.recordOrderUpdate(tx, updated, current.id, commandId, 'CANCELLED', { reason, locationId });
+        return { id };
+      });
   }
   async update(user: Principal, id: string, input: UpdateHubOrderDto, key?: string) {
     return this.commands.run(user, 'HUB_ORDER_UPDATE', key, { id, ...input }, async (tx, current) => { await this.detail(tx, current, id, 'orders.write'); }, async (tx, commandId, current) => {
@@ -357,6 +511,7 @@ export class HubOrdersService {
       await this.detail(tx, current, id, 'orders.write');
     }, async (tx, commandId, current) => {
       const order = await this.lock(tx, current, id, input.version);
+      if (order._count.events > 0) return this.reviewCounterOrder(tx, current, order, input, commandId);
       if (order.status !== 'DRAFT' || !(order.reviewStatus === 'SUBMITTED' ||
           (order.reviewStatus === 'APPROVED' && order.hubEstimatedAmountVnd != null && input.decision === 'APPROVED'))) {
         throw new ConflictException('Chỉ duyệt yêu cầu đã gửi hoặc cập nhật đề xuất đang chờ khách.');
@@ -405,6 +560,44 @@ export class HubOrdersService {
       });
     });
   }
+
+  private async reviewCounterOrder(tx: Prisma.TransactionClient, admin: Principal, order: HubOrderRecord,
+    input: ReviewHubOrderDto, commandId: string) {
+    if (!hasCompanyPermission(admin, 'orders.write')) throw new ForbiddenException('Chỉ Admin được duyệt đơn tại quầy.');
+    if (order.status !== 'DRAFT' || order.reviewStatus !== 'SUBMITTED') throw new ConflictException('Đơn tại quầy không còn chờ duyệt.');
+    if (input.decision === 'NEEDS_INFORMATION' || input.sourceReplacementId || input.destinationReplacementId ||
+      input.estimatedAmountVnd !== undefined || input.expectedAutomaticAmountVnd !== undefined) {
+      throw new BadRequestException('Duyệt hoặc từ chối theo bản khai của kho. Kho cần tạo lại đơn nếu thông tin hàng hoặc kho giao nhận thay đổi.');
+    }
+    const reviewed = { reviewedByUserId: admin.id, reviewedAt: new Date(), reviewNote: input.note?.trim() ?? null };
+    if (input.decision === 'REJECTED') {
+      await tx.order.update({ where: { id: order.id }, data: { ...reviewed, reviewStatus: 'REJECTED', version: { increment: 1 } } });
+      return this.emit(tx, order.id, admin, commandId, 'HUB_REJECTED');
+    }
+    const pickup = order.stops.find(stop => stop.type === 'PICKUP');
+    const destination = order.stops.find(stop => stop.type === 'DELIVERY')?.locationId;
+    const estimate = order.hubEstimatedAmountVnd;
+    if (!pickup?.locationId || !destination || !estimate || !order.hubTariffSnapshot || order._count.packages) {
+      throw new ConflictException('Đơn thiếu cước, kho giao nhận hoặc đã có chứng từ kho. Hãy đối chiếu lại trước khi duyệt.');
+    }
+    const checked = await tx.orderEvent.findFirst({ where: { orderId: order.id, eventType: counterOrderSubmittedEvent },
+      select: { actorUserId: true } });
+    if (!checked?.actorUserId) throw new ConflictException('Đơn thiếu thông tin nhân viên đã kiểm đếm.');
+    await this.checkCounterEndpoints(tx, pickup.locationId, destination, order.branchId);
+    await this.servicePath(tx, pickup.locationId, destination, order.hubRelayLocationId, order.branchId);
+    if (order.charges[0]) await tx.orderCharge.update({ where: { id: order.charges[0].id }, data: { status: 'CONFIRMED' } });
+    await tx.order.update({ where: { id: order.id }, data: { ...reviewed, reviewStatus: 'APPROVED',
+      status: 'CONFIRMED', serviceConfirmedAt: reviewed.reviewedAt, version: { increment: 1 } } });
+    const receiptIds = await this.warehouses.receiveApprovedCounterOrder(tx, pickup.locationId,
+      order.items.flatMap(item => item.packages.map(pkg => pkg.id)), pickup.contactName, checked.actorUserId, admin, commandId);
+    const updated = await this.detail(tx, admin, order.id, 'orders.write');
+    if (updated.hubFinalAmountVnd !== estimate || updated.hubIntakeReview !== null) {
+      throw new ConflictException('Không thể chốt cước trực tiếp từ bản khai đã kiểm đếm tại quầy.');
+    }
+    await this.recordOrderUpdate(tx, updated, admin.id, commandId, 'HUB_APPROVED',
+      { receiptIds, counterCheckedByUserId: checked.actorUserId, estimatedAmountVnd: estimate });
+    return hubJson(serializeHubOrder(updated));
+  }
   async confirm(user: Principal, id: string, input: ConfirmHubServiceDto, key?: string) {
     return this.commands.run(user, 'HUB_ORDER_CONFIRM', key, { id, ...input }, async (tx, current) => {
       if (current.role !== 'CUSTOMER') throw new ForbiddenException('Khách hàng cần tự xác nhận dịch vụ trên ứng dụng.');
@@ -412,9 +605,6 @@ export class HubOrdersService {
     }, async (tx, commandId, current) => {
       const order = await this.lock(tx, current, id, input.version);
       if (order.status !== 'DRAFT' || order.reviewStatus !== 'APPROVED') throw new ConflictException('Chỉ xác nhận dịch vụ sau khi yêu cầu được duyệt.');
-      if (order.hubEstimatedAmountVnd != null && input.acceptedEstimatedAmountVnd !== order.hubEstimatedAmountVnd) {
-        throw new ConflictException('Khách cần xác nhận đúng tổng cước dự kiến và phương án kho đã gửi.');
-      }
       if (order.hubEstimatedAmountVnd != null) {
         const ids = order.stops.flatMap(stop => stop.locationId ? [stop.locationId] : []).sort();
         await tx.$queryRaw(Prisma.sql`SELECT id FROM locations WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR SHARE`);
@@ -422,13 +612,22 @@ export class HubOrdersService {
           throw new ConflictException({ code: 'HUB_WAREHOUSE_RECEIVING_CHANGED', message: 'Tình trạng tiếp nhận của kho đã thay đổi. Chờ điều phối viên gửi lại phương án.' });
         }
       }
-      if (input.acceptedProtectionFeeVnd !== Number(order.charges[0]?.amount ?? 0)) throw new ConflictException('Cần chấp nhận đúng phụ phí đã báo.');
-      await this.servicePath(tx, order.stops.find(s => s.type === 'PICKUP')?.locationId ?? null, order.stops.find(s => s.type === 'DELIVERY')?.locationId ?? null, order.hubRelayLocationId, order.branchId);
-      if (order.charges[0]) await tx.orderCharge.update({ where: { id: order.charges[0].id }, data: { status: 'CONFIRMED' } });
-      // Approval and customer acceptance are not proof that any package is in the warehouse.
-      await tx.order.update({ where: { id }, data: { status: 'CONFIRMED', serviceConfirmedAt: new Date(), version: { increment: 1 } } });
+      await this.acceptService(tx, order, input);
       return this.emit(tx, id, current, commandId, 'CONFIRMED');
     });
+  }
+
+  private async acceptService(tx: Prisma.TransactionClient, order: HubOrderRecord, input: ConfirmHubServiceDto,
+    review?: { reviewStatus: 'APPROVED'; reviewedByUserId: string; reviewedAt: Date }) {
+    if (order.hubEstimatedAmountVnd != null && input.acceptedEstimatedAmountVnd !== order.hubEstimatedAmountVnd) {
+      throw new ConflictException('Khách cần xác nhận đúng tổng cước dự kiến và phương án kho đã gửi.');
+    }
+    if (input.acceptedProtectionFeeVnd !== Number(order.charges[0]?.amount ?? 0)) throw new ConflictException('Cần chấp nhận đúng phụ phí đã báo.');
+    await this.servicePath(tx, order.stops.find(s => s.type === 'PICKUP')?.locationId ?? null,
+      order.stops.find(s => s.type === 'DELIVERY')?.locationId ?? null, order.hubRelayLocationId, order.branchId);
+    if (order.charges[0]) await tx.orderCharge.update({ where: { id: order.charges[0].id }, data: { status: 'CONFIRMED' } });
+    await tx.order.update({ where: { id: order.id }, data: { ...review, status: 'CONFIRMED',
+      serviceConfirmedAt: new Date(), version: { increment: 1 } } });
   }
   async tracking(user: Principal, id: string) {
     const read = () => this.prisma.$transaction(async tx => {
@@ -607,7 +806,8 @@ export class HubOrdersService {
       const updated = await tx.order.update({ where: { id }, data: { status: 'CANCELLED', packageDataStatus: 'INTAKE_REVIEW',
         hubIntakeReview: intakeJson({ ...next, state: 'CANCELLED' }), version: { increment: 1 } }, include: hubOrderInclude });
       await this.recordOrderUpdate(tx, updated, current.id, commandId, 'CANCELLED', { reason: 'Khách hủy đơn sau khi kho ghi nhận kiện hư hỏng',
-        sourceDamageCancellation: true, sourceReturnLocationId: quote.locationId, sourceReturnPackageIds: held });
+        sourceDamageCancellation: true, sourceReturnLocationId: quote.locationId, sourceReturnPackageIds: held,
+        ...(warehouseId ? { customerConsentRecordedAtWarehouse: true } : {}) });
       return tx.order.findUniqueOrThrow({ where: { id }, include: hubOrderInclude });
     }
     if (quote.missingIds.length) {
@@ -649,18 +849,35 @@ export class HubOrdersService {
     return updated;
   }
 
-  async resolveIntake(user: Principal, id: string, input: IntakeDecisionDto, key?: string) {
-    return this.commands.run(user, 'HUB_INTAKE_DECISION', key, { id, ...input }, async (tx, current) => {
+  async resolveIntake(user: Principal, id: string, input: IntakeDecisionDto | CounterIntakeDecisionDto, key?: string, locationId?: string) {
+    const kind = locationId ? 'HUB_COUNTER_INTAKE_DECISION' : 'HUB_INTAKE_DECISION';
+    return this.commands.run(user, kind, key, { locationId, id, ...input }, async (tx, current) => {
+      if (locationId) {
+        const source = await requireWarehouseIntakeOperator(tx, current, locationId);
+        const where = { ...this.counterOrderAt(locationId, source.managingBranchId), id,
+          events: { some: { eventType: counterServiceConfirmedEvent } } };
+        if (!('customerAgreed' in input) || input.customerAgreed !== true) throw new BadRequestException('Cần ghi nhận quyết định trực tiếp của khách.');
+        if (!await tx.order.findFirst({ where, select: { id: true } })) throw new NotFoundException('Đơn chưa được xác nhận tại quầy này.');
+        return;
+      }
       if (current.role !== 'CUSTOMER') throw new ForbiddenException('Chỉ khách hàng của đơn được phản hồi.');
       await this.detail(tx, current, id, 'orders.write');
     }, async (tx, commandId, current) => {
       const tripIds = input.decision === 'ACCEPT_REMAINING' || input.decision === 'CANCEL' ? await lockHubCancellation(tx, id) : [];
-      const order = await this.lock(tx, current, id, input.version);
+      const order = locationId
+        ? await this.counterLock(tx, locationId, (await requireWarehouseIntakeOperator(tx, current, locationId)).managingBranchId, id, input.version)
+        : await this.lock(tx, current, id, input.version);
+      const recordDecision = async (eventType: string, payload: Prisma.InputJsonObject = {}) => {
+        if (!locationId) return this.emit(tx, id, current, commandId, eventType, payload);
+        const updated = await tx.order.findUniqueOrThrow({ where: { id }, include: hubOrderInclude });
+        await this.recordOrderUpdate(tx, updated, current.id, commandId, eventType, { ...payload, locationId, customerAgreed: true });
+        return { id, version: updated.version, status: updated.status };
+      };
       if (input.decision === 'ACCEPT_REMAINING' || (input.decision === 'CANCEL' &&
         order.items.some(item => item.packages.some(pkg => pkg.status === 'DAMAGED')))) {
         const updated = await this.applyDamageDecision(tx, order, input.version, tripIds, current, commandId,
-          input.decision, input.acceptedAmountVnd);
-        return hubJson(serializeHubOrder(updated));
+          input.decision, input.acceptedAmountVnd, locationId);
+        return locationId ? { id, version: updated.version, status: updated.status } : hubJson(serializeHubOrder(updated));
       }
       const existingReview = readIntake(order.hubIntakeReview);
       const legacyDamage = !existingReview && input.decision === 'SUPPLEMENT' &&
@@ -682,13 +899,14 @@ export class HubOrdersService {
           throw new ConflictException('Bổ sung chỉ áp dụng khi còn thiếu kiện khai ban đầu và không có kiện dư.');
         }
         await tx.order.update({ where: { id }, data: { hubIntakeReview: intakeJson({ ...review, state: 'AWAITING_SUPPLEMENT', amountVnd: null }), version: { increment: 1 } } });
-        return this.emit(tx, id, current, commandId, 'HUB_INTAKE_SUPPLEMENT_REQUESTED');
+        return recordDecision('HUB_INTAKE_SUPPLEMENT_REQUESTED');
       }
       if (input.decision === 'CANCEL') {
         await tx.package.updateMany({ where: { orderId: id, currentLocationId: null }, data: { status: 'CANCELLED', version: { increment: 1 } } });
         await tx.package.updateMany({ where: { orderId: id, currentLocationId: { not: null } }, data: { status: 'RETURN_HELD', version: { increment: 1 } } });
         await tx.order.update({ where: { id }, data: { status: 'CANCELLED', hubIntakeReview: intakeJson({ ...review, state: 'CANCELLED' }), version: { increment: 1 } } });
-        return this.emit(tx, id, current, commandId, 'CANCELLED', { reason: 'Khách hủy khi đối soát số kiện tại kho nguồn' });
+        return recordDecision('CANCELLED', { reason: 'Khách hủy khi đối soát số kiện tại kho nguồn',
+          ...(locationId ? { sourceReturnLocationId: locationId } : {}) });
       }
       if (review.missingPackageIds.length || packages.some(pkg => !pkg.currentLocationId)) {
         throw new ConflictException({ code: 'HUB_INTAKE_MISSING_PACKAGES', message: 'Đơn còn thiếu kiện. Hãy chờ bổ sung hoặc hủy để tạo đơn mới.' });
@@ -711,7 +929,7 @@ export class HubOrdersService {
         totalPackages: received.length, totalWeightKg: Number(totals.weightG) / 1000, totalVolumeM3: Number(totals.volumeMm3) / 1e9,
         totalAmount: review.amountVnd, hubFinalAmountVnd: review.amountVnd, version: { increment: 1 },
       } });
-      return this.emit(tx, id, current, commandId, 'HUB_INTAKE_ACCEPTED', { originalManifest, amountVnd: review.amountVnd });
+      return recordDecision('HUB_INTAKE_ACCEPTED', { originalManifest, amountVnd: review.amountVnd });
     });
   }
 

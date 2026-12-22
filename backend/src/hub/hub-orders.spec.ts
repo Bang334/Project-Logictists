@@ -20,7 +20,8 @@ function setup() {
     warehouseServiceRoute: { findFirst: jest.fn().mockResolvedValue({ id: 'route' }) }, orderCharge: { update: jest.fn() }, orderEvent: { create: jest.fn() }, package: { updateMany: jest.fn() } };
   const commands = { run: async (...args: Parameters<HubCommandService['run']>) => { await args[4](tx as unknown as Prisma.TransactionClient, args[0]); return args[5](tx as unknown as Prisma.TransactionClient, 'cmd', args[0]); } };
   const outbox = { enqueue: jest.fn() };
-  const service = new HubOrdersService(tx as unknown as PrismaService, commands as HubCommandService, {} as OrdersService, outbox as unknown as OutboxService, {} as MapboxService);
+  const service = new HubOrdersService(tx as unknown as PrismaService, commands as HubCommandService, {} as OrdersService,
+    outbox as unknown as OutboxService, {} as MapboxService, {} as import('./warehouses.service').WarehousesService);
   return { service, tx, order, outbox };
 }
 describe('hub approval and physical readiness are separate', () => {
