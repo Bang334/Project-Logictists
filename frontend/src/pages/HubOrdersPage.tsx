@@ -31,7 +31,8 @@ export default function HubOrdersPage() {
   const stableLoad = useCallback(async () => ready
     ? { ready: true, page: await hubApi.ready(page, pageSize, filters) }
     : { ready: false, page: await hubApi.orders(page, pageSize, filters) }, [page, pageSize, ready, filters]);
-  const resource = useHubResource(stableLoad), mutation = useHubMutation();
+  const [backgroundRevision, setBackgroundRevision] = useState(0);
+  const resource = useHubResource(stableLoad, backgroundRevision), mutation = useHubMutation();
   const currentPage = resource.data?.ready === ready ? resource.data.page : undefined;
   const reload = resource.reload;
   const [editing, setEditing] = useState<HubOrder>(), [detail, setDetail] = useState<HubOrder>();
@@ -69,12 +70,27 @@ export default function HubOrdersPage() {
   }, [currentQuote, reviewForm, reviewing, sourceReplacementId, destinationReplacementId]);
   useEffect(() => {
     const socket = getRealtimeSocket();
-    const refresh = () => reload();
-    const join = () => { if (branchId) socket?.emit('join:branch', branchId); refresh(); };
+    let timer: number | undefined;
+    const refresh = () => {
+      if (timer !== undefined) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        setBackgroundRevision(value => value + 1);
+      }, 500);
+    };
+    const join = () => { if (branchId) socket?.emit('join:branch', branchId); };
+    const reconnect = () => { join(); refresh(); };
     if (socket?.connected) join();
-    socket?.on('connect', join); socket?.on('hub:order-updated', refresh); socket?.on('hub:planning-queue-updated', refresh);
-    return () => { socket?.off('connect', join); socket?.off('hub:order-updated', refresh); socket?.off('hub:planning-queue-updated', refresh); };
-  }, [branchId, reload]);
+    socket?.on('connect', reconnect);
+    socket?.on('hub:order-updated', refresh);
+    socket?.on('hub:planning-queue-updated', refresh);
+    return () => {
+      window.clearTimeout(timer);
+      socket?.off('connect', reconnect);
+      socket?.off('hub:order-updated', refresh);
+      socket?.off('hub:planning-queue-updated', refresh);
+    };
+  }, [branchId]);
   const begin = async (order: HubOrder) => {
     mutation.clearError(); form.resetFields();
     const result = await mutation.run('read-order', { id: order.id }, () => hubApi.order(order.id));

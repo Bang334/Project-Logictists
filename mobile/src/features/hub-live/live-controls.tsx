@@ -19,6 +19,8 @@ export function LiveField({label, value, onChange, secret = false}: {
 
 export function liveError(error: unknown) {
   if (error instanceof HubHttpError) {
+    if (error.status === 404 && error.code === "ASSIGNMENT_NOT_FOUND") return "Phân công không còn khả dụng. Quay lại lịch để xem cập nhật.";
+    if (error.code === "HUB_EXECUTION_SESSION_REQUIRED") return "Cần mở phiên thực hiện trước khi xác nhận tại kho.";
     const reason = proofMessage(error.code);
     if (reason) return reason;
     if (error.code === "READ_TIMEOUT") return "Máy chủ phản hồi quá lâu. Kiểm tra kết nối rồi thử lại.";

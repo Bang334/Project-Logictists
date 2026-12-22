@@ -50,7 +50,7 @@ export type VehicleWithHomeDepot = {
 };
 
 export type VehiclePlanningStart = {
-  source: 'HOME_DEPOT' | 'CONFIRMED_WAREHOUSE';
+  source: 'HOME_DEPOT' | 'CONFIRMED_WAREHOUSE' | 'PLANNED_RETURN';
   locationId: string;
   locationCode: string;
   name: string;

@@ -122,7 +122,7 @@ export function TripReportPanel({ model, canSend, mode }: { mode?: "form" | "his
         </Text>}
         <Action primary label={sending || model.command === "SENDING" ? "Đang gửi…" : "Gửi báo cáo sự cố"}
           disabled={!valid || locked || expired || !canSend()} onPress={() => void send()} />
-      </> : <Text style={ux.meta}>Cần nhận chuyến và mở phiên thực hiện để gửi báo cáo.</Text>}
+      </> : <Text style={ux.meta}>Cần mở phiên thực hiện để gửi báo cáo.</Text>}
       {!!model.error && <Text accessibilityRole="alert" style={ux.body}>{model.error}</Text>}
       {!!model.recorded && !feedback && <Text style={ux.bold}>{model.recorded}</Text>}
       {!!feedback && <Text accessibilityRole="alert" style={ux.body}>{feedback}</Text>}

@@ -2,7 +2,7 @@ import { Test } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { Principal } from '../../src/auth/access';
-import { canReuseHubVehicle } from '../../src/hub/hub-planning';
+import { canPlanDriver, canReuseHubVehicle } from '../../src/hub/hub-planning';
 import { VehiclesService } from '../../src/vehicles/vehicles.service';
 
 describe('Hub vehicle turnaround', () => {
@@ -27,6 +27,16 @@ describe('Hub vehicle turnaround', () => {
   });
   it('keeps the previous no-departure rule when all drivers declined', () => {
     expect(canReuseHubVehicle('B', [{ ...trip, assignments: [{ status: 'REJECTED' }] }], start)).toBe(true);
+  });
+
+  it('requires a unique return matching the on-duty driver’s shift location', () => {
+    const assignment = { trip: { id: 'running', stops: [{ stopType: 'DEPOT_END' as const, latitude: 11, longitude: 106 }] } };
+    const shift = { readyAt: new Date(+start - 86400000), readyLatitude: 11, readyLongitude: 106 };
+    const driver = { status: 'ON_DUTY' as const, assignments: [assignment], shifts: [shift] };
+    expect(canPlanDriver(driver, start)).toBe(true);
+    expect(canPlanDriver({ ...driver, shifts: [{ ...shift, readyLongitude: 105 }] }, start)).toBe(false);
+    expect(canPlanDriver({ ...driver, assignments: [] }, start)).toBe(false);
+    expect(canPlanDriver({ ...driver, assignments: [assignment, assignment] }, start)).toBe(false);
   });
 });
 
@@ -118,6 +128,27 @@ describe('VehiclesService vehicle types', () => {
     });
   });
 
+  it('forecasts the final depot without overwriting current presence or allowing immediate use', async () => {
+    const start = new Date('2099-12-24T06:00:00+07:00');
+    const location = { id: 'end', active: true, type: 'CENTRAL_WAREHOUSE', managingBranchId: 'branch',
+      managingBranch: { active: true }, latitude: 11, longitude: 106 };
+    const trip = { id: 'trip', status: 'IN_PROGRESS', actualStartTime: new Date(),
+      plannedEndTime: new Date(+start - 8 * 3600000), assignments: [{ status: 'ACCEPTED' }],
+      stops: [{ stopType: 'DEPOT_END', locationId: 'end', location }] };
+    const vehicle = { id: 'moving', status: 'ON_TRIP', homeBranchId: 'branch',
+      warehousePresenceLocationId: 'intermediate', trips: [trip],
+      vehicleTypeRecord: { heightCm: 220, widthCm: 200, rearDoorHeightMm: 2100, rearDoorWidthMm: 1900 } };
+    prisma.vehicle.findMany.mockResolvedValue([vehicle]);
+    const available = (at?: Date) => service.getAvailable(admin, 'ALL', true, undefined, undefined, at?.toISOString());
+    expect(await available()).toEqual([]);
+    expect(await available(new Date(+start - 60000))).toEqual([]);
+    expect(await available(start)).toMatchObject([{ warehousePresenceLocationId: 'intermediate', planningDepotLocation: { id: 'end' } }]);
+    location.managingBranchId = 'other';
+    expect(await available(start)).toEqual([]);
+    trip.stops = [];
+    expect(await available(start)).toEqual([]);
+  });
+
   it('keeps eligible hub vehicles when other available vehicles lack a check-in or valid rear doors', async () => {
     const vehicle = {
       id: 'ready', homeBranchId: 'branch', warehousePresenceLocationId: 'depot', warehousePresentSince: new Date(),
@@ -152,7 +183,7 @@ describe('VehiclesService vehicle types', () => {
     const start = '2099-12-23T06:00:00+07:00';
     await service.getAvailable(admin, 'branch', true, undefined, undefined, start);
     expect(prisma.vehicle.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: expect.objectContaining({
-      trips: { none: { OR: [
+      OR: [expect.objectContaining({ trips: { none: { OR: [
         { status: 'IN_PROGRESS' },
         { status: 'DISPATCHED', OR: expect.arrayContaining([
           { plannedEndTime: { gt: new Date(start) } },
@@ -160,7 +191,7 @@ describe('VehiclesService vehicle types', () => {
           { assignments: { some: { status: { notIn: ['REJECTED', 'CANCELLED'] } } },
             plannedEndTime: { gt: new Date('2099-12-22T22:00:00+07:00') } },
         ]) },
-      ] } },
+      ] } } }), expect.objectContaining({ status: 'ON_TRIP' })],
     }) }));
     await expect(service.getAvailable(admin, 'branch', true, undefined, undefined, '2099-12-23')).rejects.toThrow();
     await expect(service.getAvailable(admin, 'branch', true, start, undefined, start)).rejects.toThrow();

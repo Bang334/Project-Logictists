@@ -103,9 +103,9 @@ test("Home separates assignment labels from trip status and preserves loading an
       { ...assignment, id: "c", status: "REJECTED", trip: { ...assignment.trip, status: "COMPLETED" } },
     ] }),
   }} />);
-  expect(screen.getByText("Chờ xác nhận")).toBeTruthy();
-  expect(screen.getByText("Đã nhận chuyến")).toBeTruthy();
-  expect(screen.getByLabelText("Phân công: Đã nhận chuyến")).toBeTruthy();
+  expect(screen.getByText("Chưa có hiệu lực")).toBeTruthy();
+  expect(screen.getByText("Đã phân công")).toBeTruthy();
+  expect(screen.getByLabelText("Phân công: Đã phân công")).toBeTruthy();
   expect(screen.getByText("Đã từ chối")).toBeTruthy();
   expect(screen.getByText("Đang thực hiện")).toBeTruthy();
   expect(screen.getByLabelText("Chuyến: Đang thực hiện")).toBeTruthy();
@@ -125,6 +125,6 @@ test("product Home distinguishes an empty schedule, an unavailable schedule and 
   expect(screen.getByText("Thử tải lại")).toBeTruthy();
   const offer = listSchema.parse({...list,data:[{...assignment,status:"ASSIGNED",trip:{...assignment.trip,status:"DISPATCHED"}}]});
   ui.rerender(<HomeScreen {...props} state={{...state,list:offer}}/>);
-  fireEvent.press(screen.getByText("Xem phân công mới"));
+  fireEvent.press(screen.getByText("Xem chi tiết phân công"));
   expect(props.onOpen).toHaveBeenCalledWith(assignment.id);
 });

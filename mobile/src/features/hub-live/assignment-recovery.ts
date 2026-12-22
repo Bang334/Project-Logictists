@@ -32,6 +32,16 @@ function decode(wire: string, scope: CommandScope): ScopedAssignmentWire {
   return Object.freeze(parsed);
 }
 
+// v27: only reconcile an existing attempted response, never create an assignment decision.
+export async function replayLegacyResponse(scope: CommandScope, row: LiveCommandRow, deps: RecoveryDependencies) {
+  const pending = await deps.store.pending(scope);
+  if (!pending || pending.state !== "SENT_UNCERTAIN" || pending.key !== row.key ||
+      pending.revision !== row.revision || pending.wire !== row.wire || pending.fingerprint !== row.fingerprint) {
+    throw new Error("LIVE_COMMAND_REVIEW_REQUIRED");
+  }
+  return sendLiveAssignment(scope, pending, deps);
+}
+
 export async function sendLiveAssignment(scope: CommandScope, command: ScopedAssignmentWire | LiveCommandRow, dependencies: RecoveryDependencies) {
   const { store, fingerprint, verifyCurrent, request, isCurrent, now } = dependencies;
   const identity = JSON.stringify([scope.authority, scope.ownerId, scope.driverId, scope.tripId, scope.assignmentId]);
@@ -67,7 +77,7 @@ export async function sendLiveAssignment(scope: CommandScope, command: ScopedAss
     } catch (error) {
       if (isCurrent() && error instanceof HubHttpError) {
         if (error.status === 409 && error.code === "VERSION_CONFLICT") await store.settle(scope, row, "CONFLICT", null, now());
-        else if (error.status === 400 || (error.status === 409 && error.code === "IDEMPOTENCY_CONFLICT")) {
+        else if (error.status === 400 || (error.status === 409 && ["IDEMPOTENCY_CONFLICT", "ASSIGNMENT_RESPONSE_DISABLED"].includes(error.code))) {
           await store.settle(scope, row, "REJECTED", null, now());
         }
       }

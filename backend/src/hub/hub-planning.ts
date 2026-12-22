@@ -1,4 +1,5 @@
 import { occupyingAssignment } from '../trips/replacement-driver-schedule';
+import { VEHICLE_HOME_DEPOT_SELECT } from '../trips/vehicle-planning-start';
 import { isHubOrder } from '../orders/hub-order-mode';
 import { ConflictException } from '@nestjs/common';
 import { HubVehicleUseApproval, Prisma } from '@prisma/client';
@@ -49,6 +50,58 @@ function hasBranchConstraint(branch: string | Prisma.StringFilter): boolean {
 
 const turnaroundMs = 8 * 60 * 60 * 1000;
 
+// Forecasts are only for automatic planning. Publication still needs actual check-in.
+function pendingReturn(start: Date): Prisma.TripWhereInput {
+  return {
+    status: 'IN_PROGRESS', actualStartTime: { not: null }, actualEndTime: null,
+    plannedEndTime: { gt: new Date(), lte: new Date(+start - turnaroundMs) },
+    assignments: { some: occupyingAssignment },
+  };
+}
+
+export function planningDriverWhere(start?: Date): Prisma.DriverWhereInput {
+  if (!start || +start <= Date.now()) return { status: 'AVAILABLE' };
+  return {
+    OR: [
+      { status: 'AVAILABLE' },
+      {
+        status: 'ON_DUTY',
+        reservations: { none: { startsAt: { lte: start }, endsAt: { gt: start }, status: { in: ['HELD', 'ACTIVE', 'COMMITTED'] } } },
+        assignments: {
+          some: { ...occupyingAssignment, trip: pendingReturn(start), endTime: { lte: new Date(+start - turnaroundMs) } },
+          none: { ...occupyingAssignment, trip: { status: 'DISPATCHED' } },
+        },
+      },
+    ],
+  };
+}
+
+export function driverReturnDetails(start: Date) {
+  return {
+    assignments: {
+      where: { ...occupyingAssignment, trip: { status: 'IN_PROGRESS' } },
+      select: { trip: { select: { id: true, stops: {
+        orderBy: { sequence: 'desc' }, take: 1, select: { stopType: true, latitude: true, longitude: true },
+      } } } },
+    },
+    shifts: {
+      where: { status: 'ACTIVE', startsAt: { lte: start }, endsAt: { gt: start } },
+      orderBy: { startsAt: 'desc' }, take: 1,
+      select: { readyAt: true, readyLatitude: true, readyLongitude: true },
+    },
+  } satisfies Prisma.DriverInclude;
+}
+
+// A shift recorded before departure cannot place a driver elsewhere at the end of a trip.
+type ReturnDriver = Prisma.DriverGetPayload<{ include: ReturnType<typeof driverReturnDetails> }>;
+export function canPlanDriver(driver: Pick<ReturnDriver, 'assignments' | 'shifts' | 'status'>, start: Date) {
+  if (driver.status !== 'ON_DUTY') return true;
+  const last = driver.assignments[0]?.trip.stops[0];
+  const shift = driver.shifts[0];
+  return driver.assignments.length === 1 && last?.stopType === 'DEPOT_END' &&
+    !!shift?.readyAt && shift.readyAt <= start && shift.readyLatitude === last.latitude && shift.readyLongitude === last.longitude;
+}
+
 export const hubReleaseHistory = {
   where: releasedTrip,
   select: {
@@ -59,6 +112,33 @@ export const hubReleaseHistory = {
 } satisfies Prisma.TripFindManyArgs;
 
 type Release = Prisma.TripGetPayload<{ select: typeof hubReleaseHistory.select }>;
+
+export const planningHistory = {
+  ...hubReleaseHistory,
+  select: {
+    ...hubReleaseHistory.select, id: true,
+    stops: { ...hubReleaseHistory.select.stops, select: {
+      ...hubReleaseHistory.select.stops.select,
+      location: { select: { ...VEHICLE_HOME_DEPOT_SELECT, ...hubVehiclePresenceSelect } },
+    } },
+  },
+} satisfies Prisma.TripFindManyArgs;
+
+type PlanningRelease = Prisma.TripGetPayload<{ select: typeof planningHistory.select }>;
+
+export function planningDeparture<T extends DepartureLocation>(vehicle: DepartureVehicle & { status: string; warehousePresenceLocation?: T | null }, trips: PlanningRelease[], start?: Date) {
+  if (vehicle.status !== 'ON_TRIP') {
+    return canReuseHubVehicle(vehicle.warehousePresenceLocationId, trips, start) ? hubVehicleDeparture<T>(vehicle) : null;
+  }
+  const [trip] = trips;
+  const last = trip?.stops[0];
+  const location = last?.location;
+  if (!start || trips.length !== 1 || trip.status !== 'IN_PROGRESS' || !trip.actualStartTime ||
+      trip.plannedEndTime.getTime() <= Date.now() || +start - +trip.plannedEndTime < turnaroundMs ||
+      last?.stopType !== 'DEPOT_END' || !location?.active || !location.managingBranch?.active ||
+      location.type !== 'CENTRAL_WAREHOUSE' || location.managingBranchId !== vehicle.homeBranchId) return null;
+  return { location, branchId: vehicle.homeBranchId, since: trip.plannedEndTime };
+}
 
 // The departure must match the previous route's final depot, not just a stop along the way.
 export function canReuseHubVehicle(
@@ -91,7 +171,7 @@ export function blockingHubTrip(start?: Date): Prisma.TripWhereInput {
 
 export function hubPlanningVehicleWhere(branch: string | Prisma.StringFilter, start?: Date): Prisma.VehicleWhereInput {
   const constrained = hasBranchConstraint(branch);
-  return {
+  const available: Prisma.VehicleWhereInput = {
     status: 'AVAILABLE', trips: { none: blockingHubTrip(start) },
     warehousePresentSince: { not: null },
     warehousePresenceLocation: constrained ? { ...hubDepartureLocation, managingBranchId: branch } : { ...hubDepartureLocation },
@@ -99,6 +179,16 @@ export function hubPlanningVehicleWhere(branch: string | Prisma.StringFilter, st
     ...(constrained
       ? { OR: [{ homeBranchId: branch }, { hubUseApprovals: { some: { recipientBranchId: branch, tripId: null } } }] }
       : { homeBranch: { active: true } }),
+  };
+  if (!start || +start <= Date.now()) return available;
+  const instant = { startsAt: { lte: start }, OR: [{ endsAt: null }, { endsAt: { gt: start } }] };
+  return {
+    OR: [available, {
+      reservations: { none: { status: { in: ['HELD', 'ACTIVE', 'COMMITTED'] }, startsAt: { lte: start }, endsAt: { gt: start } } },
+      unavailability: { none: { status: 'ACTIVE', ...instant } },
+      status: 'ON_TRIP', homeBranchId: branch, homeBranch: { active: true },
+      trips: { some: pendingReturn(start) },
+    }],
   };
 }
 

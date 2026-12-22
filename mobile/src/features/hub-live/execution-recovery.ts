@@ -65,7 +65,7 @@ export async function sendLiveExecution(scope: CommandScope, command: ExecutionW
     try { receipt = await deps.request(wire); }
     catch (error) {
       if (deps.isCurrent() && error instanceof HubHttpError) {
-        if (error.status === 409) await deps.store.settle(scope, row, "CONFLICT", null, deps.now());
+        if (error.status === 409 || (wire.kind === "START" && error.status === 404 && error.code === "ASSIGNMENT_NOT_FOUND")) await deps.store.settle(scope, row, "CONFLICT", null, deps.now());
         else if (error.status === 400) await deps.store.settle(scope, row, "REJECTED", null, deps.now());
       }
       throw error;

@@ -36,22 +36,26 @@ test("live auth errors stay in Hub mode and do not load a fixture repository", a
   expect(selectFixtureMode(true, "1", undefined, "1")).toBe("CONFLICT");
 });
 
-test("driver opens assignment detail and surfaces the Explicit Start 501 without enabling warehouse actions", async () => {
+test.each([date, null])("driver opens assignment with respondedAt=%s without sending a decision", async respondedAt => {
+  const current = { ...assignment, respondedAt };
   const requests = jest.fn(async (url: string) => {
     const path = new URL(url).pathname;
     if (path === "/auth/login") return result(verified);
     if (path === "/auth/profile") return result({ ...verified.user, fullName: driver.fullName });
     if (path.endsWith("/explicit-start")) return result({ code: "TRACKING_SESSION_STORAGE_REQUIRED" }, 501);
     if (path.endsWith("/package-incidents")) return result([]);
-    if (path.endsWith("/assignments")) return result({ driver, items: [{ trip, assignment }], nextOffset: null });
-    if (path.endsWith("/assignments/trip")) return result({ driver, trip, assignment, stops: [],
+    if (path.endsWith("/assignments")) return result({ driver, items: [{ trip, assignment: current }], nextOffset: null });
+    if (path.endsWith("/assignments/trip")) return result({ driver, trip, assignment: current, stops: [],
       tracking: { availability: "BLOCKED_BY_SCHEMA", session: null } });
     throw new Error("Unexpected route " + path);
   });
   const ui = render(<HubLiveRoot transport={createHubTransport("http://127.0.0.1:4005", requests as unknown as typeof fetch)} />);
   login(ui);
   fireEvent.press(await ui.findByText("Mở QA-TRIP"));
-  expect(await ui.findByText("Đã nhận, chưa Start")).toBeTruthy();
+  expect(await ui.findByText("Đã phân công, chưa mở phiên")).toBeTruthy();
+  expect(ui.queryByText("Nhận chuyến")).toBeNull();
+  expect(ui.queryByText("Từ chối chuyến")).toBeNull();
+  expect(requests.mock.calls.some(([url]) => /\/(response|accept|explicit-start)$/.test(url))).toBe(false);
   fireEvent.press(ui.getByText("Bắt đầu phiên thực hiện"));
   expect(await ui.findByText("Máy chủ chưa lưu được phiên thực hiện. GPS chưa được bật.")).toBeTruthy();
   expect(ui.queryByText("Xe đã rời kho nguồn")).toBeNull();

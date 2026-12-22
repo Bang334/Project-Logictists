@@ -15,7 +15,7 @@ import { driverArrivalEvidence, assertArrivalShift, assertDriverArrivalCurrent, 
 import { assertDispatchableOrder, newDispatchOrderWhere, withoutOutstandingPackageTasks } from '../orders/order-contract';
 import { driverWithHubAccount, planningOrderScope } from '../auth/access';
 import { excludedSourcePackages } from '../hub/source-intake-damage';
-import { assertLoadedHubPlanningOrders, assertHubPlanningOrders, assertHubVehicleAtDepot, bindHubVehicleUse, blockingHubTrip, confirmedVehiclePresence, hasHubDoorMeasurements, hubPlanningVehicleWhere, hubReleaseHistory, canReuseHubVehicle, hubVehicleDeparture, hubVehicleGeometry, hubVehiclePresenceSelect, matchingHubVehicleApproval, requireHubVehicleUse, vehicleWithoutReleasedHubTrip } from '../hub/hub-planning';
+import { assertLoadedHubPlanningOrders, assertHubPlanningOrders, assertHubVehicleAtDepot, bindHubVehicleUse, blockingHubTrip, confirmedVehiclePresence, hasHubDoorMeasurements, hubPlanningVehicleWhere, hubReleaseHistory, canReuseHubVehicle, planningDeparture, planningHistory, planningDriverWhere, canPlanDriver, driverReturnDetails, hubVehicleGeometry, hubVehiclePresenceSelect, matchingHubVehicleApproval, requireHubVehicleUse, vehicleWithoutReleasedHubTrip } from '../hub/hub-planning';
 import { prioritizeEquivalentHubPlans, prioritizeHubVehiclesAtWarehouse } from './hub-vehicle-priority';
 import { recoveryOrdersReady, recoveryPackageReady, relayEndpoint, relayOrdersReady, relayPackageReady } from '../hub/hub-relay';
 import { isFloorRotationLocked } from '../orders/package-orientations';
@@ -2630,7 +2630,7 @@ export class TripsService {
           homeDepotLocationId: { not: null },
         },
         include: {
-          trips: hubReleaseHistory,
+          trips: planningHistory,
           homeBranch: true,
           homeDepotLocation: { select: VEHICLE_HOME_DEPOT_SELECT },
           endDepotLocation: { select: VEHICLE_HOME_DEPOT_SELECT },
@@ -2643,12 +2643,13 @@ export class TripsService {
       this.prisma.driver.findMany({
         where: {
           homeBranchId: branchScope,
-          status: 'AVAILABLE',
-          licenseExpiry: { gte: minimumLicenseDate(new Date()) },
+          AND: [planningDriverWhere(hubMode ? replacementFrom : undefined)],
+          licenseExpiry: { gte: minimumLicenseDate(hubMode ? replacementFrom : new Date()) },
           ...(hubMode ? { OR: (companyWide ? companyBranches.map(branch => branch.id) : [branchId]).map(driverWithHubAccount) } : {}),
           ...(demoCrewTag ? { employee: { departmentName: demoCrewTag } } : {}),
         },
         include: {
+          ...driverReturnDetails(replacementFrom),
           homeLocation: {
             select: {
               id: true,
@@ -2694,9 +2695,13 @@ export class TripsService {
         : Promise.resolve([] as Array<LocationConstraintSource & { latitude: number; longitude: number; name?: string | null; address?: string | null }>),
     ]);
 
+    const changingTrips = new Set(activeSuffixes.plans.map(plan => plan.tripId));
+    const forecastReturns = hubMode ? availableVehicles.flatMap(v =>
+      v.status === 'ON_TRIP' && planningDeparture(v, v.trips, replacementFrom) ? v.trips.map(t => t.id) : []) : [];
     const lockedTrips = replacementTrips.length ? await this.prisma.trip.findMany({
       where: {
         AND: [blockingHubTrip(hubMode ? replacementFrom : undefined)],
+        ...(forecastReturns.length ? { NOT: { status: 'IN_PROGRESS', id: { in: forecastReturns } } } : {}),
         OR: [
           { vehicleId: { in: availableVehicles.map(vehicle => vehicle.id) } },
           { assignments: { some: { driverId: { in: availableDrivers.map(driver => driver.id) }, ...occupyingAssignment } } },
@@ -2707,8 +2712,11 @@ export class TripsService {
     const lockedVehicles = new Set(lockedTrips.map(trip => trip.vehicleId));
     const lockedDrivers = new Set(lockedTrips.flatMap(trip => trip.assignments.map(assignment => assignment.driverId)));
     const vehicles = availableVehicles.filter(vehicle => !lockedVehicles.has(vehicle.id) &&
-      (!hubMode || canReuseHubVehicle(vehicle.warehousePresenceLocationId, vehicle.trips ?? [], replacementFrom)));
-    const drivers = availableDrivers.filter(driver => !lockedDrivers.has(driver.id));
+      (!hubMode || (!vehicle.trips?.some(t => changingTrips.has(t.id)) &&
+        planningDeparture(vehicle, vehicle.trips ?? [], replacementFrom))));
+    const drivers = availableDrivers.filter(driver => !lockedDrivers.has(driver.id) &&
+      (!hubMode || (canPlanDriver(driver, replacementFrom) &&
+        !driver.assignments?.some(a => changingTrips.has(a.trip.id)))));
     const warehouseIds = new Set(activeWarehouses.map(warehouse => warehouse.id));
     let readyOrders = candidateOrders.map(order => {
       if (!replacementOrderIds.has(order.id)) return order;
@@ -2787,13 +2795,13 @@ export class TripsService {
     let invalidDoorCount = 0;
     const eligibleVehicles = vehicles.flatMap(vehicle => {
       if (!hubMode) return [{ ...vehicle, operatingBranchId: vehicle.homeBranchId, planningStart: resolveVehiclePlanningStart(vehicle) }];
-      const departure = hubVehicleDeparture(vehicle);
+      const departure = planningDeparture(vehicle, vehicle.trips ?? [], replacementFrom);
       if (!departure || (departure.branchId !== vehicle.homeBranchId && !matchingHubVehicleApproval(vehicle, vehicle.hubUseApprovals))) return [];
       if (!hasHubDoorMeasurements(vehicle.vehicleTypeRecord)) {
         invalidDoorCount += 1;
         return [];
       }
-      return [{ ...vehicle, operatingBranchId: departure.branchId, planningStart: warehousePlanningStart(departure.location, 'CONFIRMED_WAREHOUSE') }];
+      return [{ ...vehicle, operatingBranchId: departure.branchId, planningStart: warehousePlanningStart(departure.location, vehicle.status === 'ON_TRIP' ? 'PLANNED_RETURN' : 'CONFIRMED_WAREHOUSE') }];
     });
     if (!eligibleVehicles.length) {
       if (invalidDoorCount) {

@@ -1,14 +1,15 @@
+import { assignmentStatusLabel } from "../../driver-readonly/model";
 import { evidenceTargets } from "../driver-v2/evidence-choices";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text } from "react-native";
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
 import { ShopButton, ShopCard, styles } from "../shop/shop-ui";
-import { assignmentWire, createDriverHubAdapter, driverLifecycle, type LiveExecution } from "./driver-adapter";
-import { LiveField, LivePage, QueryState, useLiveQuery, useOnlineCommand } from "./live-controls";
+import { createDriverHubAdapter, driverLifecycle, type LiveExecution } from "./driver-adapter";
+import { LivePage, QueryState, useLiveQuery, useOnlineCommand } from "./live-controls";
 import { HubHttpError, type HubSession, type HubTransport } from "./transport";
 
 import type { CommandScope, LiveCommandRow } from "./command-journal";
-import { sendLiveAssignment } from "./assignment-recovery";
+import { replayLegacyResponse } from "./assignment-recovery";
 import { LiveGps } from "./live-gps";
 import { LiveEvidence } from "./live-evidence";
 
@@ -33,7 +34,7 @@ export function LiveDriver({transport, session, onError, account, isCurrent}: Li
       {!data.items.length && <Text>Không có phân công trong trang này.</Text>}
       {data.items.map(({trip, assignment}) => <ShopCard key={trip.id}>
         <Text style={styles.heading}>{trip.tripNumber}</Text>
-        <Text>{view === "SCHEDULE" ? new Date(trip.plannedStartTime).toLocaleString("vi-VN") : assignment.status}</Text>
+        <Text>{view === "SCHEDULE" ? new Date(trip.plannedStartTime).toLocaleString("vi-VN") : assignmentStatusLabel(assignment.status)}</Text>
         <ShopButton label={"Mở " + trip.tripNumber} onPress={() => select({ tripId: trip.id, driverId: data.driver.id })} />
       </ShopCard>)}
       {offset > 0 && <ShopButton label="Trang trước" onPress={() => setOffset(Math.max(0, offset - 25))} />}
@@ -49,7 +50,7 @@ function confirmedCompletion(detail: Detail) {
 }
 
 const labels: Record<ReturnType<typeof driverLifecycle>, string> = {
-  AWAITING_ASSIGNMENT_RESPONSE: "Chờ phản hồi phân công", ACCEPTED_NOT_STARTED: "Đã nhận, chưa Start",
+  AWAITING_ASSIGNMENT_RESPONSE: "Phân công chưa có hiệu lực", ACCEPTED_NOT_STARTED: "Đã phân công, chưa mở phiên",
   AWAITING_WAREHOUSE_DEPART: "Chờ kho xác nhận rời", IN_PROGRESS: "Xe đã rời kho nguồn",
   AWAITING_WAREHOUSE_ACCEPTANCE: "Chờ kho xác nhận bàn giao", FINISH_PENDING: "Chờ xác nhận hoàn thành",
   COMPLETE_CONFIRMED: "Đã xác nhận hoàn thành", CANCELLED: "Đã hủy",
@@ -74,11 +75,11 @@ export function LiveAssignment({api, transport, session, tripId, driverId, onErr
     return (await (await liveCommandStore()).pending(scope)) ?? null;
   }, [scope]), onError);
   const action = useOnlineCommand(onError, () => { query.refresh(); recovery.refresh(); });
-  async function send(command: ReturnType<typeof assignmentWire> | LiveCommandRow) {
+  async function send(command: LiveCommandRow) {
     if (!scope) throw new Error("WRONG_LIVE_COMMAND_SCOPE");
     const { liveCommandStore } = await import("./native-command-journal");
     try {
-      return await sendLiveAssignment(scope, command, {
+      return await replayLegacyResponse(scope, command, {
         store: await liveCommandStore(),
         fingerprint: bytes => digestStringAsync(CryptoDigestAlgorithm.SHA256, bytes),
         async verifyCurrent(current) {
@@ -93,7 +94,6 @@ export function LiveAssignment({api, transport, session, tripId, driverId, onErr
       });
     } finally { if (isCurrent(session)) recovery.refresh(); }
   }
-  const [reason, setReason] = useState("");
   const [starting, setStarting] = useState(false);
   const [startNotice, setStartNotice] = useState<string>();
   const [renewed, setRenewed] = useState<LiveExecution>();
@@ -120,14 +120,8 @@ export function LiveAssignment({api, transport, session, tripId, driverId, onErr
       if (failure instanceof HubHttpError && failure.status >= 400 && failure.status < 500 && ![408, 429].includes(failure.status)) {
         startRequest.current = null;
       }
-      if (failure instanceof HubHttpError && failure.status === 409) query.refresh();
+      if (failure instanceof HubHttpError && [404,409].includes(failure.status)) query.refresh();
     } finally { setStarting(false); }
-  }
-  function respond(detail: Detail, decision: "ACCEPT" | "REJECT") {
-    const wire = assignmentWire({ ownerId: session.user.id, driverId, tripId, assignmentId: detail.assignment.id,
-      expectedAssignmentVersion: detail.assignment.version, expectedTripVersion: detail.trip.version,
-      decision, key: randomUUID(), ...(decision === "REJECT" ? {reason: reason.trim()} : {}) });
-    action.start({ key: wire.key, send: () => send(wire) });
   }
   return <LivePage title="Chi tiết phân công">
     <ShopButton label="Về danh sách" disabled={action.state.phase === "SENDING" || finishAction.state.phase === "SENDING" || starting} onPress={onBack} />
@@ -135,7 +129,7 @@ export function LiveAssignment({api, transport, session, tripId, driverId, onErr
     {action.conflicts.map(key => <Text key={key} style={styles.meta}>Mã thao tác cần đối soát {key}</Text>)}
     {action.state.phase === "UNCERTAIN" && <ShopButton label="Thử lại cùng thao tác" onPress={action.retry} />}
     {recovery.error && <Text accessibilityRole="alert">Không đọc được nhật ký thao tác Hub trên thiết bị.</Text>}
-    {recovery.data && !action.locked && <ShopButton label="Đối soát và gửi lại thao tác gốc"
+    {recovery.data?.state === "SENT_UNCERTAIN" && !action.locked && <ShopButton label="Kiểm tra kết quả phản hồi cũ"
       onPress={() => { const row = recovery.data; if (row) action.start({ key: row.key, send: () => send(row) }); }} />}
     {startNotice && <Text accessibilityRole="alert">{startNotice}</Text>}
     {finishAction.state.phase !== "CONFIRMED" && finishAction.state.message && <Text accessibilityRole="alert">{finishAction.state.message}</Text>}
@@ -146,8 +140,7 @@ export function LiveAssignment({api, transport, session, tripId, driverId, onErr
       const targets = evidenceTargets(detail, permissions.error ? undefined : permissions.data ?? undefined);
       const target = targets.find(row => row.taskId === pickedTask);
       return <>
-      <Board detail={detail} locked={action.locked || starting || recovery.loading || Boolean(recovery.data || recovery.error)} reason={reason}
-        onReason={setReason} onRespond={decision => respond(detail, decision)} onStart={() => void start(detail)} startLocked={action.locked || starting} />
+      <Board detail={detail} onStart={() => void start(detail)} startLocked={action.locked || starting} />
       {lease && !finishAction.locked && <>
         <LiveGps key={lease.id} api={api} authority={transport.authority} session={session} execution={lease}
           assignmentVersion={detail.assignment.version} isCurrent={isCurrent} onError={onError} onExpired={query.refresh} onRenew={setRenewed} />
@@ -175,8 +168,8 @@ export function LiveAssignment({api, transport, session, tripId, driverId, onErr
   </LivePage>;
 }
 
-function Board({detail, locked, reason, onReason, onRespond, onStart, startLocked}: {
-  detail: Detail; locked: boolean; startLocked: boolean; reason: string; onReason(value: string): void; onRespond(decision: "ACCEPT" | "REJECT"): void; onStart(): void;
+function Board({detail, onStart, startLocked}: {
+  detail: Detail; startLocked: boolean; onStart(): void;
 }) {
   const { trip, assignment, stops } = detail;
   const pending = stops.some(stop => stop.tasks.some(task => {
@@ -195,11 +188,6 @@ function Board({detail, locked, reason, onReason, onRespond, onStart, startLocke
         : labels[state]
     }</Text>
       <Text>Phiên bản chuyến {trip.version} · Phân công {assignment.version}</Text>
-      {assignment.status === "ASSIGNED" && trip.status === "DISPATCHED" && <>
-        <ShopButton label="Nhận chuyến" disabled={locked} primary onPress={() => onRespond("ACCEPT")} />
-        {!locked && <LiveField label="Lý do từ chối" value={reason} onChange={onReason} />}
-        <ShopButton label="Từ chối chuyến" disabled={locked || !reason.trim() || reason.trim().length > 1000} onPress={() => onRespond("REJECT")} />
-      </>}
       {assignment.status === "ACCEPTED" && ["DISPATCHED", "IN_PROGRESS"].includes(trip.status) && !detail.tracking &&
         <ShopButton label="Bắt đầu phiên thực hiện" disabled={startLocked} onPress={onStart} />}
     </ShopCard>

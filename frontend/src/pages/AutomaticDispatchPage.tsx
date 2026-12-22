@@ -112,6 +112,7 @@ import {
   saveLastSelectedBranch,
 } from '../utils/autoDispatchStorage';
 import { buildDriverSchedule } from '../utils/driverSchedule';
+import RouteOrderSearch from '../components/RouteOrderSearch';
 import { getDriverLicenseMeta } from '../utils/driverLicense';
 import { buildRouteStopLabels } from '../utils/routeStopLabels';
 import { summarizeDriverActivity } from '../utils/dispatchDriverActivity';
@@ -135,6 +136,10 @@ const planningInstant = (clock: dayjs.Dayjs, zone: string) =>
 const { Text } = Typography;
 const currency = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' });
 const getRouteKey = (route: OptimizedRouteUI) => route.route_id;
+async function lookupSavedOrder(code: string) {
+  const page = await ordersApi.list({ search: code, page: 1, pageSize: 50 });
+  return page.items.find(order => order.orderNumber.toUpperCase() === code)?.id;
+}
 const getStopAction = (stop: OptimizedRouteUI['stops'][number]) => {
   if (stop.hub_location_id) {
     return stop.stop_type === 'PICKUP'
@@ -1387,6 +1392,10 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   ]);
 
   const splitStopLookup = useMemo(() => indexSplitStopsByRouteStop(splitOrders), [splitOrders]);
+  const routeOrderCodes = useMemo(() => {
+    const orders = pageMode === 'DEMO' ? demoPreviewResources?.orders ?? [] : availableOrders;
+    return new Map(orders.map(order => [order.id, order.orderNumber]));
+  }, [availableOrders, demoPreviewResources, pageMode]);
 
   const selectedStopLabels = useMemo(
     () => currentActiveRoute ? buildRouteStopLabels(currentActiveRoute.stops) : [],
@@ -3871,6 +3880,16 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   document.getElementById('map-card-section');
                 targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
               }}
+            />
+          )}
+          {result.routes.length > 0 && (
+            <RouteOrderSearch
+              key={optimization?.id}
+              routes={result.routes}
+              codes={routeOrderCodes}
+              lookup={pageMode === 'BRANCH' ? lookupSavedOrder : undefined}
+              pending={[...result.unassigned_orders, ...result.rolling_dispatch?.deferredOrders ?? []].map(order => order.order_number)}
+              onSelect={selectMapRoute}
             />
           )}
           {result.routes.length > 0 && <Row gutter={[16, 16]} align="stretch" className="automatic-dispatch-pair-row" style={{ marginBottom: 16 }}>
