@@ -14,6 +14,9 @@ test("only advise for a verified leg, reset when principal changes",()=>{
   const a = {sequence:1,status:"COMPLETED",locationId:"a",arrivedAt:ago(900),departedAt:ago(700)};
   const b = {sequence:2,status:"PENDING",locationId:"b",arrivedAt:null,departedAt:null};
   expect(betweenHubs([b,a],ago(60))).toBe(now-60000);
+  expect(betweenHubs([a,b],null,ago(850))).toBe(now-700000);
+  expect(betweenHubs([a,b],ago(60),ago(850))).toBe(now-60000);
+  expect(betweenHubs([{...a,departedAt:null},b],null,ago(850))).toBeUndefined();
   expect(betweenHubs([a,{...b,arrivedAt:ago(1)}],ago(800))).toBeUndefined();
   expect(betweenHubs([a,{...b,locationId:"a"}],ago(800))).toBeUndefined();
 });

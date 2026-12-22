@@ -8,7 +8,7 @@ type Stop = {
 type Snapshot = {
   stops: readonly Stop[];
   trip: { status: string; actualStartTime: string | null; plannedStartTime: string };
-  assignment: { status: string };
+  assignment: { status: string; respondedAt?: string | null };
   readiness?: import("../hub-live/visit-readiness").Readiness;
   tracking: unknown;
 };
@@ -63,7 +63,9 @@ export function operationalTask({ stops, trip, assignment, tracking, readiness }
     return { ...base, phase, actor, missing };
   }
   if (closed) return state("CLOSED", "SERVER", "Chuyến đã kết thúc");
-  if (assignment.status !== "ACCEPTED") return state("ASSIGNMENT", "DRIVER", "Chưa nhận phân công");
+  if (assignment.status !== "ACCEPTED") return state("ASSIGNMENT", "SERVER", "Phân công chưa có hiệu lực");
+  if (assignment.respondedAt === null && !tracking && readiness?.action)
+    return state("NO_SESSION", "DRIVER", "Mở phiên thực hiện trước khi xác nhận tại kho");
   if (readiness) {
     if (readiness.canFinish) return state("FINISH_CHECK", "DRIVER", "Có thể hoàn thành chuyến");
     if (readiness.action === "arrive") return state("ARRIVE", "DRIVER", readiness.visit?.isFinal ? "Xác nhận đã đến điểm kết thúc" : "Xác nhận đến kho");

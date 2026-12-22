@@ -162,11 +162,12 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
     </ScrollView>
   </View>;
   const accepted = detail.assignment.status === "ACCEPTED";
-  const startable = !lease && accepted && access && ["DISPATCHED", "IN_PROGRESS"].includes(detail.trip.status);
+  const needsSession = detail.assignment.respondedAt === null && !lease;
+  const startable = !query.error && !lease && accepted && access && ["DISPATCHED", "IN_PROGRESS"].includes(detail.trip.status);
   const verified = completed(detail);
   async function milestone(owner: HubSession, current: Detail) {
     const gate = current.readiness;
-    if (!scope || !focused || !gate?.action || !gate.visit || inFlight.current || !isCurrent(owner)) return;
+    if (!scope || !focused || needsSession || !gate?.action || !gate.visit || inFlight.current || !isCurrent(owner)) return;
     inFlight.current = true;
     setVisiting(true);
     setNotice("");
@@ -180,7 +181,7 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
       if (!mountedFocus.current || !isCurrent(owner) || user !== owner || AppState.currentState !== "active") return;
       if (latest.assignment.id !== scope.assignmentId || latest.assignment.driverId !== scope.driverId ||
           latest.assignment.status !== "ACCEPTED" || latest.assignment.version !== current.assignment.version ||
-          latest.trip.version !== current.trip.version || latest.readiness?.action !== gate.action ||
+          (latest.assignment.respondedAt === null && !latest.tracking) || latest.trip.version !== current.trip.version || latest.readiness?.action !== gate.action ||
           JSON.stringify(latest.readiness.visit) !== JSON.stringify(gate.visit))
         throw new HubHttpError(409,"VERSION_CONFLICT");
       await adapter.visit(owner, tripId, latest.trip.version, latest.readiness, key);
@@ -236,7 +237,7 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
       if (isCurrent(owner)) {
         onError(error);
         setFeedback({ kind, message: liveError(error) });
-        if (error instanceof HubHttpError && error.status === 409) refresh();
+        if (error instanceof HubHttpError && (error.status === 409 || error.status === 404)) refresh();
       }
     } finally {
       inFlight.current = false;
@@ -257,7 +258,8 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
   const warehouses = [...new Map(targets.map(t => [t.warehouse, t.address]))];
   const canUseLease = access && accepted && ["IN_PROGRESS","DISPATCHED"].includes(detail.trip.status) && lease && busy !== "FINISH" && !pendingFinish;
   const leg = accepted && access && !detail.assignment.actualEndTime && detail.trip.status === "IN_PROGRESS" &&
-    !detail.gpsHealth?.disabled && !verified && !pendingFinish ? betweenHubs(detail.stops, detail.assignment.respondedAt) : undefined;
+    !detail.gpsHealth?.disabled && !verified && !pendingFinish
+    ? betweenHubs(detail.stops, detail.assignment.respondedAt, detail.assignment.offeredAt) : undefined;
   const warning = leg && !query.error ? detail.gpsHealth?.message : undefined;
   const candidate = tripReports ?? liveReports;
   const reports = candidate && access && accepted && candidate.ownerId === session.user.id &&
@@ -286,12 +288,12 @@ function ExecutionContent({ tripReports, tripId, read, adapter, authority, isCur
       {verified ? <Text style={styles.body}>Máy chủ đã xác nhận hoàn thành chuyến.</Text> : <CurrentWork op={operation} />}
       {query.error && <ScreenMessage message={query.error} />}
       {notice && <Text accessibilityLiveRegion="polite" style={ux.meta}>{notice}</Text>}
-      {enabled && ["DISPATCHED","IN_PROGRESS"].includes(detail.trip.status) && detail.readiness?.action && !verified && <Action primary label={operation.missing}
+      {enabled && ["DISPATCHED","IN_PROGRESS"].includes(detail.trip.status) && !needsSession && detail.readiness?.action && !verified && <Action primary label={operation.missing}
         onPress={() => void milestone(session, detail)} />}
       {access && journal.error && <><ScreenMessage message="Chưa đọc được nhật ký thao tác trên thiết bị." />
         <Action label="Thử đọc lại nhật ký" onPress={journal.refresh} /></>}
-      {startable && !visiting && !canFinish && journal.data && !journal.data.START && !journal.data.FINISH && <Action label="Mở phiên thực hiện mới"
-        onPress={() => void execute("START", session, detail, false)} disabled={Boolean(busy)} primary={!detail.readiness?.action && !suggest} />}
+      {startable && !visiting && !canFinish && journal.data && !journal.data.START && !journal.data.FINISH && <Action label={needsSession && detail.trip.status === "DISPATCHED" ? "Mở phiên thực hiện" : "Mở phiên thực hiện mới"}
+        onPress={() => void execute("START", session, detail, false)} disabled={Boolean(busy)} primary={needsSession || (!detail.readiness?.action && !suggest)} />}
       {feedback?.kind === "START" && <ScreenMessage message={feedback.message} />}
       {feedback?.kind === "FINISH" && <ScreenMessage message={feedback.message} />}
       {!!suggest && <Action label={"Xem hướng dẫn điểm " + guide?.sequence} primary={!detail.readiness?.action && !canFinish} onPress={() => onPlan?.(guide?.sequence)} />}

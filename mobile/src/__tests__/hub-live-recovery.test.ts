@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { sendLiveAssignment } from "../features/hub-live/assignment-recovery";
+import { sendLiveAssignment, replayLegacyResponse } from "../features/hub-live/assignment-recovery";
 import { executionWire, sendLiveExecution } from "../features/hub-live/execution-recovery";
 import { openLiveCommandStore } from "../features/hub-live/command-journal";
 import { assignmentWire } from "../features/hub-live/driver-adapter";
@@ -156,4 +156,36 @@ test("revoked ownership and stale versions cannot send a new Finish or change th
     .rejects.toMatchObject({ code: "VERSION_CONFLICT" });
   expect(request).not.toHaveBeenCalled();
   expect(database.prepare("SELECT state, body FROM hub_live_finish").get()).toEqual({ state: "CONFLICT", body: command.body });
+});
+
+test("disabled legacy response settles the exact uncertain entry without manufacturing an ACK", async () => {
+  const store = await openLiveCommandStore(connection());
+  const row = await store.persist(scope, wire, await fingerprint(JSON.stringify(wire)), 1);
+  const sent = await store.begin(scope, row, 2);
+  const request = jest.fn(async () => { throw new HubHttpError(409,"ASSIGNMENT_RESPONSE_DISABLED"); });
+  await expect(replayLegacyResponse(scope, sent, { store, fingerprint, verifyCurrent:async()=>versions,
+    request, isCurrent:()=>true, now:()=>3 })).rejects.toMatchObject({status:409});
+  expect(request).toHaveBeenCalledWith(wire);
+  expect(database.prepare("SELECT state,receipt FROM hub_live_command").get()).toMatchObject({state:"REJECTED",receipt:null});
+});
+
+test.each(["ASSIGNMENT_NOT_FOUND","HUB_HTTP_ERROR"])("Start race with reassignment: %s", async code => {
+  const store = await openLiveCommandStore(connection(),"START");
+  const authBinding = await fingerprint("test");
+  const command = executionWire(scope,{...versions,kind:"START",key:"execution-race-00001",authBinding,executionId:null});
+  await expect(sendLiveExecution(scope,command,{ store,kind:"START",authBinding,fingerprint,
+    verifyCurrent:async()=>versions,request:async()=>{throw new HubHttpError(404,code);},
+    isCurrent:()=>true,now:()=>4 })).rejects.toMatchObject({code});
+  expect(database.prepare("SELECT state,receipt FROM hub_live_start").get()).toMatchObject({
+    state:code==="ASSIGNMENT_NOT_FOUND"?"CONFLICT":"SENT_UNCERTAIN",receipt:null});
+});
+
+test("v27 cannot replay an unattempted legacy decision even when both versions still match", async () => {
+  const store = await openLiveCommandStore(connection());
+  const row = await store.persist(scope, wire, await fingerprint(JSON.stringify(wire)), 1);
+  const request = jest.fn();
+  await expect(replayLegacyResponse(scope, row, { store, fingerprint, verifyCurrent:async()=>versions,
+    request, isCurrent:()=>true, now:()=>2 })).rejects.toThrow("LIVE_COMMAND_REVIEW_REQUIRED");
+  expect(request).not.toHaveBeenCalled();
+  expect(await store.pending(scope)).toMatchObject({state:"NEVER_SENT", attempts:0});
 });

@@ -2,7 +2,8 @@ import type { Permission } from "../driver-v2/gps/lifecycle";
 import type { GpsSummary } from "../driver-v2/gps/sqlite";
 
 type Stop = { sequence: number; locationId: string | null; status: string; arrivedAt: string | null; departedAt: string | null };
-export function betweenHubs(stops: Stop[], acceptedAt: string | null) {
+export function betweenHubs(stops: Stop[], respondedAt: string | null, offeredAt?: string) {
+  const acceptedAt = respondedAt ?? offeredAt;
   const route = stops.filter(s => s.status !== "SKIPPED").sort((a,b) => a.sequence-b.sequence);
   const i = route.findIndex(s => !s.departedAt);
   const prev = route[i-1], next = route[i];

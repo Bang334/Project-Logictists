@@ -52,8 +52,8 @@ test("overnight assignments appear on both local days with an exclusive end boun
 });
 
 test("localizes recognized wire values and uses neutral labels for unknown ones", () => {
-  expect(assignmentStatusLabel("ACCEPTED")).toBe("Đã nhận chuyến");
-  expect(assignmentStatusLabel("ASSIGNED")).toBe("Chờ xác nhận");
+  expect(assignmentStatusLabel("ACCEPTED")).toBe("Đã phân công");
+  expect(assignmentStatusLabel("ASSIGNED")).toBe("Chưa có hiệu lực");
   expect(tripStatusLabel("IN_PROGRESS")).toBe("Đang thực hiện");
   expect(stopTypeLabel("PICKUP")).toBe("Nhận hàng");
   expect(stopTypeLabel("DELIVERY")).toBe("Giao hàng");

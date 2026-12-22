@@ -2,8 +2,8 @@ import type { AssignmentDetail, AssignmentList } from "../contracts";
 
 export const driverTimeZone = "Asia/Ho_Chi_Minh";
 const assignmentLabels = new Map([
-  ["ASSIGNED", "Chờ xác nhận"],
-  ["ACCEPTED", "Đã nhận chuyến"],
+  ["ASSIGNED", "Chưa có hiệu lực"],
+  ["ACCEPTED", "Đã phân công"],
   ["COMPLETED", "Đã hoàn thành"],
   ["REJECTED", "Đã từ chối"],
 ]);

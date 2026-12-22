@@ -22,7 +22,7 @@ export function TripFocus({ item, operation: op, route, open, detail }: {
   return <Card>
     <View style={ux.row}>
       <Text style={[styles.badge, styles.infoBadge]}>{op.actor === "WAREHOUSE" ? "Chờ kho xử lý" :
-        item.tripStatus === "IN_PROGRESS" ? "Đã khởi hành" : op.sessionOpen ? "Đã mở phiên · Chưa khởi hành" : "Đã nhận chuyến"}</Text>
+        item.tripStatus === "IN_PROGRESS" ? "Đã khởi hành" : op.sessionOpen ? "Đã mở phiên · Chưa khởi hành" : "Đã phân công"}</Text>
       <Text style={ux.bold}>{item.vehicle.plateNumber}</Text>
     </View>
     <Text numberOfLines={2} style={styles.heading}>{route || item.tripNumber}</Text>
@@ -48,7 +48,7 @@ export function TripFocus({ item, operation: op, route, open, detail }: {
 export function CurrentWork({ op }: { op: OperationalTask }) {
   const { current, phase, actor, scheduledDeparture } = op;
   const depart = phase === "DEPART" || phase === "TOO_EARLY";
-  const action = op.readiness?.action === "depart" ? "Đã đủ điều kiện xác nhận xe rời kho" :
+  const action = op.phase === "NO_SESSION" || op.phase === "ASSIGNMENT" ? op.missing : op.readiness?.action === "depart" ? "Đã đủ điều kiện xác nhận xe rời kho" :
     op.readiness?.action === "arrive" ? "Chỉ xác nhận khi xe đã đến đúng điểm và dừng an toàn" :
     op.readiness ? op.missing : depart && !op.gpsDeparture ? "Chờ kho xác nhận rời điểm " + current?.sequence :
     phase === "ARRIVE" ? "Báo nhân viên kho khi đến" :

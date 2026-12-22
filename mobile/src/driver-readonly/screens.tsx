@@ -203,7 +203,7 @@ export function HomeScreen(props: AssignmentScreenProps & {
       {featured && (
         <>
           {(!props.product || (!progress?.operation && !progress?.unavailable)) && <Text accessibilityRole="header" style={styles.heading}>
-            {props.product && active.length ? "Chuyến đang thực hiện" : accepted ? "Chuyến đã nhận" : props.product ? "Chuyến sắp tới"
+            {props.product && active.length ? "Chuyến đang thực hiện" : accepted ? "Chuyến được phân công" : props.product ? "Chuyến sắp tới"
               : active.length ? "Đang thực hiện trên trang này" : "Sắp tới trên trang này"}
           </Text>}
           {props.product && progress?.stale && <Text style={styles.meta}>Chưa cập nhật được nhiệm vụ · Đang hiển thị lần tải gần nhất.</Text>}
@@ -216,10 +216,10 @@ export function HomeScreen(props: AssignmentScreenProps & {
         </>
       )}
       {props.product && offers.length > 0 && <Card>
-        <Text style={styles.heading}>{offers.length} phân công chờ phản hồi</Text>
+        <Text style={styles.heading}>{offers.length} phân công chưa có hiệu lực</Text>
         <Text style={styles.meta}>{offers[0].tripNumber} · {offers[0].vehicle.plateNumber}</Text>
         <Text style={styles.body}>{displayTime(offers[0].plannedStartTime)}</Text>
-        <Action primary={!featured && active.length === 0} label={"Xem " + offers[0].tripNumber} displayLabel="Xem phân công mới" onPress={() => onOpen(offers[0].assignmentId)} />
+        <Action primary={!featured && active.length === 0} label={"Xem " + offers[0].tripNumber} displayLabel="Xem chi tiết phân công" onPress={() => onOpen(offers[0].assignmentId)} />
       </Card>}
       {props.product && !state.error && !featured && !active.length && !offers.length &&
         (state.loadingList && !state.list ? <Text style={styles.meta}>Đang tải lịch…</Text> :
@@ -248,11 +248,9 @@ export function ScheduleScreen(props: AssignmentScreenProps & { onBack: () => vo
   const [page, setPage] = useState(1);
   const dateStrip = useRef<ScrollView>(null);
   const all = (props.allAssignments ?? props.state.list?.data ?? []).map(assignmentCard);
-  const [pendingOnly,setPendingOnly] = useState(false);
   const today = all.filter(item => assignmentOnDay(item, selectedDay));
   const ongoing = all.filter(item => item.tripStatus === "IN_PROGRESS" && item.assignmentStatus === "ACCEPTED" && !today.includes(item));
-  const awaiting = today.filter(item => item.assignmentStatus === "ASSIGNED" && item.tripStatus === "DISPATCHED");
-  const items = pendingOnly ? awaiting : today;
+  const items = today;
   const size = props.state.list?.limit ?? 25;
   const safePage = Math.min(page, Math.max(1, Math.ceil(items.length / size)));
   const { state } = props;
@@ -300,14 +298,9 @@ export function ScheduleScreen(props: AssignmentScreenProps & { onBack: () => vo
         </ScrollView>
       </Card>
       {props.product && <Text accessibilityRole="header" style={styles.heading}>Chuyến ngày {displayDay(selectedDay)}</Text>}
-      {props.product && <View style={styles.row}>
-        <Action segment label="Tất cả" selected={!pendingOnly} primary={!pendingOnly} onPress={() => {setPendingOnly(false);setPage(1);}}/>
-        <Action segment label={"Cần phản hồi ("+awaiting.length+")"} selected={pendingOnly} primary={pendingOnly}
-          onPress={() => {setPendingOnly(true);setPage(1);}}/>
-      </View>}
       <AssignmentPage {...props} state={productState} onPage={props.product ? setPage : props.onPage}
         items={props.product ? items.slice((safePage - 1) * size, safePage * size) : items}
-        empty={pendingOnly ? "Không còn phân công chờ phản hồi trong ngày." : props.product ? "Không có phân công trong ngày đã chọn." : "Trang này không có phân công trong ngày đã chọn."} calendar />
+        empty={props.product ? "Không có phân công trong ngày đã chọn." : "Trang này không có phân công trong ngày đã chọn."} calendar />
     </Screen>
   );
 }

@@ -104,3 +104,11 @@ test.each([
   expect(task).toMatchObject({phase,actor});
   expect(task.readiness?.action).toBeNull();
 });
+
+test.each(["arrive","depart"] as const)("direct assignment requires explicit session before %s", action => {
+  const current = { ...detail, assignment: {status:"ACCEPTED", respondedAt:null},
+    readiness: {action,visit:null,reason:"",canFinish:false} };
+  expect(operationalTask({...current, tracking:null}).phase).toBe("NO_SESSION");
+  expect(operationalTask({...current, tracking:{}}).phase).toBe(action.toUpperCase());
+  expect(operationalTask({...current, assignment:{status:"ASSIGNED"}}).phase).toBe("ASSIGNMENT");
+});
