@@ -294,7 +294,9 @@ test('warehouse handoff and cancellation on PostgreSQL with actual optimizer val
           call(path, admin, { ...change, address }, [200, 409], undefined, 'PATCH')));
         assert.deepEqual(edits.map(item => item.status).sort(), [200, 409]);
         const updated = edits.find(item => item.status === 200).result;
-        assert.equal(updated.workEndTime, '18:00');
+        assert.equal(updated.workStartTime, '00:00');
+        assert.equal(updated.workEndTime, '24:00');
+        assert.deepEqual(updated.operatingWindows, [{ start_sec: 0, end_sec: 86400 }]);
         assert.equal(updated.managingBranchId, warehouse.managingBranchId);
         await call(path + '/deactivate', admin, { expectedUpdatedAt: warehouse.updatedAt }, 409, undefined, 'PATCH');
         const openTrip = await db.trip.create({ data: { tripNumber: randomUUID(), managingBranchId: source.managingBranchId,

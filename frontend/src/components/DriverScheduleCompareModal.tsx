@@ -222,7 +222,7 @@ function StopTable({
             return (
               <li key={wait.id} className="demo-cmp-stop-row">
                 <span className="demo-cmp-stop-row__seq" />
-                <span className="demo-cmp-stop-row__type is-wait">Chờ</span>
+                <span className="demo-cmp-stop-row__type is-wait">Rảnh</span>
                 <div className="demo-cmp-stop-row__main">
                   <div className="demo-cmp-stop-row__head">
                     <strong>{wait.title}</strong>
@@ -231,7 +231,7 @@ function StopTable({
                     </span>
                   </div>
                   <div className="demo-cmp-stop-row__place">
-                    {formatDuration(wait.durationSec, true)} · Chờ đến khung giờ nhận/giao
+                    {formatDuration(wait.durationSec, true)} · {wait.notes}
                   </div>
                 </div>
               </li>

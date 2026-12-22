@@ -24,7 +24,7 @@ type FloorState = OptimizedRouteResult['spatial_validation']['step_states'][numb
 type Coordinate = [number, number];
 type WaypointGeometry = { type: 'LineString'; coordinates: Coordinate[]; waypoint_indices: number[] };
 const siteFields = Prisma.validator<Prisma.LocationSelect>()({
-  id: true, latitude: true, longitude: true, active: true, updatedAt: true, timezone: true,
+  id: true, type: true, latitude: true, longitude: true, active: true, updatedAt: true, timezone: true,
   dockingTimeSec: true, handlingSecPerTon: true, handlingSecPerPackage: true, operatingWindows: true,
   maxVehiclePayloadKg: true, maxVehicleLengthCm: true,
 });
@@ -193,6 +193,7 @@ function allowedAtSlot(stop: ActiveStop, slot: ActiveStop, sites: Site[], vehicl
     if (orderStop.windowBasis && orderStop.windowBasis !== 'SERVICE_START') return false;
     if ((orderStop.windowStart && arrival < orderStop.windowStart.getTime()) ||
         (orderStop.windowEnd && arrival > orderStop.windowEnd.getTime())) return false;
+    if (location?.type === 'CENTRAL_WAREHOUSE') return true;
     const windows = parseOperatingWindows(location?.operatingWindows);
     if (!windows.length || !location) return true;
     const localTime = new Intl.DateTimeFormat('en-GB', { hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit',

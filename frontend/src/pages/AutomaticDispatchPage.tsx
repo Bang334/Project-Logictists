@@ -61,7 +61,7 @@ import {
   ReloadOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
-import { apiErrorMessage, branchesApi, driversApi, ordersApi, settingsApi, tripsApi, vehiclesApi, type AvailableDispatchOrdersSummary } from '../api/client';
+import { apiErrorMessage, branchesApi, driversApi, ordersApi, settingsApi, tripsApi, vehiclesApi } from '../api/client';
 import { getRealtimeSocket } from '../api/realtime';
 import MapboxMap, { MAP_ROUTE_COLORS, MapMarker, type MapSimulationControls, type SimulationPositionSource } from '../components/MapboxMap';
 import FloorPackingVisualizer from '../components/FloorPackingVisualizer';
@@ -215,7 +215,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
   const isRestoredFromStorage = false;
   const [loadingBranches, setLoadingBranches] = useState(true);
   const [counts, setCounts] = useState({ orders: 0, vehicles: 0, drivers: 0, packages: 0 });
-  const [driverRefresh, setDriverRefresh] = useState(0);
+  const [resourceRefresh, setResourceRefresh] = useState(0);
   const [driverCountError, setDriverCountError] = useState(false);
   const [orderCargoTotals, setOrderCargoTotals] = useState<{ weightKg: number; volumeM3: number } | null>(null);
   const [availableOrders, setAvailableOrders] = useState<HubReadyOrder[]>([]);
@@ -365,53 +365,59 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
     [planningTimezone],
   );
 
-  const loadCounts = useCallback(async (branchId: string, isCurrent: () => boolean, refreshDrivers = true) => {
+  const loadCounts = useCallback(async (branchId: string, isCurrent: () => boolean, refreshResources = true) => {
     const request = ++countRequest.current;
     const current = () => request === countRequest.current && isCurrent();
-    setLoadingCounts(previous => ({ ...previous, orders: true, vehicles: true }));
-    if (refreshDrivers) setDriverRefresh(value => value + 1);
-    async function load<T>(
-      key: 'orders' | 'vehicles', label: string,
-      fetch: Promise<{ data: T[]; summary?: AvailableDispatchOrdersSummary }>,
-      update: (rows: T[], summary?: AvailableDispatchOrdersSummary) => void,
-    ) {
-      try {
-        const response = await fetch;
-        if (current()) {
-          update(response.data, response.summary);
-          setLoadedScope(previous => ({ ...previous, [key]: branchId }));
-        }
-      } catch {
-        if (current()) message.error(`Không tải được ${label} cho tối ưu tự động`);
-      } finally {
-        if (current()) setLoadingCounts(previous => ({ ...previous, [key]: false }));
-      }
+    setLoadingCounts(previous => ({ ...previous, orders: true }));
+    if (refreshResources) setResourceRefresh(value => value + 1);
+    try {
+      const response = await ordersApi.getAvailableForDispatch(branchId, 'HUB_TO_HUB', 'AUTOMATIC', { limit: 2000 });
+      if (!current()) return;
+      const rows = response.data;
+      let summary = response.summary;
+      const direct = rows.filter(order => !order.hubRelayLeg && !order.hubPartialRecovery);
+      setAvailableOrders(direct);
+      if (direct.length !== rows.length) summary = undefined;
+      setOrderCargoTotals(
+        direct.length === rows.length && summary
+          ? { weightKg: summary.totalWeightKg, volumeM3: summary.totalVolumeM3 }
+          : {
+              weightKg: direct.reduce((sum, order) => sum + (Number(order.totalWeightKg) || 0), 0),
+              volumeM3: direct.reduce((sum, order) => sum + (Number(order.totalVolumeM3) || 0), 0),
+            },
+      );
+      setCounts(previous => ({
+        ...previous,
+        orders: summary ? summary.totalOrders : direct.length,
+        packages: summary ? summary.totalPackages : direct.reduce((sum, order) => sum + order.totalPackages, 0),
+      }));
+      setLoadedScope(previous => ({ ...previous, orders: branchId }));
+    } catch {
+      if (current()) message.error('Không tải được đơn hàng cho tối ưu tự động');
+    } finally {
+      if (current()) setLoadingCounts(previous => ({ ...previous, orders: false }));
     }
-    await Promise.all([
-      load('orders', 'đơn hàng', ordersApi.getAvailableForDispatch(branchId, 'HUB_TO_HUB', 'AUTOMATIC', { limit: 2000 }), (rows, summary) => {
-        const direct = rows.filter(order => !order.hubRelayLeg && !order.hubPartialRecovery);
-        setAvailableOrders(direct);
-        if (direct.length !== rows.length) summary = undefined;
-        setOrderCargoTotals(
-          direct.length === rows.length && summary
-            ? { weightKg: summary.totalWeightKg, volumeM3: summary.totalVolumeM3 }
-            : {
-                weightKg: direct.reduce((sum, order) => sum + (Number(order.totalWeightKg) || 0), 0),
-                volumeM3: direct.reduce((sum, order) => sum + (Number(order.totalVolumeM3) || 0), 0),
-              },
-        );
-        setCounts(previous => ({
-          ...previous,
-          orders: summary ? summary.totalOrders : direct.length,
-          packages: summary ? summary.totalPackages : direct.reduce((sum, order) => sum + order.totalPackages, 0),
-        }));
-      }),
-      load('vehicles', 'danh sách xe', vehiclesApi.getAvailable(branchId, 'HUB_TO_HUB'), rows => {
-        setAvailableVehicles(rows);
-        setCounts(previous => ({ ...previous, vehicles: rows.length }));
-      }),
-    ]);
   }, [message]);
+
+  useEffect(() => {
+    if (!selectedBranchId) return;
+    let current = true;
+    setLoadingCounts(previous => ({ ...previous, vehicles: true }));
+    void vehiclesApi.getAvailable(selectedBranchId, 'HUB_TO_HUB', undefined, undefined, planningStartAt).then(({ data }) => {
+      if (!current) return;
+      setAvailableVehicles(data);
+      setCounts(previous => ({ ...previous, vehicles: data.length }));
+      setLoadedScope(previous => ({ ...previous, vehicles: selectedBranchId }));
+    }).catch(() => {
+      if (!current) return;
+      setAvailableVehicles([]);
+      setLoadedScope(previous => ({ ...previous, vehicles: undefined }));
+      message.error('Không tải được danh sách xe cho tối ưu tự động');
+    }).finally(() => {
+      if (current) setLoadingCounts(previous => ({ ...previous, vehicles: false }));
+    });
+    return () => { current = false; };
+  }, [resourceRefresh, message, planningStartAt, selectedBranchId]);
 
   useEffect(() => {
     if (!selectedBranchId) return;
@@ -431,7 +437,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
       if (current) setLoadingCounts(previous => ({ ...previous, drivers: false }));
     });
     return () => { current = false; };
-  }, [driverRefresh, planningStartAt, selectedBranchId]);
+  }, [resourceRefresh, planningStartAt, selectedBranchId]);
 
   useEffect(() => {
     let active = true;
@@ -2098,7 +2104,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                 <div style={{ height: 1, background: '#f1f5f9' }} />
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ color: '#475569' }}>Chi phí vốn giữ hàng dự toán:</span>
+                  <span style={{ color: '#475569' }}>Phí giữ hàng trên xe:</span>
                   <strong style={{ color: '#1e293b' }}>
                     {currency.format(route.cost?.cargo_holding_cost_vnd || 0)}
                   </strong>
@@ -2194,7 +2200,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                   </div>
                 </Col>
                 <Col span={8}>
-                  <span style={{ color: '#64748b' }}>Chờ khung giờ:</span>
+                  <span style={{ color: '#64748b' }}>Thời gian chờ:</span>
                   <div>
                     <b>{schedule.waitingDurationMinutes} phút</b>
                   </div>
@@ -2381,7 +2387,7 @@ const AutomaticDispatchPage: React.FC<AutomaticDispatchPageProps> = ({
                               )}
                               {isLongWait && (
                                 <Tag color="orange" style={{ margin: 0, fontSize: 11 }}>
-                                  Chờ khung giờ
+                                  Thời gian chờ
                                 </Tag>
                               )}
                               {item.orderNumber && (

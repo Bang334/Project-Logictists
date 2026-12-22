@@ -900,7 +900,12 @@ export class OptimizationJobsService implements OnApplicationBootstrap, OnModule
   }
 
   async apply(user: JobUser, id: string, candidateNumber = 1, costSelectionReason?: string) {
-    const job = await this.getAuthorizedJob(user, id);
+    // The signed candidate is loaded below. Avoid transferring the full job snapshots twice.
+    const job = await this.prisma.optimizationJob.findUnique({
+      where: { id }, select: { branchId: true, parameters: true, status: true },
+    });
+    if (!job) throw new NotFoundException(`Không tìm thấy optimization job ${id}`);
+    this.authorizePublicJob(user, job);
     if (job.status !== 'SUCCEEDED') {
       throw new ConflictException(`Job ${id} chưa sẵn sàng để áp dụng`);
     }

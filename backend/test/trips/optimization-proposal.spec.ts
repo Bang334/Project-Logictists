@@ -1,5 +1,6 @@
 import {
   OptimizationProposal,
+  optimizationProposalExpiry,
   signOptimizationProposal,
   verifyOptimizationProposalSignature,
 } from '../../src/trips/optimization-proposal';
@@ -23,6 +24,28 @@ const proposal = (): OptimizationProposal => ({
     total_cost_vnd: 0,
     diagnostics: [],
   },
+});
+
+describe('optimization proposal expiry', () => {
+  afterEach(() => { jest.restoreAllMocks(); });
+
+  it('cho phép mở lại ngày 24 và hết hạn đúng chuyến đầu ngày 25 theo giờ Việt Nam', () => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-23T09:00:00+07:00'));
+    const epoch = new Date('2026-11-24T00:00:00+07:00');
+    const expiry = optimizationProposalExpiry(epoch, [
+      { start_time_sec: 33 * 3600 },
+      { start_time_sec: 30 * 3600 },
+    ]);
+    expect(Date.parse(expiry)).toBeGreaterThan(Date.parse('2026-11-24T20:00:00+07:00'));
+    expect(Date.parse(expiry)).toBe(Date.parse('2026-11-25T06:00:00+07:00'));
+    expect(optimizationProposalExpiry(epoch, [{ start_time_sec: 0 }])).toBe(epoch.toISOString());
+  });
+
+  it('giữ hạn 30 phút khi chỉ điều chỉnh chuyến đang chạy', () => {
+    const now = Date.parse('2026-11-24T09:00:00Z');
+    jest.spyOn(Date, 'now').mockReturnValue(now);
+    expect(optimizationProposalExpiry(new Date(now), [])).toBe('2026-11-24T09:30:00.000Z');
+  });
 });
 
 describe('optimization proposal signature', () => {

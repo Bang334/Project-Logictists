@@ -2,7 +2,33 @@ import { Test } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { Principal } from '../../src/auth/access';
+import { canReuseHubVehicle } from '../../src/hub/hub-planning';
 import { VehiclesService } from '../../src/vehicles/vehicles.service';
+
+describe('Hub vehicle turnaround', () => {
+  const start = new Date('2099-12-23T06:00:00+07:00');
+  const trip = {
+    status: 'DISPATCHED' as const, actualStartTime: null,
+    plannedEndTime: new Date('2099-12-22T22:00:00+07:00'),
+    assignments: [{ status: 'ASSIGNED' }],
+    stops: [{ stopType: 'DEPOT_END' as const, locationId: 'A' }],
+  };
+  it('accepts exactly eight hours at the same depot, but not 7h59', () => {
+    expect(canReuseHubVehicle('A', [trip], start)).toBe(true);
+    expect(canReuseHubVehicle('A', [trip], new Date(+start - 60000))).toBe(false);
+    expect(canReuseHubVehicle('A', [{ ...trip, assignments: [{ status: 'ACCEPTED' }] }], start)).toBe(true);
+  });
+  it('blocks uncertain returns, a different depot, active trips and immediate use', () => {
+    expect(canReuseHubVehicle('B', [trip], start)).toBe(false);
+    expect(canReuseHubVehicle('A', [{ ...trip, stops: [] }], start)).toBe(false);
+    expect(canReuseHubVehicle('A', [trip, { ...trip, status: 'IN_PROGRESS' }], start)).toBe(false);
+    expect(canReuseHubVehicle('A', [{ ...trip, actualStartTime: new Date() }], start)).toBe(false);
+    expect(canReuseHubVehicle('A', [trip])).toBe(false);
+  });
+  it('keeps the previous no-departure rule when all drivers declined', () => {
+    expect(canReuseHubVehicle('B', [{ ...trip, assignments: [{ status: 'REJECTED' }] }], start)).toBe(true);
+  });
+});
 
 describe('VehiclesService vehicle types', () => {
   const prisma = {
@@ -123,6 +149,21 @@ describe('VehiclesService vehicle types', () => {
     expect(allWhere?.homeBranch).toEqual({ active: true });
     expect(allWhere?.warehousePresenceLocation).not.toHaveProperty('managingBranchId');
     expect(await service.getAvailable(admin, 'branch')).toHaveLength(5);
+    const start = '2099-12-23T06:00:00+07:00';
+    await service.getAvailable(admin, 'branch', true, undefined, undefined, start);
+    expect(prisma.vehicle.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: expect.objectContaining({
+      trips: { none: { OR: [
+        { status: 'IN_PROGRESS' },
+        { status: 'DISPATCHED', OR: expect.arrayContaining([
+          { plannedEndTime: { gt: new Date(start) } },
+          { actualStartTime: { not: null } },
+          { assignments: { some: { status: { notIn: ['REJECTED', 'CANCELLED'] } } },
+            plannedEndTime: { gt: new Date('2099-12-22T22:00:00+07:00') } },
+        ]) },
+      ] } },
+    }) }));
+    await expect(service.getAvailable(admin, 'branch', true, undefined, undefined, '2099-12-23')).rejects.toThrow();
+    await expect(service.getAvailable(admin, 'branch', true, start, undefined, start)).rejects.toThrow();
   });
 
   it('rejects changing a vehicle to an inactive or missing type', async () => {

@@ -4,13 +4,15 @@
 
 Lượt lập lịch mới cho xe khởi hành từ 06:00 theo thời gian sẵn sàng và giờ yêu cầu. Giờ làm gồm lái xe và thao tác nhận/giao hàng. Thời gian thao tác không được tính là nghỉ. Mức làm việc thường trong mô phỏng là 10 giờ/ngày. Giới hạn lái xe, nghỉ đêm 22:00–06:00 và giờ kho vẫn áp dụng khi tăng ca.
 
+Khi lập kế hoạch liên kho cho giờ khởi hành tương lai, xe đang ở kho và có chuyến đã phát hành nhưng chưa xuất phát vẫn được xét nếu chuyến đó dự kiến kết thúc tại đúng kho xuất phát của chuyến mới trước ít nhất 8 giờ. Xe về lúc 22:00 có thể được xét từ 06:00 hôm sau. Khi áp dụng và phát hành, hệ thống kiểm tra lại lịch xe. Giới hạn lái, nghỉ và lịch tài xế được xét riêng.
+
 Sau khi phân công, thử các mức tăng ca tối đa từ 15 đến 120 phút, cách nhau 15 phút cho từng ngày trên cùng tuyến. Giữ phương án khi ít nhất một đơn giao sớm hơn, không đơn nào giao muộn hơn, phần giảm phạt và phụ cấp qua đêm lớn hơn tiền tăng ca và tổng chi phí giảm. Giữ phần đã khóa, bố trí hàng, tài xế và các chuyến có bàn giao qua kho. Tiền tăng ca theo thời gian thực làm vượt 10 giờ, tính bằng 1,5 lần lương tháng chia số phút công tháng nhân số phút vượt, làm tròn đến đồng. Đây là chi phí dự toán của demo. Trong kết quả đội xe, tiền công chuyến đã bao gồm tiền tăng ca. Bảng chi tiết demo tách khoản này thành dòng riêng.
 
 ### Làm rõ nghỉ đêm bắt buộc ngày 19/12/2026
 
 Khung 22:00–06:00 là thời gian ngủ bắt buộc theo cấu hình demo, áp dụng cả lái xe và thao tác lấy/giao hàng. Không bắt đầu thao tác trong khung này hoặc cho thao tác kéo dài qua 22:00. Ví dụ lấy hàng 05:00–05:19 phải chuyển sang sớm nhất 06:00–06:19 nếu còn thỏa giờ kho, hạn và ca tài nguyên. Sau khi dời giờ vẫn kiểm tra lại các cửa sổ liên quan.
 
-Trong khoảng chờ tại kho, phần trùng giờ ngủ được ghi nhận là nghỉ đêm, phần còn lại mới là chờ. Không dịch giấc ngủ sang 21:15–05:15 để giao lúc 05:15. Khi tính ngày tiếp theo từ lịch cũ, hệ thống giữ các thao tác đã chạy, điểm xe đang đi tới và vị trí kiện đang chở. Nếu một thao tác tương lai rơi vào giờ ngủ, hệ thống tính lại giờ từ điểm đó và dùng lịch đã chỉnh làm đầu vào cho ALNS. Ảnh chụp gốc được giữ nguyên. Nếu phần đã chạy hoặc bàn giao trung chuyển đã chốt vi phạm khung ngủ, hoặc không còn cửa sổ hợp lệ sau khi dời giờ, lượt tính báo lỗi cụ thể.
+Trên lịch tài xế, chỉ phần trùng 22:00–06:00 của khoảng chờ hoặc nghỉ dài trong chuyến được tính là nghỉ đêm. Phần còn lại là giờ rảnh để tài xế tự sử dụng hoặc dự phòng cho tình huống phát sinh. Ví dụ, nếu tài xế dừng từ 16:15 đến 06:00 hôm sau thì có 5 giờ 45 phút rảnh và 8 giờ ngủ. Nghỉ bắt buộc giữa chặng vẫn tính riêng. Giờ rảnh không tự tăng hạn mức lái hoặc làm việc. Không dịch giấc ngủ sang 21:15–05:15 để giao lúc 05:15. Khi tính ngày tiếp theo từ lịch cũ, hệ thống giữ các thao tác đã chạy, điểm xe đang đi tới và vị trí kiện đang chở. Nếu một thao tác tương lai rơi vào giờ ngủ, hệ thống tính lại giờ từ điểm đó và dùng lịch đã chỉnh làm đầu vào cho ALNS. Ảnh chụp gốc được giữ nguyên. Nếu phần đã chạy hoặc bàn giao trung chuyển đã chốt vi phạm khung ngủ, hoặc không còn cửa sổ hợp lệ sau khi dời giờ, lượt tính báo lỗi cụ thể.
 
 ### Đơn phát sinh khi tiếp tục một đợt điều phối liên kho
 

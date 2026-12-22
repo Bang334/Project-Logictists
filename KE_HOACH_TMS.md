@@ -1,3 +1,7 @@
+> **Chốt 22/12/2026 — Hạn áp dụng phương án điều phối tự động.** Mỗi phương án có chuyến mới hết hạn khi chuyến đầu tiên dự kiến khởi hành. Có thể mở lại phương án đã lưu vào ngày hôm sau. Khi áp dụng, hệ thống vẫn kiểm tra phiên bản dữ liệu, lịch xe, tài xế và thời gian chuẩn bị nếu có. Phương án chỉ điều chỉnh chuyến đang chạy giữ hạn 30 phút.
+
+> **Chốt 22/12/2026 — Kho hoạt động 24/24.** Kho đang hoạt động phục vụ lấy, giao và trung chuyển liên tục, kể cả qua nửa đêm. Lịch mới bỏ giới hạn giờ kho cũ. Vẫn kiểm tra giờ làm, nghỉ bắt buộc của tài xế, thời điểm hàng sẵn sàng và điều kiện tiếp nhận. Đoạn chờ trên lịch có thể phát sinh vì nhiều lý do.
+
 > **Chốt 16/12/2026 — lịch lái theo tuần.** Mỗi tài xế có tối đa 48 giờ lái từ 00:00 thứ Hai đến trước 00:00 thứ Hai kế tiếp theo giờ địa phương. Chia đoạn lái qua mốc này cho hai tuần. Vẫn giữ giới hạn ngày, lái liên tục và nghỉ bắt buộc. Xem [quy tắc điều phối](docs/KE_HOACH_CHON_DON_DIEU_PHOI_CUON_CHIEU.md).
 
 > **Chốt 17/12/2026 — Tài khoản nội bộ.** Admin chọn vai trò và hồ sơ có sẵn hoặc tạo hồ sơ mới trong form. Backend tạo tài khoản, liên kết nhân viên, hồ sơ tài xế nếu cần và cấp quyền trong một giao dịch. Tài khoản đã có giữ nguyên. Xem [hướng dẫn quản trị](docs/WEB_ADMIN.md#staff-accounts).

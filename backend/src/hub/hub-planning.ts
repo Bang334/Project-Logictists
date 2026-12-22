@@ -1,3 +1,4 @@
+import { occupyingAssignment } from '../trips/replacement-driver-schedule';
 import { isHubOrder } from '../orders/hub-order-mode';
 import { ConflictException } from '@nestjs/common';
 import { HubVehicleUseApproval, Prisma } from '@prisma/client';
@@ -28,8 +29,9 @@ type VehiclePresence = {
 };
 type WarehousePosition = { locationId: string; latitude: number; longitude: number };
 
+const releasedTrip: Prisma.TripWhereInput = { status: { in: ['DISPATCHED', 'IN_PROGRESS'] } };
 export const vehicleWithoutReleasedHubTrip: Prisma.VehicleWhereInput = {
-  trips: { none: { status: { in: ['DISPATCHED', 'IN_PROGRESS'] } } },
+  trips: { none: releasedTrip },
 };
 
 export const hubDepartureLocation = {
@@ -45,10 +47,52 @@ function hasBranchConstraint(branch: string | Prisma.StringFilter): boolean {
   return typeof branch === 'string' || Object.values(branch).some(value => value !== undefined);
 }
 
-export function hubPlanningVehicleWhere(branch: string | Prisma.StringFilter): Prisma.VehicleWhereInput {
+const turnaroundMs = 8 * 60 * 60 * 1000;
+
+export const hubReleaseHistory = {
+  where: releasedTrip,
+  select: {
+    status: true, actualStartTime: true, plannedEndTime: true,
+    assignments: { select: { status: true } },
+    stops: { orderBy: { sequence: 'desc' }, take: 1, select: { stopType: true, locationId: true } },
+  },
+} satisfies Prisma.TripFindManyArgs;
+
+type Release = Prisma.TripGetPayload<{ select: typeof hubReleaseHistory.select }>;
+
+// The departure must match the previous route's final depot, not just a stop along the way.
+export function canReuseHubVehicle(
+  locationId: string | null, releases: Release[], start?: Date,
+): boolean {
+  return releases.every(trip => {
+    if (!start || !(start.getTime() > Date.now()) || trip.status !== 'DISPATCHED' ||
+        trip.actualStartTime || !trip.assignments.length || trip.plannedEndTime > start) return false;
+    if (trip.assignments.every(a => occupyingAssignment.status.notIn.includes(a.status))) return true;
+    const last = trip.stops[0];
+    return !!locationId && last?.stopType === 'DEPOT_END' && last.locationId === locationId &&
+      start.getTime() - trip.plannedEndTime.getTime() >= turnaroundMs;
+  });
+}
+
+export function blockingHubTrip(start?: Date): Prisma.TripWhereInput {
+  if (!start || !(start.getTime() > Date.now())) return releasedTrip;
+  return {
+    OR: [
+      { status: 'IN_PROGRESS' },
+      { status: 'DISPATCHED', OR: [
+        { plannedEndTime: { gt: start } },
+        { actualStartTime: { not: null } },
+        { assignments: { some: occupyingAssignment }, plannedEndTime: { gt: new Date(start.getTime() - turnaroundMs) } },
+        { assignments: { none: {} } },
+      ] },
+    ],
+  };
+}
+
+export function hubPlanningVehicleWhere(branch: string | Prisma.StringFilter, start?: Date): Prisma.VehicleWhereInput {
   const constrained = hasBranchConstraint(branch);
   return {
-    status: 'AVAILABLE', ...vehicleWithoutReleasedHubTrip,
+    status: 'AVAILABLE', trips: { none: blockingHubTrip(start) },
     warehousePresentSince: { not: null },
     warehousePresenceLocation: constrained ? { ...hubDepartureLocation, managingBranchId: branch } : { ...hubDepartureLocation },
     // Prisma drops `{ homeBranchId: {} }` inside `OR`, reducing unconstrained ALL queries to approvals only.
@@ -123,6 +167,17 @@ export async function assertHubPlanningOrders(tx: Prisma.TransactionClient, ids:
   relayLeg?: 'INBOUND' | 'OUTBOUND', branchId?: string, partialRecovery = false) {
   const orders = await tx.order.findMany({ where: { id: { in: ids } }, include: { stops: true,
     packages: { where: { NOT: excludedSourcePackages } } } });
+  return assertLoadedHubPlanningOrders(tx, orders, status, tripId, relayLeg, branchId, partialRecovery);
+}
+
+// The caller must load the source packages with excludedSourcePackages filtered out.
+export async function assertLoadedHubPlanningOrders(
+  tx: Prisma.TransactionClient,
+  orders: Prisma.OrderGetPayload<{ include: { stops: true; packages: true } }>[],
+  status: 'READY' | 'ALLOCATED', tripId?: string, relayLeg?: 'INBOUND' | 'OUTBOUND',
+  branchId?: string, partialRecovery = false,
+) {
+  const ids = orders.map(order => order.id);
   const hubs = orders.filter(isHubOrder);
   if (!hubs.length) return;
   if (hubs.length !== orders.length) throw new ConflictException('Không ghép luồng liên kho với luồng giao địa chỉ cũ.');

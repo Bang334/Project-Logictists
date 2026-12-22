@@ -75,7 +75,7 @@ export function OptimizationJobProgressCard({
         : view.detail} step={view.step}
       verified={hasVerified} stale={stale} stopping={stopPending} canceling={cancelPending}
       onStop={canShowStop ? onStopAndTakeBest : undefined} onCancel={onCancel}>
-      {search && (
+      {search && hasVerified && (
         <ConvergenceTelemetryBox
           nowMs={clockNow} phase={details.phase} elapsedSec={details.elapsedSec}
           searchRunning={!frozen && job.status === 'RUNNING'}

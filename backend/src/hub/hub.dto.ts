@@ -144,7 +144,7 @@ class WarehouseDetailsDto {
   @IsNumber() @Min(-90) @Max(90) latitude!: number;
   @IsNumber() @Min(-180) @Max(180) longitude!: number;
   @IsString() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) workStartTime!: string;
-  @IsString() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/) workEndTime!: string;
+  @IsString() @Matches(/^(([01]\d|2[0-3]):[0-5]\d|24:00)$/) workEndTime!: string;
 }
 export class CreateWarehouseDto extends WarehouseDetailsDto {
   @IsUUID() branchId!: string;

@@ -23,7 +23,9 @@ export interface DemoWaitInterval {
   endSec: number;
   durationSec: number;
   title: string;
-  stopSequence?: number | null;
+  kind: 'FREE';
+  shortLabel: string;
+  notes: string;
 }
 
 export interface DemoShiftRestSummary {
@@ -56,7 +58,7 @@ export interface DemoDaySlicedInterval {
 }
 
 /** Extracts normalized mandatory rest intervals from a shift's rest_breaks or timeline. */
-export function extractShiftRestIntervals(shift: ScheduleDemoShift): DemoRestInterval[] {
+function readRestIntervals(shift: ScheduleDemoShift) {
   const raw = shift.rest_breaks?.length
     ? shift.rest_breaks.map((br, index) => ({
         id: `${shift.id}-rest-${index}-${br.start_time_sec}`,
@@ -83,47 +85,67 @@ export function extractShiftRestIntervals(shift: ScheduleDemoShift): DemoRestInt
             : 'CONTINUOUS_DRIVING') as ScheduleDemoRestReason,
         }));
 
-  return raw
-    .filter((item) => item.endSec > item.startSec && item.durationSec > 0)
-    .sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec)
-    .map((item) => {
-      const desc = describeRestSegment(item.startSec, item.endSec, item.reason);
-      return {
-        ...item,
-        kind: desc.kind,
-        title: desc.title,
-        shortLabel: desc.shortLabel,
-        notes: desc.notes,
-      };
-    });
+  return raw.filter(item => item.endSec > item.startSec);
 }
 
-/** Extracts explicit waiting-for-time-window intervals from a shift timeline. */
-export function extractShiftWaitIntervals(shift: ScheduleDemoShift): DemoWaitInterval[] {
-  return (shift.timeline ?? [])
-    .filter((seg) => seg.type === 'WAIT' && seg.end_time_sec > seg.start_time_sec)
-    .map((seg, index) => ({
-      id: `${shift.id}-wait-${index}-${seg.start_time_sec}`,
-      startSec: seg.start_time_sec,
-      endSec: seg.end_time_sec,
-      durationSec: seg.end_time_sec - seg.start_time_sec,
-      title: dayNumber(seg.start_time_sec) < endDayNumber(seg.start_time_sec, seg.end_time_sec)
-        ? 'Chờ qua đêm'
-        : 'Chờ mở khung giờ',
-      stopSequence: seg.stop_sequence,
-    }))
-    .sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec);
+// Older plans can store the same idle hours as WAIT or as part of a daily break.
+function splitShiftIdleTime(shift: ScheduleDemoShift) {
+  const breaks: DemoRestInterval[] = [];
+  const waits: DemoWaitInterval[] = [];
+  const idle: { startSec: number; endSec: number }[] = [];
+  for (const item of readRestIntervals(shift)) {
+    if (item.reason === 'DAILY_LIMIT') idle.push(item);
+    else breaks.push({ ...item, ...describeRestSegment(item.startSec, item.endSec, item.reason) });
+  }
+  for (const segment of shift.timeline ?? []) {
+    if (segment.type === 'WAIT' && segment.end_time_sec > segment.start_time_sec) {
+      idle.push({ startSec: segment.start_time_sec, endSec: segment.end_time_sec });
+    }
+  }
+
+  const merged: typeof idle = [];
+  for (const item of idle.sort((a, b) => a.startSec - b.startSec)) {
+    const last = merged[merged.length - 1];
+    if (last && last.endSec >= item.startSec) last.endSec = Math.max(last.endSec, item.endSec);
+    else merged.push({ ...item });
+  }
+  for (const span of merged) {
+    let startSec = span.startSec;
+    while (startSec < span.endSec) {
+      const midnight = Math.floor(startSec / DEMO_DAY_SECONDS) * DEMO_DAY_SECONDS;
+      const morning = midnight + 6 * 3600;
+      const evening = midnight + 22 * 3600;
+      const free = startSec >= morning && startSec < evening;
+      const boundary = free ? evening : startSec < morning ? morning : morning + DEMO_DAY_SECONDS;
+      const endSec = Math.min(boundary, span.endSec);
+      const interval = { id: `${shift.id}-idle-${startSec}`, startSec, endSec, durationSec: endSec - startSec };
+      if (free) {
+        waits.push({
+          ...interval, kind: 'FREE', shortLabel: 'Rảnh', title: 'Giờ rảnh',
+          notes: 'Tài xế tự sử dụng thời gian này hoặc dự phòng cho tình huống phát sinh.',
+        });
+      } else {
+        breaks.push({
+          ...interval, reason: 'DAILY_LIMIT', kind: 'NIGHT_REST', title: 'Nghỉ qua đêm bắt buộc',
+          shortLabel: 'Nghỉ đêm', notes: 'Giờ ngủ cố định từ 22:00 đến 06:00 hôm sau.',
+        });
+      }
+      startSec = endSec;
+    }
+  }
+  breaks.sort((a, b) => a.startSec - b.startSec);
+  return { breaks, waits };
 }
 
-/** Summarizes mandatory rest & waiting totals and break counts for a shift. */
+export function extractShiftRestIntervals(shift: ScheduleDemoShift): DemoRestInterval[] {
+  return splitShiftIdleTime(shift).breaks;
+}
+
 export function summarizeShiftRest(shift: ScheduleDemoShift): DemoShiftRestSummary {
-  const breaks = extractShiftRestIntervals(shift);
-  const waits = extractShiftWaitIntervals(shift);
-  const sumBreaksSec = breaks.reduce((acc, item) => acc + item.durationSec, 0);
-  const totalRestSec =
-    typeof shift.mandatory_rest_sec === 'number' && shift.mandatory_rest_sec > 0
-      ? shift.mandatory_rest_sec
-      : sumBreaksSec;
+  const { breaks, waits } = splitShiftIdleTime(shift);
+  const totalRestSec = breaks.length || waits.length
+    ? breaks.reduce((acc, item) => acc + item.durationSec, 0)
+    : shift.mandatory_rest_sec ?? 0;
   const totalWaitSec = waits.reduce((acc, item) => acc + item.durationSec, 0);
   let nightRestCount = 0;
   let dailyRestCount = 0;

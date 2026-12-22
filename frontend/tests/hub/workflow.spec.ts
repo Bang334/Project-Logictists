@@ -1304,7 +1304,7 @@ test('admin opens the selected warehouse configuration over the list and can swi
   const first = page.getByRole('dialog', { name: 'Cấu hình kho HCM — Kho HCM', exact: true });
   await expect(first).toBeInViewport();
   await expect(first.getByText('Kho nguồn HCM', { exact: true })).toBeVisible();
-  await expect(first.getByText('07:00 – 17:00', { exact: true })).toBeVisible();
+  await expect(first.getByText('24/24', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(first).toBeHidden();
 
@@ -1362,7 +1362,7 @@ test('admin updates warehouse details and sees a deactivation conflict before re
       warehouse = { ...warehouse, active: false };
     } else {
       expect(body).toEqual({ name: 'Kho HCM sau cập nhật', address: warehouse.address,
-        latitude: warehouse.latitude, longitude: warehouse.longitude, workStartTime: '07:00', workEndTime: '17:00',
+        latitude: warehouse.latitude, longitude: warehouse.longitude, workStartTime: '00:00', workEndTime: '24:00',
         expectedUpdatedAt: '2026-12-01T00:00:00Z' });
       warehouse = { ...warehouse, name: body.name, updatedAt: '2026-12-01T00:00:01Z' };
     }

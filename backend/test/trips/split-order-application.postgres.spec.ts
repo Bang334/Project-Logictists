@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { OrderStatus, PackageStatus, Role, TripStatus } from '@prisma/client';
 import { OutboxService } from '../../src/common/services/outbox.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
-import { signOptimizationProposal } from '../../src/trips/optimization-proposal';
+import { optimizationProposalExpiry, signOptimizationProposal } from '../../src/trips/optimization-proposal';
 import { ResourceAccess } from '../../src/auth/resource-access.service';
 import { Principal } from '../../src/auth/access';
 import { TripsService } from '../../src/trips/trips.service';
@@ -373,11 +373,12 @@ describePostgres.each([[false, false], [true, false], [true, true]])('Split-orde
       id: ids.deferredOrder, customerId: ids.customer, branchId: ids.branch,
       orderNumber: `DEFER-${suffix}`, status: OrderStatus.CONFIRMED,
     } });
+    const departure = new Date(Date.now() + 60_000);
     const proposal = {
       branchId: ids.branch,
       ...(companyWide ? { companyWide: true } : {}),
-      planningEpochIso: new Date(Date.now() + 60_000).toISOString(),
-      expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      planningEpochIso: departure.toISOString(),
+      expiresAt: optimizationProposalExpiry(departure, routes),
       resources: {
         orders: [{ id: order.id, version: order.version }],
         vehicles: vehicles.map((vehicle) => ({
@@ -420,6 +421,12 @@ describePostgres.each([[false, false], [true, false], [true, true]])('Split-orde
     } }) : undefined;
     const apply = (input: typeof dto, actor = user) =>
       service.applyAutomaticOptimization(input, actor, sourceJob?.id);
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(departure.getTime());
+    try {
+      await expect(apply(dto)).rejects.toThrow(/hết hạn/);
+    } finally {
+      clock.mockRestore();
+    }
     if (companyWide) {
       const dispatcher: Principal = { ...user, role: Role.DISPATCHER,
         grants: [{ role: 'DISPATCHER', scopeType: 'BRANCH', branchId: ids.branch, permissions: ['trips.plan'] }] };

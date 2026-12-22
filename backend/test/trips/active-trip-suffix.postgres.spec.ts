@@ -119,7 +119,8 @@ describeIntegration('Reoptimization after the active delivery with PostgreSQL an
       const unpicked = label === 'F';
       const location = rollingDispatch && !unpicked ? await prisma.location.create({ data: {
         type: 'CENTRAL_WAREHOUSE', managingBranchId: branchId, code: `${run}-${label}`, name: label, address: label,
-        latitude: 21 + index / 100, longitude: 105, operatingWindows: [{ startTime: '00:00', endTime: '24:00' }],
+        // The legacy one-minute window must not constrain a continuously operating warehouse.
+        latitude: 21 + index / 100, longitude: 105, operatingWindows: [{ startTime: '00:00', endTime: '00:01' }],
       } }) : null;
       const order = await prisma.order.create({ data: { orderNumber: `${run}-${label}`, branchId, customerId: customer.id,
         status: unpicked ? 'ASSIGNED' : 'IN_TRANSIT', packageDataStatus: 'COMPLETE', totalPackages: 1, totalWeightKg: 10,
@@ -171,7 +172,7 @@ describeIntegration('Reoptimization after the active delivery with PostgreSQL an
 
     const job = await prisma.optimizationJob.create({ data: { branchId, createdById: userId, idempotencyKey: run,
       requestHash: run, requestSnapshot: {}, status: 'SUCCEEDED' } });
-    const result = await trips.executeAutomaticOptimization(dispatcher, { rollingDispatch, reoptimizeRemaining: true, idempotencyKey: run }, job.id);
+    const result = await trips.executeAutomaticOptimization(dispatcher, { branchId, rollingDispatch, reoptimizeRemaining: true, idempotencyKey: run }, job.id);
     expect(result.best.proposal.result.active_trip_suffixes?.plans[0]).toMatchObject({ anchorAddress: 'A1', savedDistanceKm: 0.06 });
     await expect(trips.applyAutomaticOptimization(result.best, dispatcher, job.id, 1)).resolves.toMatchObject({ pendingActiveTripCount: 1, trips: [] });
     const getStops = () => prisma.tripStop.findMany({ where: { tripId: trip.id }, orderBy: { sequence: 'asc' } });

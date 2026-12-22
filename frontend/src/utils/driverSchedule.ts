@@ -193,7 +193,7 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
           ? (stop.items_loaded?.length ?? 0) - (stop.items_unloaded?.length ?? 0) : undefined,
         weightKg: segment.type === 'SERVICE' ? stop?.current_weight_kg : undefined,
         notes: restDesc?.notes ?? (segment.type === 'WAIT'
-          ? (stop ? `Chờ mở khung giờ tại ${stop.location_name}` : 'Chờ tới khung giờ quy định')
+          ? (stop ? `Chờ trước khi phục vụ tại ${stop.location_name}` : 'Chờ theo lịch')
           : undefined),
       });
     });
@@ -343,9 +343,9 @@ export const buildDriverSchedule = (route: OptimizedRouteUI): DriverScheduleResu
         travelLimitSec: Math.min(gapSec, Math.round(stop.travel_time_sec)),
         travelTitle: `Di chuyển đến Điểm #${stop.sequence}`,
         travelNotes: `${previousLocationName} → ${stop.location_name}`,
-        waitTitle: `Chờ khung giờ trước thao tác Điểm #${stop.sequence}`,
+        waitTitle: `Chờ trước thao tác tại điểm #${stop.sequence}`,
         waitAddress: stop.location_name,
-        waitNotes: 'Thời gian chờ do ràng buộc khung giờ; lịch tối ưu không xác định chính xác vị trí chờ',
+        waitNotes: 'Lịch chưa xác định chính xác vị trí và nguyên nhân chờ.',
       });
     } else if (gapSec > 0) {
       items.push(makeTimedItem({

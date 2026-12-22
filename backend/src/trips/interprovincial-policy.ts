@@ -34,6 +34,7 @@ export interface InterprovincialLocationPayload {
 
 export interface LocationConstraintSource {
   id: string;
+  type?: string;
   name?: string | null;
   address?: string | null;
   provinceCode?: string | null;
@@ -200,7 +201,10 @@ export function extractLocationConstraintFields(
       payload.allows_hazmat = rawAllowsHazmat;
     }
   }
-  const operatingWindows = parseOperatingWindows(location.operatingWindows);
+  // Legacy warehouse hours must not delay service. Other sites keep their own calendars.
+  const operatingWindows = location.type === 'CENTRAL_WAREHOUSE'
+    ? [{ start_sec: 0, end_sec: 86_400 }]
+    : parseOperatingWindows(location.operatingWindows);
   if (operatingWindows.length > 0) {
     payload.operating_windows = operatingWindows;
   }
@@ -229,8 +233,8 @@ export function extractLocationConstraintFields(
       handlingMins !== null
     ) {
       payload.transfer_receiving_profile = {
-        opens_at_sec: opensSec,
-        closes_at_sec: closesSec,
+        opens_at_sec: location.type === 'CENTRAL_WAREHOUSE' ? 0 : opensSec,
+        closes_at_sec: location.type === 'CENTRAL_WAREHOUSE' ? 86_400 : closesSec,
         handling_seconds: handlingMins * 60,
         fee_vnd_per_handoff: feeVnd,
       };

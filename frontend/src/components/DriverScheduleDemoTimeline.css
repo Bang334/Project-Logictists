@@ -793,13 +793,6 @@
   z-index: 3;
 }
 
-.demo-tl-swatch.is-dispatch-wait,
-.demo-tl-intertrip-rest.is-dispatch-wait {
-  background: #fef3c7;
-  border: 1px dashed #d97706;
-  color: #92400e;
-}
-
 .demo-tl-bar__label {
   position: relative;
   z-index: 3;

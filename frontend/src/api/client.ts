@@ -196,8 +196,8 @@ export const customersApi = {
 export const vehiclesApi = {
   getAll: (branchId?: string, status?: string) =>
     apiClient.get<Vehicle[]>('/vehicles', { params: { branchId, status } }),
-  getAvailable: (branchId?: string, transportMode?: 'HUB_TO_HUB', at?: string, until?: string) =>
-    apiClient.get<Vehicle[]>('/vehicles/available', { params: { branchId, transportMode, at, until } }),
+  getAvailable: (branchId?: string, transportMode?: 'HUB_TO_HUB', at?: string, until?: string, planningAt?: string) =>
+    apiClient.get<Vehicle[]>('/vehicles/available', { params: { branchId, transportMode, at, until, planningAt } }),
   getHubUseCandidates: async (branchId: string) => {
     const { data } = await apiClient.get<unknown>('/vehicles/hub-use-approvals', { params: { branchId } });
     if (!Array.isArray(data) || !data.every((row): row is HubVehicleUseCandidate => hubRecord(row) &&

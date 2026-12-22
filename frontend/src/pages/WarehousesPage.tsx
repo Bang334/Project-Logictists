@@ -875,7 +875,7 @@ function WarehouseIntakeInvoices({ warehouse, revision }: WarehouseResource) {
   </>;
 }
 
-type CreateWarehouseValues = WarehouseProfile & { branchId: string; code: string; provinceCode: string };
+type CreateWarehouseValues = Omit<WarehouseProfile, 'workStartTime' | 'workEndTime'> & { branchId: string; code: string; provinceCode: string };
 type RouteValues = { sourceLocationId: string; destinationLocationId: string; effectiveFrom: string; effectiveTo?: string };
 function VehicleDoorSettings() {
   const [editing, setEditing] = useState<HubDoorType>();
@@ -942,7 +942,8 @@ export default function WarehousesPage() {
     can('trips.plan', { branchId: selected.managingBranchId });
   const closeForm = () => { setOpen(false); setEditing(undefined); mutation.clearError(); };
   const save = async (values: CreateWarehouseValues) => {
-    const { branchId, code, provinceCode, ...profile } = values;
+    const { branchId, code, provinceCode, ...details } = values;
+    const profile = { ...details, workStartTime: '00:00', workEndTime: '24:00' };
     const version = editing?.updatedAt;
     if (editing && !version) return;
     const result = editing && version
@@ -993,8 +994,7 @@ export default function WarehousesPage() {
           {canManage && <Tooltip title="Cập nhật" trigger={['hover', 'focus']}>
             <Button aria-label="Cập nhật" icon={<EditOutlined />} disabled={!w.updatedAt || mutation.saving} onClick={() => {
               form.resetFields();
-              form.setFieldsValue({ name: w.name, address: w.address, latitude: w.latitude, longitude: w.longitude,
-                workStartTime: w.workStartTime, workEndTime: w.workEndTime });
+              form.setFieldsValue({ name: w.name, address: w.address, latitude: w.latitude, longitude: w.longitude });
               mutation.clearError(); setEditing(w); setOpen(true);
             }} />
           </Tooltip>}
@@ -1015,7 +1015,7 @@ export default function WarehousesPage() {
         { key: 'overview', label: 'Thông tin kho', children: <Descriptions size="small" column={1} items={[
         { key: 'branch', label: 'Chi nhánh quản lý', children: user?.branches.find(branch => branch.id === selected.managingBranchId)?.name ?? '—' },
         { key: 'address', label: 'Địa chỉ', children: selected.address },
-        { key: 'hours', label: 'Giờ phục vụ', children: selected.workStartTime && selected.workEndTime ? `${selected.workStartTime} – ${selected.workEndTime}` : 'Chưa ghi nhận' },
+        { key: 'hours', label: 'Giờ phục vụ', children: selected.active === false ? 'Ngừng hoạt động' : '24/24' },
         { key: 'coordinates', label: 'Tọa độ', children: `${selected.latitude}, ${selected.longitude}` },
         ]} /> },
         { key: 'operations', label: 'Hàng và chuyến tại kho', children: <WarehouseOperations warehouse={selected} showHeading={false} readOnly /> },
@@ -1040,7 +1040,8 @@ export default function WarehousesPage() {
       <Form.Item name="name" label="Tên kho" rules={[{ required: true, whitespace: true, message: 'Nhập tên kho' }]}><Input maxLength={200} /></Form.Item>
       <Form.Item name="address" label="Địa chỉ kho" rules={[{ required: true, whitespace: true, message: 'Nhập địa chỉ kho' }]}><Input maxLength={1000} /></Form.Item>
       <Row gutter={12}><Col span={12}><Form.Item name="latitude" label="Vĩ độ" rules={required}><InputNumber min={-90} max={90} /></Form.Item></Col><Col span={12}><Form.Item name="longitude" label="Kinh độ" rules={required}><InputNumber min={-180} max={180} /></Form.Item></Col></Row>
-      <Row gutter={12}><Col span={12}><Form.Item name="workStartTime" label="Giờ mở kho" rules={required}><Input type="time" /></Form.Item></Col><Col span={12}><Form.Item name="workEndTime" label="Giờ đóng kho" rules={required}><Input type="time" /></Form.Item></Col></Row><Button htmlType="submit" type="primary" loading={mutation.saving}>{editing ? 'Lưu cập nhật' : 'Lưu kho vận tải'}</Button>
+      <Form.Item label="Giờ phục vụ">24/24</Form.Item>
+      <Button htmlType="submit" type="primary" loading={mutation.saving}>{editing ? 'Lưu cập nhật' : 'Lưu kho vận tải'}</Button>
     </Form></Modal>
   </main>;
 }
