@@ -97,14 +97,15 @@ test('lead sees only approval work and views branch data without mutation contro
   await expect(page.getByText('Không có quyền truy cập trong phạm vi đang chọn')).toBeVisible();
 });
 
-test('dispatcher can create orders, see the READY queue and open a separate publishing desk', async ({ page }) => {
+test('dispatcher can see the READY queue and open a separate publishing desk', async ({ page }) => {
   await provideReviewQueue(page);
   await page.goto('/');
   await quickLogin(page, 'Điều phối viên vận tải');
-  await expect(page.getByRole('button', { name: 'Tạo yêu cầu liên kho' })).toBeVisible();
-  await page.getByText('Yêu cầu thuộc chi nhánh', { exact: true }).click();
-  await page.getByText('READY toàn mạng để ghép chuyến', { exact: true }).last().click();
   await expect(page.getByRole('button', { name: 'Tạo yêu cầu liên kho' })).toHaveCount(0);
+  await expect(page.getByLabel('Phạm vi yêu cầu')).toHaveCount(0);
+  const ready = page.getByRole('button', { name: 'Đơn sẵn sàng toàn mạng' });
+  await ready.click();
+  await expect(ready).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('menuitem', { name: 'Lập kế hoạch', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Lập kế hoạch liên kho' })).toBeVisible();
   await expect(page.getByText('1. Thiết Lập Chuyến Đi Mới', { exact: true })).toBeVisible();

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { Alert, App, Button, Card, Col, Form, Input, InputNumber, Modal, Row, Select, Space, Table, Tag, Typography } from 'antd';
 import { hubApi, HubOrderFilters, HubReviewFields } from '../api/hub';
 import { getRealtimeSocket } from '../api/realtime';
@@ -14,6 +15,7 @@ import PackageFields, { blankPackage } from '../components/PackageFields';
 import { OrderDetailDrawer } from '../components/OrderDetailDrawer';
 import { HubReadyOrderDrawer, readyWarehouseLabel } from '../components/HubReadyOrderDrawer';
 import HubRelayTracking from '../components/HubRelayTracking';
+import './HubOrdersPage.css';
 
 const required = [{ required: true, message: 'Vui lòng nhập thông tin' }];
 const reviewLabels: Record<string, string> = { SUBMITTED: 'Chờ duyệt yêu cầu', NEEDS_INFORMATION: 'Cần bổ sung', APPROVED: 'Đã duyệt yêu cầu', REJECTED: 'Đã từ chối' };
@@ -32,13 +34,12 @@ export default function HubOrdersPage() {
   const resource = useHubResource(stableLoad), mutation = useHubMutation();
   const currentPage = resource.data?.ready === ready ? resource.data.page : undefined;
   const reload = resource.reload;
-  const [editing, setEditing] = useState<HubOrder>(), [open, setOpen] = useState(false), [detail, setDetail] = useState<HubOrder>();
+  const [editing, setEditing] = useState<HubOrder>(), [detail, setDetail] = useState<HubOrder>();
   const [readyDetail, setReadyDetail] = useState<HubReadyOrder | null>(null);
   const [trackingRelay, setTrackingRelay] = useState<HubOrder>();
   const [reviewing, setReviewing] = useState<HubOrder>(), [cancelling, setCancelling] = useState<HubOrder>();
   const [quoting, setQuoting] = useState<HubOrder>();
   const [quoteForm] = Form.useForm<{ amountVnd: number }>();
-  const [sourceBranch, setSourceBranch] = useState<string>();
   const [form] = Form.useForm<HubOrderInput>(), [reviewForm] = Form.useForm<HubReviewFields>(), [cancelForm] = Form.useForm<{ reason: string }>();
   const reviewDecision = Form.useWatch('decision', reviewForm);
   const reviewId = reviewing?.id;
@@ -49,7 +50,7 @@ export default function HubOrdersPage() {
   const sourceReplacementId = Form.useWatch('sourceReplacementId', reviewForm);
   const destinationReplacementId = Form.useWatch('destinationReplacementId', reviewForm);
   const replacingWarehouse = reviewDecision === 'APPROVED' && !!options && (options.source.full || options.destination.full);
-  const quoteVersion = replacingWarehouse && (!options.source.full || sourceReplacementId) &&
+  const quoteVersion = reviewDecision === 'APPROVED' && options && (!options.source.full || sourceReplacementId) &&
     (!options.destination.full || destinationReplacementId) ? options.version : undefined;
   const loadWarehouseQuote = useCallback(async () => {
     if (!reviewId || quoteVersion === undefined) return;
@@ -61,6 +62,12 @@ export default function HubOrdersPage() {
     warehouseQuote.data?.sourceReplacementId === sourceReplacementId && warehouseQuote.data?.destinationReplacementId === destinationReplacementId
     ? warehouseQuote.data : undefined;
   useEffect(() => {
+    if (!currentQuote) return;
+    const savedEstimate = reviewing?.reviewStatus === 'APPROVED' && !sourceReplacementId && !destinationReplacementId
+      ? reviewing.hubEstimatedAmountVnd : undefined;
+    reviewForm.setFieldValue('estimatedAmountVnd', savedEstimate ?? currentQuote.amountVnd ?? undefined);
+  }, [currentQuote, reviewForm, reviewing, sourceReplacementId, destinationReplacementId]);
+  useEffect(() => {
     const socket = getRealtimeSocket();
     const refresh = () => reload();
     const join = () => { if (branchId) socket?.emit('join:branch', branchId); refresh(); };
@@ -68,25 +75,24 @@ export default function HubOrdersPage() {
     socket?.on('connect', join); socket?.on('hub:order-updated', refresh); socket?.on('hub:planning-queue-updated', refresh);
     return () => { socket?.off('connect', join); socket?.off('hub:order-updated', refresh); socket?.off('hub:planning-queue-updated', refresh); };
   }, [branchId, reload]);
-  const begin = async (order?: HubOrder) => {
+  const begin = async (order: HubOrder) => {
     mutation.clearError(); form.resetFields();
-    if (!order) { setEditing(undefined); setSourceBranch(branchId); form.setFieldsValue({ items: [{ description: '', packageType: 'CARTON', packages: [blankPackage()] }] }); setOpen(true); return; }
     const result = await mutation.run('read-order', { id: order.id }, () => hubApi.order(order.id));
     if (!result.ok) return;
     const current = result.value, pickup = current.stops.find(s => s.type === 'PICKUP'), delivery = current.stops.find(s => s.type === 'DELIVERY');
-    setEditing(current); setSourceBranch(current.branchId);
+    setEditing(current);
     form.setFieldsValue({ customerId: current.customerId, sourceLocationId: pickup?.locationId ?? undefined, destinationLocationId: delivery?.locationId ?? undefined, relayLocationId: current.hubRelayLocationId,
       sender: { name: pickup?.contactName ?? '', phone: pickup?.contactPhone ?? '', email: pickup?.contactEmail ?? undefined },
       recipient: { name: delivery?.contactName ?? '', phone: delivery?.contactPhone ?? '', email: delivery?.contactEmail ?? undefined },
       pickupServiceDurationMinutes: pickup?.serviceDurationMinutes, deliveryServiceDurationMinutes: delivery?.serviceDurationMinutes, notes: current.notes,
       items: current.items.map(i => ({ id: i.id, sku: i.sku, description: i.description, packageType: i.packageType, packages: i.packages.map(p => ({ ...p, allowedOrientations: p.allowedOrientations ?? undefined })) })) });
-    setOpen(true);
   };
   const save = async (values: HubOrderInput) => {
-    const body: HubOrderInput = { ...values, ...(editing ? { relayLocationId: values.relayLocationId ?? null } : {}),
+    if (!editing) return;
+    const body = { ...values, relayLocationId: values.relayLocationId ?? null, version: editing.version,
       items: prepareHubOrderItems(values.items) };
-    const result = await mutation.run('save-hub-order', { id: editing?.id, version: editing?.version, ...body }, key => editing ? hubApi.updateOrder(editing.id, { ...body, version: editing.version }, key) : hubApi.createOrder(body, key));
-    if (result.ok) { setOpen(false); setDetail(result.value); resource.reload(); void message.success('Đã lưu yêu cầu liên kho'); }
+    const result = await mutation.run('save-hub-order', { id: editing.id, ...body }, key => hubApi.updateOrder(editing.id, body, key));
+    if (result.ok) { setEditing(undefined); setDetail(result.value); resource.reload(); void message.success('Đã lưu yêu cầu liên kho'); }
   };
   const act = async (order: HubOrder, action: 'submit' | 'review' | 'cancel', fields: HubReviewFields & { reason?: string } = {}) => {
     const body = { version: order.version, ...fields };
@@ -101,40 +107,44 @@ export default function HubOrdersPage() {
   const canCancel = (order: HubOrder) => canWrite(order) && !order.hubCancellationPending &&
       (!order.hubIntakeReview || order.hubIntakeReview.state === 'ACCEPTED') &&
       ['DRAFT', 'CONFIRMED', 'ASSIGNED'].includes(order.status);
-  return <main id="main-content" className="tms-page" style={{ padding: 20 }}>
-    <Typography.Title level={2}>{isCompanyAdmin(user) ? 'Duyệt đơn hàng' : 'Yêu cầu vận chuyển liên kho'}</Typography.Title>
-    <Typography.Paragraph>{ready
-      ? 'Đơn đã sẵn sàng để lập chuyến trên toàn mạng lưới.'
-      : can('orders.write') ? 'Tiếp nhận, duyệt yêu cầu và theo dõi đối soát kiện trong phạm vi đang làm việc.'
-      : 'Tra cứu tiến độ yêu cầu, dịch vụ và kiểm đếm của chi nhánh.'}</Typography.Paragraph>
-    <Space wrap style={{ marginBottom: 16 }}>
-      {can('orders.write') && !ready && <Button type="primary" onClick={() => void begin()}>Tạo yêu cầu liên kho</Button>}
-      {can('trips.plan') && <Select aria-label="Phạm vi yêu cầu" value={ready ? 'READY' : 'OWN'} onChange={v => {
-        filterForm.setFieldValue('warehouseReceiving', undefined);
-        setFilters(current => ({ ...current, warehouseReceiving: undefined }));
-        setReady(v === 'READY'); setDetail(undefined); setReadyDetail(null); setPage(1);
-      }} options={[{ value: 'OWN', label: branchId ? 'Yêu cầu thuộc chi nhánh' : 'Yêu cầu toàn công ty' }, { value: 'READY', label: 'Đơn sẵn sàng toàn mạng' }]} style={{ minWidth: 280, maxWidth: '100%' }} />}
-      <Button onClick={resource.reload} loading={resource.loading}>Tải lại yêu cầu</Button>
-    </Space>
+  return <main id="main-content" className="tms-page">
+    <header className="tms-page-header">
+      <Typography.Title level={2}>{isCompanyAdmin(user) ? 'Duyệt đơn hàng' : 'Yêu cầu vận chuyển liên kho'}</Typography.Title>
+      <div className="tms-page-actions">
+        {can('trips.plan') && <Button type={ready ? 'primary' : 'default'} aria-pressed={ready} onClick={() => {
+          filterForm.setFieldValue('warehouseReceiving', undefined);
+          setFilters(current => ({ ...current, warehouseReceiving: undefined }));
+          setReady(!ready); setDetail(undefined); setReadyDetail(null); setPage(1);
+        }}>Đơn sẵn sàng toàn mạng</Button>}
+        <Button icon={<ReloadOutlined />} onClick={resource.reload} loading={resource.loading}>Tải lại</Button>
+      </div>
+    </header>
     {(resource.error || mutation.error) && <Alert type="error" showIcon message={resource.error || mutation.error} action={<Button onClick={resource.reload}>Thử lại</Button>} />}
-    <Form form={filterForm} layout="inline" onFinish={values => {
-      const cleaned = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined && value !== ''));
-      setFilters({ ...cleaned, createdFrom: values.createdFrom ? new Date(values.createdFrom + 'T00:00:00+07:00').toISOString() : undefined,
-        createdTo: values.createdTo ? new Date(values.createdTo + 'T00:00:00+07:00').toISOString() : undefined }); setPage(1);
-    }} style={{ marginBlock: 16, gap: 8 }}>
-      <Form.Item name="search" label="Tìm đơn"><Input placeholder={ready ? 'Mã đơn' : 'Mã đơn hoặc tên khách'} allowClear /></Form.Item>
-      <Form.Item name="status" label="Trạng thái"><Select aria-label="Trạng thái" allowClear style={{ width: 150 }} options={['DRAFT','CONFIRMED','ASSIGNED','IN_TRANSIT','COMPLETED','CANCELLED'].map(value => ({ value, label: value }))} /></Form.Item>
-      <Form.Item name="reviewStatus" label="Duyệt yêu cầu"><Select aria-label="Duyệt yêu cầu" allowClear style={{ width: 180 }} options={Object.entries(reviewLabels).map(([value, label]) => ({ value, label }))} /></Form.Item>
-      <Form.Item name="sourceLocationId" label="Kho nguồn" style={{ width: 270 }}><AssignedWarehouseSelect label="Lọc kho nguồn" /></Form.Item>
-      <Form.Item name="destinationLocationId" label="Kho đích" style={{ width: 270 }}><AssignedWarehouseSelect label="Lọc kho đích" /></Form.Item>
-      {!ready && <Form.Item name="warehouseReceiving" label="Tiếp nhận kho" preserve={false}>
-        <Select aria-label="Tiếp nhận kho" placeholder="Tất cả" allowClear style={{ width: 150 }}
-          options={[{ value: 'FULL', label: 'Có kho đầy' }]} />
-      </Form.Item>}
-      <Form.Item name="createdFrom" label="Tạo từ ngày"><Input type="date" /></Form.Item>
-      <Form.Item name="createdTo" label="Đến trước ngày"><Input type="date" /></Form.Item>
-      <Button htmlType="submit">Lọc đơn</Button><Button onClick={() => { filterForm.resetFields(); setFilters({}); setPage(1); }}>Xóa bộ lọc</Button>
-    </Form>
+    <Card size="small" className="hub-order-filters">
+      <Form form={filterForm} name="hub-order-filters" aria-label="Bộ lọc đơn hàng" layout="vertical" className="hub-order-filters__grid" onFinish={values => {
+        const cleaned = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined && value !== ''));
+        setFilters({ ...cleaned, createdFrom: values.createdFrom ? new Date(values.createdFrom + 'T00:00:00+07:00').toISOString() : undefined,
+          createdTo: values.createdTo ? new Date(values.createdTo + 'T00:00:00+07:00').toISOString() : undefined }); setPage(1);
+      }}>
+        <Form.Item name="search" label="Tìm đơn" className={ready ? 'hub-order-filters__search hub-order-filters__search--ready' : 'hub-order-filters__search'}>
+          <Input prefix={<SearchOutlined />} placeholder={ready ? 'Mã đơn' : 'Mã đơn hoặc tên khách'} allowClear />
+        </Form.Item>
+        <Form.Item name="status" label="Trạng thái"><Select aria-label="Trạng thái" placeholder="Tất cả" allowClear options={['DRAFT','CONFIRMED','ASSIGNED','IN_TRANSIT','COMPLETED','CANCELLED'].map(value => ({ value, label: value }))} /></Form.Item>
+        <Form.Item name="reviewStatus" label="Duyệt yêu cầu"><Select aria-label="Duyệt yêu cầu" placeholder="Tất cả" allowClear options={Object.entries(reviewLabels).map(([value, label]) => ({ value, label }))} /></Form.Item>
+        {!ready && <Form.Item name="warehouseReceiving" label="Tiếp nhận kho" preserve={false}>
+          <Select aria-label="Tiếp nhận kho" placeholder="Tất cả" allowClear
+            options={[{ value: 'FULL', label: 'Có kho đầy' }]} />
+        </Form.Item>}
+        <Form.Item name="sourceLocationId" label="Kho nguồn"><AssignedWarehouseSelect label="Lọc kho nguồn" /></Form.Item>
+        <Form.Item name="destinationLocationId" label="Kho đích"><AssignedWarehouseSelect label="Lọc kho đích" /></Form.Item>
+        <Form.Item name="createdFrom" label="Tạo từ ngày"><Input type="date" /></Form.Item>
+        <Form.Item name="createdTo" label="Đến trước ngày"><Input type="date" /></Form.Item>
+        <div className="hub-order-filters__actions">
+          <Button onClick={() => { filterForm.resetFields(); setFilters({}); setPage(1); }}>Xóa bộ lọc</Button>
+          <Button type="primary" htmlType="submit">Lọc đơn</Button>
+        </div>
+      </Form>
+    </Card>
     <Table<HubOrder | HubReadyOrder> rowKey="id" loading={resource.loading} dataSource={currentPage?.items ?? []} scroll={{ x: 1000 }} locale={{ emptyText: 'Chưa có yêu cầu phù hợp' }} pagination={{ current: page, pageSize, total: currentPage?.total ?? 0, onChange: (p, size) => { setPage(p); setPageSize(size); } }} columns={[
       { title: ready ? 'Mã đơn' : 'Mã / khách hàng', render: (_, o) => 'packages' in o ? o.orderNumber : <>{o.orderNumber}<br />{o.customer.name}</> },
       { title: 'Kho nguồn → kho đích', render: (_, o) => 'packages' in o
@@ -209,15 +219,15 @@ export default function HubOrdersPage() {
       </Form>
     </Modal>
     {trackingRelay && <HubRelayTracking order={trackingRelay} onClose={() => setTrackingRelay(undefined)} />}
-    <Modal title={editing ? `Sửa ${editing.orderNumber}` : 'Tạo yêu cầu liên kho'} open={open} width={1000} footer={null} maskClosable={false} closable={!mutation.saving} onCancel={() => { if (!mutation.saving) setOpen(false); }}>
+    <Modal title={editing && `Sửa ${editing.orderNumber}`} open={!!editing} width={1000} footer={null} maskClosable={false} closable={!mutation.saving} onCancel={() => { if (!mutation.saving) setEditing(undefined); }}>
       {mutation.error && <Alert type="error" message={mutation.error} />}
       <Form form={form} layout="vertical" onFinish={save} disabled={mutation.saving}>
-        <Row gutter={16}><Col xs={24} md={12}><Form.Item name="sourceLocationId" label="Kho nguồn" rules={required}><AssignedWarehouseSelect label="Kho nguồn" branchId={editing?.branchId ?? branchId} selectedLabel={editing?.stops.find(s => s.type === 'PICKUP')?.address} onWarehouse={w => { setSourceBranch(w.managingBranchId); if (!editing) form.setFieldValue('customerId', undefined); }} /></Form.Item></Col>
+        <Row gutter={16}><Col xs={24} md={12}><Form.Item name="sourceLocationId" label="Kho nguồn" rules={required}><AssignedWarehouseSelect label="Kho nguồn" branchId={editing?.branchId} selectedLabel={editing?.stops.find(s => s.type === 'PICKUP')?.address} /></Form.Item></Col>
           <Col xs={24} md={12}><Form.Item name="destinationLocationId" label="Kho đích" dependencies={['sourceLocationId']} rules={[...required, { validator: (_, value: string) => value && value === form.getFieldValue('sourceLocationId') ? Promise.reject(new Error('Kho đích phải khác kho nguồn')) : Promise.resolve() }]}><AssignedWarehouseSelect label="Kho đích" selectedLabel={editing?.stops.find(s => s.type === 'DELIVERY')?.address} /></Form.Item></Col></Row>
         <Form.Item name="relayLocationId" label="Kho trung chuyển (nếu có)">
           <WarehouseSelect label="Kho trung chuyển" allowClear />
         </Form.Item>
-        <Form.Item name="customerId" label="Khách hàng gửi" rules={required}><CustomerSelect branchId={sourceBranch} disabled={!!editing} /></Form.Item>
+        <Form.Item name="customerId" label="Khách hàng gửi" rules={required}><CustomerSelect branchId={editing?.branchId} disabled /></Form.Item>
         <Row gutter={16}>{(['sender','recipient'] as const).map((key, i) => <Col xs={24} md={12} key={key}><Card title={i ? 'Liên hệ bên nhận' : 'Liên hệ bên gửi'} size="small">
           <Form.Item name={[key,'name']} label="Họ tên" rules={[...required, { whitespace: true, max: 150 }]}><Input /></Form.Item>
           <Form.Item name={[key,'phone']} label="Số điện thoại" rules={[...required, { whitespace: true, max: 50 }]}><Input /></Form.Item>
@@ -253,7 +263,7 @@ export default function HubOrdersPage() {
           return;
         }
         if (values.decision === 'APPROVED') {
-          if (replacingWarehouse && !currentQuote) return;
+          if (!currentQuote || warehouseQuote.loading || warehouseQuote.error) return;
           void act(reviewing, 'review', { ...values, expectedAutomaticAmountVnd: currentQuote?.amountVnd ?? undefined });
         }
         else void act(reviewing, 'review', { decision: values.decision, note: values.note });
@@ -276,21 +286,21 @@ export default function HubOrdersPage() {
                 options={field.end.options.map(option => ({ value: option.id, label: `${option.code} · ${option.name} · ${(option.distanceMeters / 1000).toFixed(1)} km` }))}
                 notFoundContent="Chưa tìm được kho phù hợp" />
             </Form.Item>)}
-          {replacingWarehouse && quoteVersion !== undefined && warehouseQuote.loading && <Typography.Paragraph>Đang tính cước dự kiến…</Typography.Paragraph>}
-          {replacingWarehouse && warehouseQuote.error && <Alert type="error" message={warehouseQuote.error} action={<Button onClick={warehouseQuote.reload}>Tính lại cước</Button>} />}
+          {quoteVersion !== undefined && warehouseQuote.loading && <Typography.Paragraph>Đang tính cước dự kiến…</Typography.Paragraph>}
+          {quoteVersion !== undefined && warehouseQuote.error && <Alert type="error" message={warehouseQuote.error} action={<Button onClick={warehouseQuote.reload}>Tính lại cước</Button>} />}
           {currentQuote?.amountVnd != null && <Alert type="info" showIcon
             message={`Cước dự kiến ${currentQuote.amountVnd.toLocaleString('vi-VN')} ₫`} />}
-          {!replacingWarehouse && reviewing?.hubEstimatedAmountVnd != null && <Alert type="info" showIcon
-            message={`Cước dự kiến ${reviewing.hubEstimatedAmountVnd.toLocaleString('vi-VN')} ₫`} />}
-          {(replacingWarehouse ? currentQuote?.amountVnd === null : options.hasRequestedAddresses || reviewing?.hubEstimatedAmountVnd != null) && <Form.Item name="estimatedAmountVnd" label="Cước dự kiến nhập tay (VND)" preserve={false}
-            extra="Hệ thống tự tính khi tuyến có biểu cước. Chỉ nhập tay cho tuyến chưa cấu hình."
-            rules={[{ required: replacingWarehouse, type: 'integer', min: 0, max: 999999999 }]}>
+          {currentQuote?.amountVnd === null && <Alert type="warning" showIcon
+            message="Tuyến chưa có đủ dữ liệu biểu cước để tự tính." />}
+          {currentQuote && <Form.Item name="estimatedAmountVnd" label="Cước dự kiến gửi khách (VND)" preserve={false}
+            extra="Cước chính thức được tính theo số đo trên phiếu kiểm đếm đã xác nhận và biểu cước áp dụng."
+            rules={[{ required: replacingWarehouse || options.hasRequestedAddresses, type: 'integer', min: 0, max: 999999999 }]}>
             <InputNumber min={0} max={999999999} precision={0} style={{ width: '100%' }} />
           </Form.Item>}
         </>}
         <Form.Item name="note" label="Lý do / thông tin cần bổ sung" dependencies={['decision']} rules={[{ validator: (_, value: string) => reviewForm.getFieldValue('decision') !== 'APPROVED' && !value?.trim() ? Promise.reject(new Error('Cần ghi lý do hoặc thông tin thiếu')) : Promise.resolve() }]}><Input.TextArea maxLength={2000} /></Form.Item>
         <Button htmlType="submit" type="primary" loading={mutation.saving || (!counterReview && reviewDecision === 'APPROVED' && warehouseOptions.loading)}
-          disabled={!counterReview && reviewDecision === 'APPROVED' && (!options || (replacingWarehouse && (!currentQuote || !!warehouseQuote.error)))}>
+          disabled={!counterReview && reviewDecision === 'APPROVED' && (!options || !currentQuote || warehouseQuote.loading || !!warehouseQuote.error)}>
           {counterReview && reviewDecision === 'APPROVED' ? 'Duyệt và xác nhận kiểm đếm' : replacingWarehouse ? 'Gửi phương án cho khách' : 'Lưu quyết định'}
         </Button>
       </Form>

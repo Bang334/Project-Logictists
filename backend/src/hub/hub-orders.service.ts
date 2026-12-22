@@ -1,5 +1,5 @@
 import { HUB_ORDER_NUMBER_PREFIX, hubOrderWhere } from '../orders/hub-order-mode';
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { Principal, assertPermission, branchFilter, grantAllows, hasCompanyPermission, isWarehouseGrant } from '../auth/access';
@@ -12,7 +12,7 @@ import { hubReadyOrderSelect, serializeHubReadyOrder } from '../orders/hub-ready
 import { hubDemoCohort, withOperationalOrders } from '../orders/hub-demo-cohort';
 import { OutboxService } from '../common/services/outbox.service';
 import { HubCommandService, hubJson } from './hub-command.service';
-import { ConfirmHubServiceDto, CreateHubOrderDto, HubCancelDto, HubOrderQueryDto, HubPageDto, HubWarehouseQuoteDto, ReviewHubOrderDto, UpdateHubOrderDto } from './hub.dto';
+import { ConfirmHubServiceDto, CreateHubOrderDto, HubCancelDto, HubOrderQueryDto, HubPageDto, HubRequestedPointDto, HubWarehouseQuoteDto, ReviewHubOrderDto, UpdateHubOrderDto } from './hub.dto';
 import { hubOrderQuery } from './hub-order-query';
 import { requireWarehouse, requireWarehouseIntakeOperator } from './hub-access';
 import { ConfirmCounterOrderDto, CounterIntakeDecisionDto, CreateCounterOrderDto, counterPhone, counterServiceConfirmedEvent } from './counter-order.dto';
@@ -299,6 +299,37 @@ export class HubOrdersService {
     });
   }
 
+  async counterDestination(user: Principal, locationId: string, point: HubRequestedPointDto) {
+    const candidates = await this.prisma.$transaction(async tx => {
+      await requireWarehouseIntakeOperator(tx, user, locationId);
+      const now = new Date();
+      const routes = await tx.warehouseServiceRoute.findMany({ where: {
+        sourceLocationId: locationId, active: true, effectiveFrom: { lte: now },
+        OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }],
+        destinationLocation: { ...receivingWarehouse, id: { not: locationId }, receivingFull: false },
+      }, select: { id: true, freightTariff: true, destinationLocation: { select: optionSelection } } });
+      const tariffFor = await this.freightTariffReader(tx);
+      return routes.filter(tariffFor).map(route => route.destinationLocation);
+    });
+    if (!candidates.length) {
+      throw new ConflictException({ code: 'HUB_COUNTER_NO_DESTINATION',
+        message: 'Kho nguồn chưa có tuyến trực tiếp còn hiệu lực, có biểu cước đến kho đang tiếp nhận.' });
+    }
+    // Routing runs after the authorization and candidate queries release their database locks.
+    const signal = AbortSignal.timeout(18000);
+    const options = await nearbyWarehouseOptions(this.routing, point, candidates, 'recipient', Infinity, signal).catch(error => {
+      if (signal.aborted) throw new ServiceUnavailableException('Tìm kho đích quá thời gian. Vui lòng thử lại.');
+      throw error;
+    });
+    const nearest = options[0];
+    if (!nearest) {
+      throw new ConflictException({ code: 'HUB_COUNTER_NO_REACHABLE_DESTINATION',
+        message: 'Không tìm được đường bộ từ kho đủ điều kiện đến địa chỉ này. Hãy kiểm tra lại địa chỉ gửi đến.' });
+    }
+    const { id, code, name, address, distanceMeters } = nearest;
+    return { id, code, name, address, distanceMeters };
+  }
+
   async counterDrafts(user: Principal, locationId: string, page: HubPageDto) {
     return this.prisma.$transaction(async tx => {
       const source = await requireWarehouseIntakeOperator(tx, user, locationId);
@@ -323,6 +354,10 @@ export class HubOrdersService {
         const customer = await prepareCounterCustomer(tx, source.managingBranchId, current.id, input);
         const booking: CreateHubOrderDto = { customerId: customer.id, sourceLocationId: locationId,
           destinationLocationId: input.destinationLocationId, relayLocationId: input.relayLocationId,
+          requestedAddresses: input.recipientAddress ? {
+            sender: { address: source.address, latitude: source.latitude, longitude: source.longitude },
+            recipient: input.recipientAddress,
+          } : undefined,
           recipient: input.recipient, items: input.items, notes: input.notes,
           pickupServiceDurationMinutes: input.pickupServiceDurationMinutes ?? defaultCounterStopMinutes,
           deliveryServiceDurationMinutes: input.deliveryServiceDurationMinutes ?? defaultCounterStopMinutes,
@@ -454,17 +489,20 @@ export class HubOrdersService {
       destination: { full: destination.receivingFull, options: destinationOptions } };
   }
 
+  private async freightTariffReader(tx: Prisma.TransactionClient) {
+    const policy = await tx.hubFreightPolicy.findUnique({ where: { id: networkFreightPolicyId } });
+    return (route: { id: string; freightTariff: Prisma.JsonValue }) =>
+      policy ? networkFreightLeg(policy, route.id) : readFreightTariff(route.freightTariff);
+  }
+
   private async freightQuote(tx: Prisma.TransactionClient, order: OrderRecord,
     routes: readonly { id: string; freightTariff: Prisma.JsonValue }[], allowIncomplete = false) {
     if (!routes.length) return null;
-    const policy = await tx.hubFreightPolicy.findUnique({ where: { id: networkFreightPolicyId } });
-    const tariffs = routes.flatMap(route => {
-      const tariff = policy ? networkFreightLeg(policy, route.id) : readFreightTariff(route.freightTariff);
-      return tariff ? [tariff] : [];
-    });
+    const tariffFor = await this.freightTariffReader(tx);
+    const tariffs = routes.map(tariffFor).filter(tariff => tariff !== null);
     if (!tariffs.length) return null;
     if (tariffs.length !== routes.length) {
-      if (allowIncomplete || policy) return null;
+      if (allowIncomplete || 'kind' in tariffs[0]) return null;
       throw new ConflictException('Cần cấu hình biểu cước cho đủ các chặng.');
     }
     return { tariffs, amountVnd: calculateFreight(tariffs, order.items.flatMap(item => item.packages), Number(order.charges[0]?.amount ?? 0)) };
@@ -549,7 +587,7 @@ export class HubOrdersService {
           throw new ConflictException('Cước dự kiến đã thay đổi. Hãy xem lại cước trước khi gửi khách.');
         }
         if (quote) {
-          estimatedAmountVnd = quote.amountVnd;
+          estimatedAmountVnd = input.estimatedAmountVnd ?? quote.amountVnd;
           tariffSnapshot = hubJson(quote.tariffs);
         } else if ((order.hubRequestedAddresses || replacementIds.some(Boolean)) && estimatedAmountVnd == null) {
           throw new BadRequestException('Tuyến chưa có biểu cước. Cần nhập cước dự kiến hoặc cấu hình biểu cước tuyến.');

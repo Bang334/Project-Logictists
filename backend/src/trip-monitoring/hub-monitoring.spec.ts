@@ -16,7 +16,7 @@ function setup() {
   const receipt = { id: 'receipt', tripStopId: 'stop', locationId: 'warehouse', status: 'CONFIRMED', items: [{ id: 'line', packageId: 'p', result: 'RECEIVED', condition: 'GOOD' }] };
   const db = {
     gpsAlertEvent: { findMany: jest.fn().mockResolvedValue([{id:'a',action:'CLOSE',reason:'RECOVERED'}]) },
-    trip: { findFirst: jest.fn().mockResolvedValue({ id: 'trip', version: 2 }), findUniqueOrThrow: jest.fn().mockResolvedValue({ routeGeometry: null }) },
+    trip: { findFirst: jest.fn().mockResolvedValue({ id: 'trip', version: 2, assignments: [] }), findUniqueOrThrow: jest.fn().mockResolvedValue({ routeGeometry: null }) },
     stopTask: { count: jest.fn().mockResolvedValue(1) }, tripStop: { findMany: jest.fn().mockResolvedValue([stop]) },
     warehouseReceipt: { findMany: jest.fn().mockResolvedValue([receipt]) }, loadPlan: { findFirst: jest.fn().mockResolvedValue(null) },
     tripExecutionSnapshot: { findUnique: jest.fn(() => { throw new Error('Legacy snapshot queried'); }) },
@@ -34,7 +34,7 @@ describe('warehouse evidence on trip monitoring', () => {
       process.env.VALHALLA_URL = 'http://localhost:18032';
       const { db, stop, service } = setup();
       Object.assign(stop, { plannedArrivalTime: new Date(+now + 60000), actualArrivalTime: null });
-      db.trip.findFirst.mockResolvedValue({ id: 'trip', status: 'IN_PROGRESS' });
+      db.trip.findFirst.mockResolvedValue({ id: 'trip', status: 'IN_PROGRESS', assignments: [] });
       jest.spyOn(departure, 'gpsWarehouseDepartureEnabled').mockReturnValue(true);
       const trip: tracking.ShopLiveTrip = { tripId: 'trip', version: 'a', packageIds: ['p'], etaAccuracyM: 8,
         position: { latitude: 10, longitude: 106, measuredAt: now },
@@ -64,6 +64,20 @@ describe('warehouse evidence on trip monitoring', () => {
     expect(db.tripExecutionSnapshot.findUnique).not.toHaveBeenCalled();
     const select = JSON.stringify(db.tripStop.findMany.mock.calls[0]);
     expect(select).not.toContain('pickupResult'); expect(select).not.toContain('deliveryState');
+  });
+  it('exposes the phone only for an assignment that can still belong to the trip crew', async () => {
+    const { db, service } = setup();
+    db.trip.findFirst.mockResolvedValue({ id: 'trip', assignments: [
+      { role: 'PRIMARY', status: 'ACCEPTED', driver: { id: 'current', fullName: 'Current', phone: '0900000001' } },
+      { role: 'FORMER_PRIMARY', status: 'ACCEPTED', driver: { id: 'former', fullName: 'Former', phone: '0900000002' } },
+      { role: 'SECONDARY', status: 'ASSIGNED', driver: { id: 'support', fullName: 'Support', phone: ' ' } },
+    ] });
+    const detail = await service.detail(actor, 'trip');
+    expect(detail.assignments.map(assignment => assignment.driver)).toEqual([
+      { id: 'current', fullName: 'Current', phone: '0900000001' },
+      { id: 'former', fullName: 'Former' },
+      { id: 'support', fullName: 'Support', phone: null },
+    ]);
   });
   it('denies access before reading warehouse evidence for a trip outside scope', async () => {
     const { db, service } = setup(); db.trip.findFirst.mockResolvedValue(null);

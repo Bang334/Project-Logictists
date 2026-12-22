@@ -223,15 +223,35 @@ test('warehouse counter booking and Shop share orders and keep the source receip
     const selfPlaced = await expect(orders, customerToken, 201, { ...orderInput, sourceLocationId: source.id, customerId: shopOrder.customerId,
       pickupServiceDurationMinutes: 10, deliveryServiceDurationMinutes: 10 });
     const submitted = await expect(orders + '/' + selfPlaced.id + '/submit', customerToken, 201, { version: selfPlaced.version });
-    const approved = await expect(orders + '/' + selfPlaced.id + '/review', admin, 201, { version: submitted.version, decision: 'APPROVED' });
+    const selfPlacedPath = orders + '/' + selfPlaced.id;
+    const quoted = await expect(selfPlacedPath + '/warehouse-quote', admin, 201, { version: submitted.version });
+    assert.equal(quoted.amountVnd, 10000);
+    const approved = await expect(selfPlacedPath + '/review', admin, 201, {
+      version: submitted.version, decision: 'APPROVED', expectedAutomaticAmountVnd: quoted.amountVnd, estimatedAmountVnd: 11000,
+    });
     assert.equal(approved.status, 'DRAFT');
-    const customerConfirmed = await expect(orders + '/' + selfPlaced.id + '/confirm-service', customerToken, 201, {
-      version: approved.version, acceptedProtectionFeeVnd: 0, acceptedEstimatedAmountVnd: approved.hubEstimatedAmountVnd,
+    assert.equal(approved.hubEstimatedAmountVnd, 11000);
+    assert.equal(approved.hubFinalAmountVnd, null);
+    const customerConfirmed = await expect(selfPlacedPath + '/confirm-service', customerToken, 201, {
+      version: approved.version, acceptedProtectionFeeVnd: 0, acceptedEstimatedAmountVnd: 11000,
     });
     assert.equal(customerConfirmed.status, 'CONFIRMED');
     await expect(counter + '/' + selfPlaced.id + '/intake-decision', staff, 404, {
       version: customerConfirmed.version, decision: 'CANCEL', customerAgreed: true,
     });
+    const receipt = await expect(path + '/receipts', staff, 201, { receiptType: 'FROM_SHIPPER', items: [
+      { packageId: customerConfirmed.items[0].packages[0].id, result: 'RECEIVED', condition: 'GOOD',
+        measuredLengthMm: 100, measuredWidthMm: 200, measuredHeightMm: 300, measuredWeightG: '13000',
+        discrepancyReason: 'Reweighed at warehouse' },
+    ] });
+    const handoffPath = path + '/inbound-orders?view=handoff&orderNumber=' + encodeURIComponent(selfPlaced.orderNumber);
+    const handoff = async () => (await expect(handoffPath, staff, 200)).items.find(row => row.id === selfPlaced.id);
+    assert.equal((await handoff()).payment, undefined);
+    await expect(path + '/receipts/' + receipt.id + '/confirm', staff, 201, { version: receipt.version });
+    const billed = await expect(selfPlacedPath, customerToken, 200);
+    assert.equal(billed.hubEstimatedAmountVnd, 11000);
+    assert.equal(billed.hubFinalAmountVnd, 13000);
+    assert.deepEqual((await handoff()).payment, { version: billed.version, amountVnd: 13000 });
   } finally {
     await app.close();
   }

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, App, Button, Card, Checkbox, Col, Descriptions, Form, Input, Row, Select, Space, Table, Typography } from 'antd';
-import { counterStages, hubApi, type CounterOrder, type CounterOrderInput } from '../api/hub';
+import { mapboxApi } from '../api/client';
+import { counterStages, hubApi, type CounterOrder, type CounterOrderInput, type CounterRecipientAddress } from '../api/hub';
 import { prepareHubOrderItems } from '../utils/hubOrderItems';
 import { useHubMutation, useHubResource } from '../utils/useHubResource';
-import AssignedWarehouseSelect from './AssignedWarehouseSelect';
+import { MapLocationPickerModal } from './MapLocationPickerModal';
 import PackageFields, { blankPackage } from './PackageFields';
 
 const required = [{ required: true, message: 'Vui lòng nhập thông tin' }];
@@ -11,7 +12,9 @@ const normalizedPhone = (value: string) => value.trim().replace(/^\+84/, '0');
 const phonePattern = /^0[1-9]\d{8,9}$/;
 const money = (value: number) => `${value.toLocaleString('vi-VN')} ₫`;
 const blankLine = () => ({ description: '', packageType: 'CARTON', packages: [blankPackage()] });
-type CounterOrderForm = Omit<CounterOrderInput, 'sender'> & { sender: Pick<CounterOrderInput['sender'], 'name'> };
+type CounterOrderForm = Omit<CounterOrderInput, 'sender' | 'destinationLocationId' | 'recipientAddress'> & {
+  sender: Pick<CounterOrderInput['sender'], 'name'>;
+};
 
 export default function WarehouseCounterOrders({ warehouseId, revision, onHandoff }: {
   warehouseId: string;
@@ -24,6 +27,19 @@ export default function WarehouseCounterOrders({ warehouseId, revision, onHandof
   const [phone, setPhone] = useState('');
   const [phoneToLookup, setPhoneToLookup] = useState('');
   const [selectedId, setSelectedId] = useState<string>();
+  const [address, setAddress] = useState('');
+  const [addressQuery, setAddressQuery] = useState('');
+  const [recipientAddress, setRecipientAddress] = useState<CounterRecipientAddress>();
+  const [mapOpen, setMapOpen] = useState(false);
+  const addresses = useHubResource(useCallback(async () => {
+    if (addressQuery.length < 2) return;
+    return { query: addressQuery, matches: await mapboxApi.geocode(addressQuery) };
+  }, [addressQuery]));
+  const destination = useHubResource(useCallback(async () => {
+    if (!recipientAddress) return;
+    return { point: recipientAddress, warehouse: await hubApi.counterDestination(warehouseId, recipientAddress) };
+  }, [warehouseId, recipientAddress]));
+  const destinationWarehouse = destination.data?.point === recipientAddress ? destination.data?.warehouse : undefined;
   const [quote, setQuote] = useState<CounterOrder>();
   const [confirmed, setConfirmed] = useState<CounterOrder>();
   const [username, setUsername] = useState<string>();
@@ -49,9 +65,17 @@ export default function WarehouseCounterOrders({ warehouseId, revision, onHandof
     form.setFieldValue(['sender', 'name'], selected?.name ?? '');
   }, [form, lookup, selected]);
 
+  function selectRecipientAddress(point: CounterRecipientAddress) {
+    setAddress(point.address);
+    setAddressQuery('');
+    setRecipientAddress(point);
+    mutation.clearError();
+  }
+
   async function create(values: CounterOrderForm) {
-    if (!canEnterOrder || !lookup || values.packagesVerified !== true) return;
+    if (!canEnterOrder || !lookup || !recipientAddress || !destinationWarehouse || values.packagesVerified !== true) return;
     const body: CounterOrderInput = { ...values, customerId: selected?.id,
+      destinationLocationId: destinationWarehouse.id, recipientAddress,
       sender: { name: values.sender.name.trim(), phone: lookup.phone },
       recipient: { name: values.recipient.name.trim(), phone: values.recipient.phone.trim() },
       items: prepareHubOrderItems(values.items, { includeTopLoad: false }) };
@@ -62,6 +86,9 @@ export default function WarehouseCounterOrders({ warehouseId, revision, onHandof
     setPhone('');
     setPhoneToLookup('');
     setSelectedId(undefined);
+    setAddress('');
+    setAddressQuery('');
+    setRecipientAddress(undefined);
     form.resetFields();
     setPage(1);
     drafts.reload();
@@ -140,9 +167,46 @@ export default function WarehouseCounterOrders({ warehouseId, revision, onHandof
       {canEnterOrder && <Form form={form} layout="vertical" disabled={mutation.saving} onFinish={create} initialValues={{ items: [blankLine()] }}>
         <Form.Item name={['sender', 'name']} label="Họ tên khách gửi" rules={[...required, { whitespace: true, max: 150 }]}
           style={{ maxWidth: 420 }}><Input /></Form.Item>
-        <Form.Item name="destinationLocationId" label="Kho đích" style={{ maxWidth: 420 }} rules={[...required, {
-          validator: async (_, value: string) => { if (value === warehouseId) throw new Error('Kho đích phải khác kho nguồn.'); },
-        }]}><AssignedWarehouseSelect label="Kho đích" /></Form.Item>
+        <Form.Item label="Địa chỉ gửi đến" htmlFor="counter-recipient-address" required style={{ maxWidth: 620 }}>
+          <Space direction="vertical" style={{ width: '100%' }}>
+            <Input.Search id="counter-recipient-address" aria-label="Địa chỉ gửi đến"
+              placeholder="Nhập số nhà, đường, phường/xã, tỉnh/thành" enterButton="Tìm địa chỉ" maxLength={300}
+              value={address} loading={!!addressQuery && addresses.loading}
+              onChange={event => {
+                setAddress(event.target.value);
+                setAddressQuery('');
+                setRecipientAddress(undefined);
+                mutation.clearError();
+              }}
+              onSearch={value => {
+                const query = value.trim();
+                if (query.length < 2) return;
+                setRecipientAddress(undefined);
+                if (query === addressQuery) addresses.reload();
+                else setAddressQuery(query);
+              }} />
+            {addressQuery && addresses.error && <Alert type="error" showIcon message={addresses.error}
+              action={<Button onClick={addresses.reload}>Thử lại</Button>} />}
+            {!recipientAddress && addresses.data?.query === addressQuery && (
+              addresses.data.matches.length ? <Select placeholder="Chọn địa chỉ đúng" aria-label="Kết quả tìm địa chỉ"
+                style={{ width: '100%' }} virtual={false}
+                options={addresses.data.matches.map((match, index) => ({ value: index, label: match.address }))}
+                onChange={(index: number) => {
+                  const point = addresses.data?.matches[index];
+                  if (point) selectRecipientAddress(point);
+                }} /> : <Alert type="warning" showIcon message="Chưa tìm thấy địa chỉ. Hãy nhập thêm phường/xã hoặc chọn vị trí trên bản đồ." />
+            )}
+            <Button onClick={() => setMapOpen(true)}>Chọn vị trí trên bản đồ</Button>
+            {recipientAddress && destination.loading && <Typography.Text role="status">Đang tìm kho đích…</Typography.Text>}
+            {recipientAddress && destination.error && <Alert type="error" showIcon message={destination.error}
+              action={<Button onClick={destination.reload}>Thử lại</Button>} />}
+            {destinationWarehouse && <Alert type="success" showIcon
+              message={`Kho đích · ${destinationWarehouse.code} — ${destinationWarehouse.name}`}
+              description={`${destinationWarehouse.address} · ${(destinationWarehouse.distanceMeters / 1000).toLocaleString('vi-VN', {
+                maximumFractionDigits: 1,
+              })} km đường bộ đến địa chỉ gửi đến`} />}
+          </Space>
+        </Form.Item>
         <Row gutter={16}>
           <Col xs={24} md={12}><Form.Item name={['recipient', 'name']} label="Họ tên người nhận" rules={[...required, { whitespace: true, max: 150 }]}><Input /></Form.Item></Col>
           <Col xs={24} md={12}><Form.Item name={['recipient', 'phone']} label="Số điện thoại người nhận" rules={[...required, { whitespace: true, max: 50 }]}><Input type="tel" /></Form.Item></Col>
@@ -168,10 +232,13 @@ export default function WarehouseCounterOrders({ warehouseId, revision, onHandof
         </Form.Item>
         <Space direction="vertical" size={4}>
           <Typography.Text type="secondary">Gửi đơn đồng thời ghi nhận bạn đã đối chiếu thông tin khách tại quầy.</Typography.Text>
-          <Button htmlType="submit" type="primary" loading={mutation.saving}>Tạo đơn và gửi Admin duyệt</Button>
+          <Button htmlType="submit" type="primary" loading={mutation.saving} disabled={!destinationWarehouse}>Tạo đơn và gửi Admin duyệt</Button>
         </Space>
       </Form>}
     </Card>}
+    {mapOpen && <MapLocationPickerModal open title="Chọn vị trí gửi đến" countryOverview
+      initialLocation={recipientAddress ?? { address: address.trim() }}
+      onSelectLocation={selectRecipientAddress} onCancel={() => setMapOpen(false)} />}
     <Card size="small" title="Đơn tại quầy" extra={<Button onClick={drafts.reload}>Tải lại</Button>}>
       {drafts.error && <Alert type="error" showIcon message={drafts.error} action={<Button onClick={drafts.reload}>Tải lại</Button>} />}
       <Table<CounterOrder> size="small" rowKey="id" loading={drafts.loading} dataSource={drafts.data?.items ?? []} scroll={{ x: 720 }}

@@ -10,7 +10,6 @@ import { useHubMutation } from '../utils/useHubResource';
 import { getRealtimeSocket } from '../api/realtime';
 import { monitoringApi, MonitoringDetail, MonitoringEvents, MonitoringPage, MonitoringPod, MonitoringRow } from '../api/monitoring';
 import HubMonitoringEvidence from '../components/HubMonitoringEvidence';
-import TripCosts from '../components/TripCosts';
 import TripDriverReplacement from '../components/TripDriverReplacement';
 import { TripFieldReports, StopPhotos } from '../components/TripFieldReports';
 import TripDriverIncidents from '../components/TripDriverIncidents';
@@ -518,7 +517,6 @@ export default function TripMonitoringPage() {
     ...(detail?.executionSource === 'HUB_WAREHOUSE' ? [{ id: 'trip-monitor-reports', label: 'Sự cố trong chuyến' }] : []),
     { id: 'trip-monitor-route', label: 'Lộ trình' },
     ...(detail?.executionSource === 'HUB_WAREHOUSE' ? [{ id: 'trip-monitor-evidence', label: 'Giao nhận và sự cố kiện' }] : []),
-    { id: 'trip-monitor-costs', label: 'Chi phí' },
     { id: 'trip-monitor-events', label: 'Lịch sử' },
   ];
   const columns: TableColumnsType<MonitoringRow> = [
@@ -672,6 +670,10 @@ export default function TripMonitoringPage() {
                 </Tag>
               </div>
               <span className="trip-monitor-secondary">{driverRoles[a.role] ?? a.role}</span>
+              {a.driver.phone !== undefined && <div className="trip-driver-phone">
+                <span className="trip-monitor-secondary">Số điện thoại</span>
+                <strong>{a.driver.phone ?? 'Chưa cập nhật'}</strong>
+              </div>}
               <dl className="trip-driver-times">
                 <div><dt>Kế hoạch</dt><dd><TimeCell start={a.startTime} end={a.endTime} /></dd></div>
                 {a.respondedAt && <div><dt>Phản hồi</dt><dd><TripStamp value={a.respondedAt} /></dd></div>}
@@ -786,13 +788,6 @@ export default function TripMonitoringPage() {
           <HubMonitoringEvidence key={detail.id} detail={detail} reload={refreshReports} openPod={setPod} />
         </div>
       </>}
-      <div className="trip-monitor-section" id="trip-monitor-costs" tabIndex={-1}>
-        <TripCosts key={`${detail.id}:${detail.version}`} tripId={detail.id} version={detail.version} mode="monitor"
-          canRecord={!!detail.managingBranch && can('trips.publish', { branchId: detail.managingBranch.id }) &&
-            (['DISPATCHED', 'IN_PROGRESS', 'COMPLETED'].includes(detail.status) || !!detail.actualStartTime)}
-          canReview={!!detail.managingBranch && can('trips.approve', { branchId: detail.managingBranch.id })}
-        />
-      </div>
       <Typography.Title level={3}>Load Plan đã lưu</Typography.Title>
       {detail.loadPlan ? <Collapse items={detail.loadPlan.steps.map(step => ({ key: step.id, label: `Revision ${detail.loadPlan?.revision} · Bước ${step.stepNumber} · ${step.operationType} · ${detail.loadPlan?.validationStatus}`, children: <><p>Task: {step.tasks.map(t => t.id).join(', ')}</p><Table rowKey="packageId" size="small" pagination={false} dataSource={step.placements} scroll={{ x: 650 }} columns={[{ title: 'Package ID', dataIndex: 'packageId' }, { title: 'Vị trí x,y,z (mm)', render: (_, r) => `${r.xMm}, ${r.yMm}, ${r.zMm}` }, { title: 'Kích thước hiệu dụng (mm)', render: (_, r) => `${r.effectiveLengthMm} × ${r.effectiveWidthMm} × ${r.effectiveHeightMm}` }, { title: 'Hướng', dataIndex: 'orientation' }]} /></> }))} /> : <Empty description="Chưa có Load Plan đã lưu" />}
       <Typography.Title id="trip-monitor-events" className="trip-monitor-section" tabIndex={-1} level={3}>Lịch sử thực thi</Typography.Title>

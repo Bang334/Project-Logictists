@@ -2,7 +2,7 @@ import { Body, Controller, Get, Header, Headers, HttpCode, Param, ParseUUIDPipe,
 import { AuthRequest, RequirePermission } from '../auth/access';
 import { ConfirmCounterOrderDto, CounterCustomerQueryDto, CounterIntakeDecisionDto, CreateCounterOrderDto } from './counter-order.dto';
 import { HubOrdersService } from './hub-orders.service';
-import { HubCancelDto, HubPageDto } from './hub.dto';
+import { HubCancelDto, HubPageDto, HubRequestedPointDto } from './hub.dto';
 
 @Controller('warehouses/:locationId/counter')
 @RequirePermission('warehouses.receive')
@@ -14,6 +14,13 @@ export class CounterOrdersController {
   @Header('Cache-Control', 'private, no-store')
   customers(@Req() req: AuthRequest, @Param('locationId', ParseUUIDPipe) locationId: string, @Body() input: CounterCustomerQueryDto) {
     return this.orders.counterCustomers(req.user, locationId, input.phone);
+  }
+
+  @Post('destination')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  destination(@Req() req: AuthRequest, @Param('locationId', ParseUUIDPipe) locationId: string, @Body() point: HubRequestedPointDto) {
+    return this.orders.counterDestination(req.user, locationId, point);
   }
 
   @Get('orders')

@@ -1,7 +1,7 @@
 import { OmitType } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
-import { Equals, IsBoolean, IsInt, IsOptional, IsUUID, Matches, Max, Min } from 'class-validator';
-import { ConfirmHubServiceDto, CreateHubOrderDto, IntakeDecisionDto } from './hub.dto';
+import { Transform, Type } from 'class-transformer';
+import { Equals, IsBoolean, IsInt, IsOptional, IsUUID, Matches, Max, Min, ValidateNested } from 'class-validator';
+import { ConfirmHubServiceDto, CreateHubOrderDto, HubRequestedPointDto, IntakeDecisionDto } from './hub.dto';
 
 export function counterPhone(value: string) {
   return value.trim().replace(/^\+84/, '0');
@@ -21,6 +21,9 @@ export class CreateCounterOrderDto extends OmitType(CreateHubOrderDto, [
 ] as const) {
   @IsOptional() @IsUUID()
   customerId?: string;
+
+  @IsOptional() @ValidateNested() @Type(() => HubRequestedPointDto)
+  recipientAddress?: HubRequestedPointDto;
 
   @IsOptional() @IsInt() @Min(0) @Max(1440)
   pickupServiceDurationMinutes?: number;

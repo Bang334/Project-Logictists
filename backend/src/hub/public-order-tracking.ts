@@ -88,7 +88,8 @@ export class PublicOrderTrackingService {
         plannedArrivalAt = await plannedDestinationArrival(tx, order.id, stop.id, stop.locationId, received.map(pkg => pkg.id));
       }
 
-      return { orderNumber: order.orderNumber, status, destination: { name: warehouse.name, address: warehouse.address },
+      const milestones = await trackingMilestones(tx, order.id, status, receivedCount, expectedCount);
+      return { orderNumber: order.orderNumber, status, milestones, destination: { name: warehouse.name, address: warehouse.address },
         expectedCount, receivedCount, plannedArrivalAt, readyAt, collectedAt };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
@@ -114,6 +115,25 @@ export class PublicOrderTrackingService {
       throw new HttpException({ code: 'PUBLIC_ORDER_RATE_LIMITED', message: 'Bạn tra cứu quá nhanh. Vui lòng thử lại sau một phút.' }, 429);
     }
   }
+}
+
+async function trackingMilestones(
+  tx: Prisma.TransactionClient, orderId: string, status: TrackingStatus, receivedCount: number, expectedCount: number,
+) {
+  const destinationReached = status === 'COLLECTED' || (expectedCount > 0 && receivedCount === expectedCount);
+  if (destinationReached) return { tripPlanned: true, transportStarted: true, destinationReached };
+
+  const task = { ...activeHubTask, orderId, package: { ...activeDestinationPackage, orderId } } satisfies Prisma.StopTaskWhereInput;
+  const transportStarted = receivedCount > 0 || !!await tx.stopTask.findFirst({ where: {
+    ...task, action: 'LOAD', actualQuantity: { gt: 0 },
+    tripStop: { actualDepartureTime: { not: null }, trip: { status: { in: ['IN_PROGRESS', 'COMPLETED'] } } },
+  }, select: { id: true } });
+  const tripPlanned = transportStarted || (status !== 'CANCELLED' && !!await tx.stopTask.findFirst({ where: {
+    ...task, allocation: { releasedAt: null },
+    tripStop: { status: { not: 'SKIPPED' },
+      trip: { status: { in: ['DISPATCHED', 'IN_PROGRESS'] }, approvedPlanVersion: { not: null } } },
+  }, select: { id: true } }));
+  return { tripPlanned, transportStarted, destinationReached };
 }
 
 async function plannedDestinationArrival(

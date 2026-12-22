@@ -430,6 +430,13 @@
 
 .trip-crew-heading { justify-content: space-between; }
 .trip-crew-heading .ant-tag { margin: 0; }
+.trip-driver-phone {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+}
 .trip-metadata { padding: 12px 0; font-variant-numeric: tabular-nums; }
 .trip-controls:not(:empty) { padding-top: 14px; gap: 10px; }
 .trip-monitor-detail .trip-controls-hint.ant-typography { margin: 8px 0 0; }

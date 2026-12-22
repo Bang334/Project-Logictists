@@ -21,6 +21,7 @@ interface MapLocationPickerModalProps {
     longitude?: number;
   };
   title?: string;
+  countryOverview?: boolean;
 }
 
 export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
@@ -29,6 +30,7 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
   onSelectLocation,
   initialLocation,
   title = 'Chọn Vị Trí Trên Bản Đồ',
+  countryOverview = false,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -64,8 +66,9 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
 
     setMapError(''); setMapReady(false);
     setSelected(Number.isFinite(initialLatitude) && Number.isFinite(initialLongitude));
-    const startLng = initialLongitude ?? 105.8542;
-    const startLat = initialLatitude ?? 21.0285;
+    const startLng = initialLongitude ?? (countryOverview ? 106.3 : 105.8542);
+    const startLat = initialLatitude ?? (countryOverview ? 16 : 21.0285);
+    const zoom = initialLatitude === undefined ? (countryOverview ? 5 : 11) : 14;
     setCoords({ lat: startLat, lng: startLng });
     setAddress(initialAddress);
     setSearchResults([]); setSearchMessage(''); setSearchLoading(false);
@@ -84,7 +87,7 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
           container: mapContainerRef.current,
           style: OPERATIONS_MAP_STYLE,
           center: [startLng, startLat],
-          zoom: initialLatitude === undefined ? 11 : 14,
+          zoom,
         });
       } catch {
         setMapError('Không khởi tạo được bản đồ nền.');
@@ -137,7 +140,7 @@ export const MapLocationPickerModal: React.FC<MapLocationPickerModalProps> = ({
         markerRef.current = null;
       }
     };
-  }, [open, initialAddress, initialLatitude, initialLongitude, setMarkerPosition]);
+  }, [open, initialAddress, initialLatitude, initialLongitude, setMarkerPosition, countryOverview]);
 
   const handleSearch = async (query: string) => {
     searchRequest.current?.abort();

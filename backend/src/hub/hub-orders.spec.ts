@@ -11,6 +11,54 @@ import { MapboxService } from '../mapbox/mapbox.service';
 
 const user: Principal = { id: 'u', username: 'u', fullName: 'U', sessionId: 's', role: 'ADMIN', grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['orders.read', 'orders.write'] }] };
 const shop: Principal = { ...user, role: 'CUSTOMER', grants: [] };
+
+describe('counter destination', () => {
+  const operator: Principal = { ...user, role: 'STAFF', grants: [{ role: 'WAREHOUSE_OPERATOR', scopeType: 'LOCATION',
+    branchId: 'branch', locationId: 'source', permissions: ['warehouses.receive'] }] };
+  const point = { address: 'Địa chỉ nhận thử', latitude: 10, longitude: 106 };
+
+  function destinationFixture() {
+    const warehouse = (id: string, longitude: number) => ({ id, code: id, name: id, address: id, latitude: 10, longitude });
+    const tariff = { routeId: 'lane', referenceTripNumber: 'trip', referenceRevision: '1',
+      operatingCostVnd: 100000, referenceLoadKg: 100, minimumVnd: 1000, volumetricKgPerM3: 100 };
+    const tx = {
+      $queryRaw: jest.fn(),
+      location: { findFirst: jest.fn().mockResolvedValue({ id: 'source', managingBranchId: 'branch' }) },
+      warehouseServiceRoute: { findMany: jest.fn().mockResolvedValue([
+        { id: 'unpriced', freightTariff: null, destinationLocation: warehouse('unpriced', 106.001) },
+        { id: 'near', freightTariff: tariff, destinationLocation: warehouse('near', 106.05) },
+        { id: 'best', freightTariff: tariff, destinationLocation: warehouse('best', 106.3) },
+      ]) },
+      hubFreightPolicy: { findUnique: jest.fn().mockResolvedValue(null) },
+    };
+    const db = { $transaction: async (read: (client: typeof tx) => unknown) => read(tx) };
+    const routing = { getRoadMatrix: jest.fn().mockResolvedValue({ distancesMeters: [[0, 5500, 75000], [64000, 0, 65000], [40000, 51000, 0]] }) };
+    const service = new HubOrdersService(db as unknown as PrismaService, {} as HubCommandService, {} as OrdersService,
+      {} as OutboxService, routing as unknown as MapboxService, {} as import('./warehouses.service').WarehousesService);
+    return { service, tx, routing };
+  }
+
+  it('picks the shortest warehouse-to-recipient road distance among priced active lanes', async () => {
+    const { service, tx, routing } = destinationFixture();
+    await expect(service.counterDestination(operator, 'source', point)).resolves.toMatchObject({ id: 'best', distanceMeters: 40000 });
+    expect(tx.warehouseServiceRoute.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({
+      active: true, sourceLocationId: 'source', effectiveFrom: { lte: expect.any(Date) },
+      destinationLocation: expect.objectContaining({ active: true, receivingFull: false, managingBranch: { active: true } }),
+    }) }));
+    expect(routing.getRoadMatrix).toHaveBeenCalledWith([[106, 10], [106.05, 10], [106.3, 10]], { signal: expect.any(AbortSignal) });
+  });
+
+  it('rejects access outside the assigned warehouse and skips routing if no usable lane exists', async () => {
+    const { service, tx, routing } = destinationFixture();
+    await expect(service.counterDestination(operator, 'another-warehouse', point)).rejects.toBeInstanceOf(ForbiddenException);
+    tx.warehouseServiceRoute.findMany.mockResolvedValueOnce([]);
+    await expect(service.counterDestination(operator, 'source', point)).rejects.toMatchObject({
+      response: { code: 'HUB_COUNTER_NO_DESTINATION' },
+    });
+    expect(routing.getRoadMatrix).not.toHaveBeenCalled();
+  });
+});
+
 function setup() {
   const order = { id: 'o', branchId: 'branch', customerId: 'customer', status: 'DRAFT', version: 1, reviewStatus: 'APPROVED', packageDataStatus: 'COMPLETE', charges: [], events: [],
     orderedAt: new Date(), _count: { packages: 0 },

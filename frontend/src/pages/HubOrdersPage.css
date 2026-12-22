@@ -1,0 +1,70 @@
+.hub-order-filters {
+  container-type: inline-size;
+  margin-block: 12px 16px;
+}
+
+.hub-order-filters__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+
+.hub-order-filters__grid .ant-form-item {
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.hub-order-filters__grid .ant-form-item-label {
+  padding-bottom: 4px;
+}
+
+.hub-order-filters__search,
+.hub-order-filters__actions {
+  grid-column: 1 / -1;
+}
+
+.hub-order-filters__actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@container (max-width: 18rem) {
+  .hub-order-filters__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (min-width: 43rem) {
+  .hub-order-filters__grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .hub-order-filters__search {
+    grid-column: span 1;
+  }
+
+  .hub-order-filters__search--ready {
+    grid-column: span 2;
+  }
+}
+
+@container (min-width: 64rem) {
+  .hub-order-filters__grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(180px, 1fr);
+  }
+
+  .hub-order-filters__search {
+    grid-column: span 2;
+  }
+
+  .hub-order-filters__search--ready {
+    grid-column: span 3;
+  }
+
+  .hub-order-filters__actions {
+    grid-column: auto;
+  }
+}

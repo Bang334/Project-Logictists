@@ -4,6 +4,8 @@ Danh sách Giám sát chuyến hiển thị GPS trong cột **Sự cố phát si
 
 ## Trạng thái theo chặng
 
+Chi tiết chuyến `GET /trip-monitoring/:id` trả `assignments[].driver.phone` cho người có quyền xem chuyến, với phân công đang chờ nhận hoặc đã nhận còn gắn với chuyến. Giá trị `null` là hồ sơ chưa có số điện thoại. Danh sách chuyến và phân công đã bị thay hoặc từ chối không trả trường này.
+
 Ba API GET /trip-monitoring (từng dòng liên kho), /trip-monitoring/:id/gps và /hub/driver/assignments/:tripId có thêm gpsHealth khi chuyến đang chạy. Giữ position và gpsStatus cho client cũ. Trạng thái cũ WAITING, MISSING, STALE và FRESH vẫn dùng khi Web kết nối Backend chưa hỗ trợ gpsHealth.
 
 - Chỉ theo dõi sau khi rời lượt ghé thực tế, trước khi đến lượt kế tiếp. INACTIVE khi ở kho hoặc đang nghỉ đã ghi nhận. UNKNOWN khi chưa xác minh được chặng hoặc tài xế chính.

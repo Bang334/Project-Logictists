@@ -486,7 +486,7 @@ Tracking nền cần quyền và cấu hình ứng dụng; phải thử nghiệm
 
 Mục **Chi tiết chi phí tối ưu** trong thẻ **Dự toán chuyến** hiển thị số tiền và căn cứ của từng khoản trước khi duyệt. Nhiên liệu tách phần nền và phụ trội theo tải. Chi phí tài xế tách lương cố định phân bổ và thù lao chuyến. Chi phí giữ hàng, trễ giao và mất cân bằng tải được trình bày ở nhóm mô hình tối ưu, bên ngoài tổng dự toán vận hành. Khi duyệt, lưu cả chi tiết cùng phiên bản kế hoạch. Bản đã duyệt từ trước hiển thị theo mức chi tiết đã lưu.
 
-Trong Giám sát chuyến, Điều phối viên ghi khoản thực tế bằng VND và mã chứng từ hoặc căn cứ phát sinh. Trưởng chi nhánh xác nhận hoặc trả lại có lý do. Admin tra cứu và số liệu Tổng quan chỉ cộng khoản đã xác nhận. Chênh lệch so với dự toán đã duyệt phản ánh các khoản đã xác nhận đến thời điểm tra cứu. Nhân viên kho tiếp tục dùng phiếu và mốc tại kho để cung cấp bằng chứng bàn giao. Chưa đặt ngưỡng vượt dự toán tự động.
+Khoản thực tế được ghi bằng VND cùng mã chứng từ hoặc căn cứ phát sinh. Trang Giám sát chuyến ẩn khối đối soát. Trang Chi phí thực tế dùng để tra cứu và xác nhận khoản đã ghi nhận theo quyền. Số liệu Tổng quan chỉ cộng khoản đã xác nhận. Chênh lệch so với dự toán đã duyệt phản ánh các khoản đã xác nhận đến thời điểm tra cứu. Nhân viên kho tiếp tục dùng phiếu và mốc tại kho để cung cấp bằng chứng bàn giao. Chưa đặt ngưỡng vượt dự toán tự động.
 
 Trang **Chi phí thực tế** của Trưởng chi nhánh so sánh dự toán đã duyệt với tổng khoản thực tế đang chờ và đã xác nhận của từng chuyến. Trang hiển thị riêng tổng đã xác nhận và chỉ tính chênh lệch VND khi đủ hai số liệu. Khi chuyến kết thúc, Trưởng chi nhánh có thể xác nhận cùng lúc các khoản đang chờ. Khoản phát sinh sau đó phải được xác nhận trong lượt mới.
 

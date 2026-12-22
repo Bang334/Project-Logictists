@@ -33,12 +33,15 @@ function parseWarehouseEnd(value: unknown) {
 const nullableText = (value: unknown): value is string | null => value === null || typeof value === 'string';
 const isAmount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
+export type CounterRecipientAddress = { address: string; latitude: number; longitude: number };
+
 export type CounterOrderInput = Omit<HubOrderInput,
   'sourceLocationId' | 'customerId' | 'relayLocationId' | 'sender' | 'recipient' | 'pickupServiceDurationMinutes' | 'deliveryServiceDurationMinutes'
 > & {
   customerId?: string;
   sender: Pick<HubOrderInput['sender'], 'name' | 'phone'>;
   recipient: Pick<HubOrderInput['recipient'], 'name' | 'phone'>;
+  recipientAddress: CounterRecipientAddress;
   packagesVerified: true;
 };
 export type CounterIntakeInput = {
@@ -87,6 +90,15 @@ export const hubApi = {
     const { data } = await apiClient.post<unknown>(`/warehouses/${warehouseId}/counter/customers/lookup`, { phone });
     if (!Array.isArray(data)) throw new Error('Kết quả tìm khách tại quầy không hợp lệ.');
     return data.map(parseCounterCustomer);
+  },
+  counterDestination: async (warehouseId: string, address: CounterRecipientAddress) => {
+    const { data } = await apiClient.post<unknown>(`/warehouses/${warehouseId}/counter/destination`, address, { timeout: 22000 });
+    if (!apiRecord(data) || typeof data.id !== 'string' || typeof data.code !== 'string' ||
+      typeof data.name !== 'string' || typeof data.address !== 'string' ||
+      typeof data.distanceMeters !== 'number' || !Number.isFinite(data.distanceMeters) || data.distanceMeters < 0) {
+      throw new Error('Kho đích được đề xuất không hợp lệ.');
+    }
+    return { id: data.id, code: data.code, name: data.name, address: data.address, distanceMeters: data.distanceMeters };
   },
   counterOrders: async (warehouseId: string, page: number) =>
     parseHubPage((await apiClient.get<unknown>(counterOrdersAt(warehouseId), warehousePageRequest(page))).data, parseCounterOrder),

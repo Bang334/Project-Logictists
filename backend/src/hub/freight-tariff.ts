@@ -4,10 +4,14 @@ import { Prisma } from '@prisma/client';
 type Cargo = { lengthMm: number; widthMm: number; heightMm: number; weightG: bigint };
 export type FreightTariff = { routeId: string; referenceTripNumber: string; referenceRevision: string;
   operatingCostVnd: number; referenceLoadKg: number; minimumVnd: number; volumetricKgPerM3: number };
-type NetworkFreightLeg = {
-  kind: 'NETWORK_DISTANCE'; routeId: string; policyVersion: number; distanceMeters: number;
+type NetworkFreightRate = {
+  routeId: string; policyVersion: number;
   rateVndPerKg: number; minimumVnd: number; volumetricKgPerM3: number;
 };
+type NetworkFreightLeg = NetworkFreightRate & (
+  { kind: 'NETWORK_DISTANCE'; distanceMeters: number } |
+  { kind: 'NETWORK_DEFAULT'; referenceRouteId: string }
+);
 type FreightLeg = FreightTariff | NetworkFreightLeg;
 
 export const networkFreightPolicyId = 'network';
@@ -20,7 +24,17 @@ export function networkFreightLeg(policy: { version: number; rule: Prisma.JsonVa
       !rule.distanceByRoute || typeof rule.distanceByRoute !== 'object' || Array.isArray(rule.distanceByRoute)) {
     throw new ConflictException('Biểu cước chung không hợp lệ.');
   }
-  if (!Object.prototype.hasOwnProperty.call(rule.distanceByRoute, routeId)) return null;
+  if (!Object.prototype.hasOwnProperty.call(rule.distanceByRoute, routeId)) {
+    const fallback = rule.defaultRate;
+    if (fallback === undefined) return null;
+    if (!fallback || typeof fallback !== 'object' || Array.isArray(fallback) ||
+        !whole(fallback.rateVndPerKg, 1) || fallback.rateVndPerKg > 999_999_999 ||
+        typeof fallback.referenceRouteId !== 'string' || !fallback.referenceRouteId.trim()) {
+      throw new ConflictException('Biểu cước mặc định không hợp lệ.');
+    }
+    return { kind: 'NETWORK_DEFAULT', routeId, policyVersion: policy.version, referenceRouteId: fallback.referenceRouteId,
+      rateVndPerKg: fallback.rateVndPerKg, minimumVnd: rule.minimumVnd, volumetricKgPerM3: rule.volumetricKgPerM3 };
+  }
   const distanceMeters = rule.distanceByRoute[routeId];
   if (!whole(distanceMeters, 1)) throw new ConflictException('Quãng đường tính cước không hợp lệ.');
   // Charge the first 100 km at full weight, the next 200 at 80%, then the remainder at 60%.
@@ -55,13 +69,19 @@ export function readFreightSnapshot(value: Prisma.JsonValue): FreightLeg[] | nul
   if (value == null) return null;
   if (!Array.isArray(value) || !value.length || value.some(entry => entry == null)) throw new ConflictException('Thiếu bản chụp biểu cước của đơn.');
   return value.map(entry => {
-    if (entry && typeof entry === 'object' && !Array.isArray(entry) && entry.kind === 'NETWORK_DISTANCE') {
-      const { kind, routeId, policyVersion, distanceMeters, rateVndPerKg, minimumVnd, volumetricKgPerM3 } = entry;
-      if (typeof routeId !== 'string' || !whole(policyVersion, 1) || !whole(distanceMeters, 1) ||
+    if (entry && typeof entry === 'object' && !Array.isArray(entry) &&
+      (entry.kind === 'NETWORK_DISTANCE' || entry.kind === 'NETWORK_DEFAULT')) {
+      const { kind, routeId, policyVersion, rateVndPerKg, minimumVnd, volumetricKgPerM3 } = entry;
+      if (typeof routeId !== 'string' || !whole(policyVersion, 1) ||
           !whole(rateVndPerKg, 1) || !whole(minimumVnd, 0) || !whole(volumetricKgPerM3, 1)) {
         throw new ConflictException('Bản chụp biểu cước chung không hợp lệ.');
       }
-      return { kind, routeId, policyVersion, distanceMeters, rateVndPerKg, minimumVnd, volumetricKgPerM3 };
+      const rate = { routeId, policyVersion, rateVndPerKg, minimumVnd, volumetricKgPerM3 };
+      if (kind === 'NETWORK_DISTANCE' && whole(entry.distanceMeters, 1)) return { kind, ...rate, distanceMeters: entry.distanceMeters };
+      if (kind === 'NETWORK_DEFAULT' && typeof entry.referenceRouteId === 'string' && entry.referenceRouteId.trim()) {
+        return { kind, ...rate, referenceRouteId: entry.referenceRouteId };
+      }
+      throw new ConflictException('Bản chụp biểu cước chung không hợp lệ.');
     }
     const tariff = readFreightTariff(entry);
     if (!tariff) throw new ConflictException('Thiếu biểu cước chặng.');

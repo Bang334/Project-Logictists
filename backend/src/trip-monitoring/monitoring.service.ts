@@ -26,6 +26,13 @@ const headerSelect = {
     driver: { select: { id: true, fullName: true } },
   } },
 } satisfies Prisma.TripSelect;
+const detailHeaderSelect = {
+  ...headerSelect,
+  assignments: {
+    ...headerSelect.assignments,
+    select: { ...headerSelect.assignments.select, driver: { select: { id: true, fullName: true, phone: true } } },
+  },
+} satisfies Prisma.TripSelect;
 type Header = Prisma.TripGetPayload<{ select: typeof headerSelect }>;
 type Fix = { measuredAt: Date; revokedAt: Date | null; expiresAt: Date };
 
@@ -75,14 +82,14 @@ export class MonitoringService {
   private scope(user: Principal, branchId?: string): Prisma.TripWhereInput {
     return monitoringScope(user, branchId);
   }
-  private async trip(db: Prisma.TransactionClient, user: Principal, id: string) {
-    const trip = await db.trip.findFirst({ where: { id, ...this.scope(user) }, select: headerSelect });
+  private async trip<S extends Prisma.TripSelect>(db: Prisma.TransactionClient, user: Principal, id: string, select: S) {
+    const trip = await db.trip.findFirst({ where: { id, ...this.scope(user) }, select });
     if (!trip) throw new NotFoundException('Chuyến không tồn tại hoặc ngoài phạm vi được cấp');
     return trip;
   }
   async latestPosition(user: Principal, id: string) {
     return this.prisma.$transaction(async db => {
-      const trip = await this.trip(db, user, id);
+      const trip = await this.trip(db, user, id, headerSelect);
       if (trip.status !== 'IN_PROGRESS') return { position: null };
       const gpsHealth = (await gpsHealthFor(db, [trip])).get(id);
       const assignment = currentDriver(trip);
@@ -170,7 +177,12 @@ export class MonitoringService {
 
   async detail(user: Principal, id: string) {
     const result = await this.prisma.$transaction(async db => {
-      const trip = await this.trip(db, user, id);
+      const header = await this.trip(db, user, id, detailHeaderSelect);
+      const trip = { ...header, assignments: header.assignments.map(({ driver: { phone, ...driver }, ...assignment }) => ({
+        ...assignment,
+        driver: { ...driver, ...(assignment.role !== 'FORMER_PRIMARY' &&
+          (assignment.status === 'ASSIGNED' || assignment.status === 'ACCEPTED') ? { phone: phone.trim() || null } : {}) },
+      })) };
       if (await isHubTrip(db, id)) {
         const fetchedAt = new Date();
         return { ...trip, ...await hubMonitoringDetail(db, id, trip.status, fetchedAt), fetchedAt,
@@ -229,7 +241,7 @@ export class MonitoringService {
     const predictions = await predictShopArrivals(liveEta, detail.fetchedAt);
     // Routing runs outside the transaction. Recheck scope and the latest fix before exposing an ETA.
     const latest = predictions.get(id)?.times.size ? await this.prisma.$transaction(async db => {
-      await this.trip(db, user, id);
+      await this.trip(db, user, id, headerSelect);
       return readShopLiveTrips(db, null, new Date(), id);
     }, READ_REPEATABLE_TX_OPTIONS) : liveEta;
     const liveStops = presentShopLiveTrips(latest, new Date(), predictions).trips[0]?.arrivals ?? [];
@@ -246,7 +258,7 @@ export class MonitoringService {
   }
   async events(user: Principal, id: string, q: MonitoringPageQuery) {
     return this.prisma.$transaction(async db => {
-      const trip = await this.trip(db, user, id);
+      const trip = await this.trip(db, user, id, headerSelect);
       const where = { tripId: id };
       const total = await db.executionEvent.count({ where });
       const items = await db.executionEvent.findMany({ where, select: eventSelect, orderBy: [{ receivedAt: 'asc' }, { id: 'asc' }], skip: (q.page - 1) * q.pageSize, take: q.pageSize });
@@ -255,7 +267,7 @@ export class MonitoringService {
   }
   async packageEvents(user: Principal, id: string, q: MonitoringPageQuery) {
     return this.prisma.$transaction(async db => {
-      const trip = await this.trip(db, user, id);
+      const trip = await this.trip(db, user, id, headerSelect);
       const where = { tripId: id };
       const total = await db.packageEvent.count({ where });
       const items = await db.packageEvent.findMany({ where, select: { id: true, packageId: true, eventType: true, locationId: true, warehouseReceiptItemId: true, occurredAt: true },
@@ -264,7 +276,7 @@ export class MonitoringService {
     }, READ_REPEATABLE_TX_OPTIONS);
   }
   async pod(user: Principal, id: string, podId: string) {
-    await this.trip(this.prisma, user, id);
+    await this.trip(this.prisma, user, id, headerSelect);
     if (await isHubTrip(this.prisma, id)) {
       const pod = await this.prisma.podFile.findFirst({ where: { id: podId, warehouseReceipt: { receiptType: 'FROM_TRIP', status: 'CONFIRMED', tripStop: { tripId: id } } },
         include: { warehouseReceipt: { select: { tripStopId: true } }, assignment: { select: { tripId: true } } } });

@@ -24,17 +24,20 @@ export function requestedPoint(addresses: Prisma.JsonValue, end: 'sender' | 'rec
   return { latitude: point.latitude, longitude: point.longitude };
 }
 
-export async function nearbyWarehouseOptions(routing: MapboxService, point: ReturnType<typeof requestedPoint>, candidates: WarehouseOption[], end: 'sender' | 'recipient') {
-  const near = candidates.filter(candidate => manualPlanningDistanceKm(point, candidate) <= 20);
+export async function nearbyWarehouseOptions(routing: MapboxService, point: ReturnType<typeof requestedPoint>,
+  candidates: WarehouseOption[], end: 'sender' | 'recipient', limitMeters = replacementLimitMeters, signal?: AbortSignal) {
+  const near = Number.isFinite(limitMeters)
+    ? candidates.filter(candidate => manualPlanningDistanceKm(point, candidate) * 1000 <= limitMeters)
+    : candidates;
   const results: Array<WarehouseOption & { distanceMeters: number }> = [];
   for (let start = 0; start < near.length; start += 9) {
     const batch = near.slice(start, start + 9);
     const matrix = await routing.getRoadMatrix([[point.longitude, point.latitude],
-      ...batch.map((candidate): [number, number] => [candidate.longitude, candidate.latitude])]);
+      ...batch.map((candidate): [number, number] => [candidate.longitude, candidate.latitude])], signal ? { signal } : undefined);
     batch.forEach((candidate, index) => {
       const meters = end === 'sender' ? matrix.distancesMeters[0]?.[index + 1] : matrix.distancesMeters[index + 1]?.[0];
       const samePoint = candidate.latitude === point.latitude && candidate.longitude === point.longitude;
-      if (Number.isFinite(meters) && (meters > 0 || (meters === 0 && samePoint)) && meters <= replacementLimitMeters) {
+      if (Number.isFinite(meters) && (meters > 0 || (meters === 0 && samePoint)) && meters <= limitMeters) {
         results.push({ ...candidate, distanceMeters: meters });
       }
     });

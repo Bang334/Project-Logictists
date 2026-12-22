@@ -67,7 +67,7 @@ const header = {
   managingBranch: nullable(named), vehicle: object({ id: str, plateNumber: str }),
   assignments: array(object({ id: str, status: str, role: str, startTime: str, endTime: str, actualEndTime: nullable(str),
     offeredAt: optional(str), respondedAt: nullable(str), rejectionReason: nullable(str), startStopId: nullable(str), endStopId: nullable(str),
-    _count: optional(object({ executionSessions: num })), driver: object({ id: str, fullName: str }) })),
+    _count: optional(object({ executionSessions: num })), driver: object({ id: str, fullName: str, phone: optional(nullable(str)) }) })),
 };
 const row = object({ ...header, executionSource: optional(str), gpsHealth, gpsStatus, stopCount: num, completedStopCount: num, packageCount: num, deliveredCount: num, pendingDriverIncidentCount: optional(num), activeReportCount: optional(num), urgentReportCount: optional(num) });
 const page = object({ gpsHighTotal:optional(num), gpsWarningTotal:optional(num), activeReportTotal: optional(num), items: array(row), total: num, page: num, pageSize: num, fetchedAt: str });

@@ -1,64 +1,36 @@
-import { Alert, Button, Form, Input, Progress } from 'antd';
-import { CircleCheck, Clock3, MapPin, Package, Search } from 'lucide-react';
+import { Alert, Button, Form, Input } from 'antd';
+import { Circle, CircleCheck, CircleX, Package, Search } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { lookupPublicOrder, PublicOrderLookupError, type PublicOrderTracking } from '../api/publicOrderTracking';
 import './PublicOrderTrackingPage.css';
 
-type TrackingStatus = PublicOrderTracking['status'];
-const statusLabel: Record<TrackingStatus, string> = {
-  AWAITING_SOURCE: 'Chưa sẵn sàng vận chuyển',
-  AWAITING_DESTINATION: 'Chưa đủ kiện tại kho đích',
-  READY_FOR_PICKUP: 'Đủ kiện, có thể đến nhận',
-  COLLECTED: 'Đã lấy hàng',
-  CANCELLED: 'Đơn đã hủy',
-  ON_HOLD: 'Tạm thời chưa thể nhận hàng',
-};
-const dateFormat = new Intl.DateTimeFormat('vi-VN', {
-  timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
-});
-
 function TrackingResult({ order }: { order: PublicOrderTracking }) {
-  const { status, destination, orderNumber, expectedCount, receivedCount, plannedArrivalAt, readyAt, collectedAt } = order;
-  const complete = status === 'READY_FOR_PICKUP' || status === 'COLLECTED';
-  const milestone = collectedAt ? { label: 'Đã bàn giao lúc', at: collectedAt }
-    : readyAt ? { label: 'Kho xác nhận đủ kiện lúc', at: readyAt }
-      : plannedArrivalAt ? { label: 'Dự kiến kiện cuối đến kho', at: plannedArrivalAt, detail: 'Theo lịch chuyến đã phát hành' }
-        : null;
+  const { orderNumber, milestones: { tripPlanned, transportStarted, destinationReached }, cancelled, onHold } = order;
+  const steps = [
+    { label: 'Lập chuyến', reached: tripPlanned, value: tripPlanned ? 'Đã lập chuyến' : 'Chưa lập chuyến' },
+    { label: 'Vận chuyển', reached: transportStarted, value: destinationReached ? 'Đã vận chuyển'
+      : transportStarted ? (cancelled || onHold ? 'Đã bắt đầu vận chuyển' : 'Đang vận chuyển') : 'Chưa vận chuyển' },
+    { label: 'Đến kho đích', reached: destinationReached, value: destinationReached ? 'Đã đến kho đích' : 'Chưa đến kho đích' },
+  ];
 
-  return <article className="public-tracking__result" data-status={status} aria-labelledby="tracking-status">
-    <header className="public-tracking__status">
-      <div className="public-tracking__status-icon">
-        {complete ? <CircleCheck size={22} aria-hidden="true" /> : <Package size={22} aria-hidden="true" />}
-      </div>
-      <div>
-        <h2 id="tracking-status">{statusLabel[status]}</h2>
-        <p className="public-tracking__code">{orderNumber}</p>
-      </div>
-    </header>
-    <div className="public-tracking__details">
-      <div className="public-tracking__warehouse">
-        <MapPin size={21} aria-hidden="true" />
-        <div><span>Kho đích</span><strong>{destination.name}</strong><p>{destination.address}</p></div>
-      </div>
-      {expectedCount > 0 && status !== 'CANCELLED' && <div className="public-tracking__progress">
-        <span>{status === 'COLLECTED' ? 'Kiện đã bàn giao' : 'Kiện đã nhận tại kho'}</span>
-        <strong>{receivedCount}/{expectedCount} kiện</strong>
-        <Progress aria-label="Tiến độ nhận kiện" percent={Math.floor(receivedCount * 100 / expectedCount)} showInfo={false}
-          status={complete ? 'success' : 'normal'} />
-      </div>}
-    </div>
-    {milestone && <div className="public-tracking__time">
-      <Clock3 size={20} aria-hidden="true" />
-      <div>
-        <strong>{milestone.label}</strong>
-        <time dateTime={milestone.at}>{dateFormat.format(new Date(milestone.at))} (giờ Việt Nam)</time>
-        {milestone.detail && <span>{milestone.detail}</span>}
-      </div>
-    </div>}
-    {status === 'AWAITING_DESTINATION' && !milestone && <div className="public-tracking__time">
-      <Clock3 size={20} aria-hidden="true" />
-      <p>Chưa có giờ dự kiến cho tất cả kiện còn lại.</p>
-    </div>}
+  return <article className="public-tracking__result" aria-label="Tiến độ đơn hàng">
+    <h2 className="public-tracking__code">{orderNumber}</h2>
+    {onHold && <Alert className="public-tracking__exception" type="warning" showIcon
+      message="Đơn đang tạm giữ, vui lòng chưa đến nhận hàng." />}
+    <ol className="public-tracking__steps">
+      {steps.map(({ label, reached, value }) => {
+        const Icon = reached ? CircleCheck : Circle;
+        return <li key={label} data-reached={reached}>
+          <span><Icon size={20} aria-hidden="true" />{label}</span>
+          <strong>{value}</strong>
+        </li>;
+      })}
+      <li data-cancelled={cancelled}>
+        <span>{cancelled ? <CircleX size={20} aria-hidden="true" /> : <Circle size={20} aria-hidden="true" />}
+          Tình trạng hủy</span>
+        <strong>{cancelled ? 'Đã hủy' : 'Chưa bị hủy'}</strong>
+      </li>
+    </ol>
   </article>;
 }
 
@@ -109,7 +81,7 @@ export default function PublicOrderTrackingPage() {
     <main className="public-tracking__content">
       <div className="public-tracking__intro">
         <h1>Tra cứu đơn liên kho</h1>
-        <p>Nhập mã đơn người gửi cung cấp để biết khi nào có thể đến kho đích nhận hàng.</p>
+        <p>Nhập mã đơn người gửi cung cấp để xem tiến độ vận chuyển.</p>
       </div>
       <Form layout="vertical" name="tracking" onFinish={search} className="public-tracking__form" autoComplete="off"
         onValuesChange={() => { setError(''); setOrder(null); }}>

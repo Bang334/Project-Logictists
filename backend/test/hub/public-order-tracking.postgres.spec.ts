@@ -87,6 +87,7 @@ suite('Public order tracking on PostgreSQL', () => {
     const result = await lookup(`  ${order.orderNumber.toLowerCase()}  `).expect(200).expect('Cache-Control', 'no-store');
     expect(result.body).toEqual({ orderNumber: order.orderNumber, status: 'AWAITING_SOURCE',
       destination: { name: 'Kho đích QA', address: 'Kho đích QA, địa chỉ công khai' },
+      milestones: { tripPlanned: false, transportStarted: false, destinationReached: false },
       receivedCount: 0, expectedCount: 2, plannedArrivalAt: null, readyAt: null, collectedAt: null });
     await lookup(order.orderNumber.slice(0, -1)).expect(404);
     await lookup('HUB-%').expect(404);
@@ -107,10 +108,12 @@ suite('Public order tracking on PostgreSQL', () => {
     await receipt(b.id, sourceId, first, 'CONFIRMED', 'RECEIVED');
     await receipt(b.id, destinationId, second, 'DRAFT', 'RECEIVED');
     const partial = await lookup(order.orderNumber).expect(200);
-    expect(partial.body).toMatchObject({ status: 'AWAITING_DESTINATION', receivedCount: 1, readyAt: null, plannedArrivalAt: null });
+    expect(partial.body).toMatchObject({ status: 'AWAITING_DESTINATION', receivedCount: 1, readyAt: null, plannedArrivalAt: null,
+      milestones: { tripPlanned: true, transportStarted: true, destinationReached: false } });
 
     await receipt(b.id, destinationId, second, 'CONFIRMED', 'RECEIVED');
-    expect((await lookup(order.orderNumber).expect(200)).body).toMatchObject({ status: 'READY_FOR_PICKUP', receivedCount: 2, readyAt: second.toISOString() });
+    expect((await lookup(order.orderNumber).expect(200)).body).toMatchObject({ status: 'READY_FOR_PICKUP', receivedCount: 2,
+      readyAt: second.toISOString(), milestones: { tripPlanned: true, transportStarted: true, destinationReached: true } });
     await receipt(b.id, destinationId, new Date('2026-12-01T04:00:00Z'), 'CONFIRMED', 'REJECTED');
     expect((await lookup(order.orderNumber).expect(200)).body).toMatchObject({ status: 'AWAITING_DESTINATION', receivedCount: 1 });
     const replacement = new Date('2026-12-01T04:30:00Z');
@@ -124,7 +127,30 @@ suite('Public order tracking on PostgreSQL', () => {
       db.orderEvent.create({ data: { orderId: order.id, eventType: 'HUB_DESTINATION_COLLECTED', occurredAt: collectedAt,
         payload: { locationId: destinationId, packageIds: packages.map(pkg => pkg.id) } } }),
     ]);
-    expect((await lookup(order.orderNumber).expect(200)).body).toMatchObject({ status: 'COLLECTED', receivedCount: 2, collectedAt: collectedAt.toISOString() });
+    expect((await lookup(order.orderNumber).expect(200)).body).toMatchObject({ status: 'COLLECTED', receivedCount: 2,
+      collectedAt: collectedAt.toISOString(), milestones: { tripPlanned: true, transportStarted: true, destinationReached: true } });
+  });
+
+  it('separates a published trip from actual departure with the order loaded', async () => {
+    const { order, item, packages: [pkg] } = await fixture({ count: 1 });
+    const now = new Date();
+    const trip = await db.trip.create({ data: { tripNumber: randomUUID(), vehicleId, status: 'PLANNED', approvedPlanVersion: 1,
+      plannedStartTime: now, plannedEndTime: new Date(now.getTime() + 3_600_000) } });
+    const stop = await db.tripStop.create({ data: { tripId: trip.id, locationId: sourceId, sequence: 1,
+      stopType: 'PICKUP', address: 'QA', latitude: 10, longitude: 106 } });
+    const allocation = await db.allocation.create({ data: { tripId: trip.id, orderItemId: item.id, packageId: pkg.id, allocatedQuantity: 1 } });
+    const task = await db.stopTask.create({ data: { tripStopId: stop.id, packageId: pkg.id, orderId: order.id,
+      allocationId: allocation.id, action: 'LOAD', plannedQuantity: 1 } });
+    const milestones = async () => (await lookup(order.orderNumber).expect(200)).body.milestones;
+
+    expect(await milestones()).toEqual({ tripPlanned: false, transportStarted: false, destinationReached: false });
+    await db.trip.update({ where: { id: trip.id }, data: { status: 'DISPATCHED' } });
+    expect(await milestones()).toEqual({ tripPlanned: true, transportStarted: false, destinationReached: false });
+    await db.trip.update({ where: { id: trip.id }, data: { status: 'IN_PROGRESS', actualStartTime: now } });
+    await db.stopTask.update({ where: { id: task.id }, data: { actualQuantity: 1 } });
+    expect(await milestones()).toEqual({ tripPlanned: true, transportStarted: false, destinationReached: false });
+    await db.tripStop.update({ where: { id: stop.id }, data: { actualDepartureTime: now } });
+    expect(await milestones()).toEqual({ tripPlanned: true, transportStarted: true, destinationReached: false });
   });
 
   it('shows the latest published destination arrival only once every outstanding package has a valid plan', async () => {
