@@ -76,6 +76,10 @@ export function validateReceiptItem(item: ReceiptPackageDto, source: boolean) {
   if (['MISSING', 'REJECTED'].includes(item.result) && (item.condition || dimensions.some(v => v != null) || item.measuredWeightG)) throw new BadRequestException('Không ghi số đo hoặc tình trạng cho kiện chưa thực nhận.');
 }
 
+// Keep older clients and stored profiles compatible with continuous warehouse service.
+const warehouseHours = { workStartTime: '00:00', workEndTime: '24:00' };
+const warehouseCalendar = { ...warehouseHours, operatingWindows: [{ start_sec: 0, end_sec: 86_400 }] };
+
 @Injectable()
 export class WarehousesService {
   constructor(private readonly prisma: PrismaService, private readonly commands: HubCommandService, private readonly outbox: OutboxService) {}
@@ -93,7 +97,7 @@ export class WarehousesService {
     };
     const [total, items] = await this.prisma.$transaction([this.prisma.location.count({ where }),
       this.prisma.location.findMany({ where, orderBy: [{ code: 'asc' }, { id: 'asc' }], skip: (page.page - 1) * page.pageSize, take: page.pageSize })]);
-    return { total, page: page.page, pageSize: page.pageSize, items };
+    return { total, page: page.page, pageSize: page.pageSize, items: items.map(item => ({ ...item, ...warehouseCalendar })) };
   }
   async network(user: Principal, page: HubPageDto) {
     if (user.role !== 'CUSTOMER') assertPermission(user, 'warehouses.read');
@@ -102,14 +106,14 @@ export class WarehousesService {
       select: { id: true, code: true, name: true, address: true, provinceCode: true, latitude: true, longitude: true,
         managingBranchId: true, timezone: true, workStartTime: true, workEndTime: true, receivingFull: true }, orderBy: { code: 'asc' },
       skip: (page.page - 1) * page.pageSize, take: page.pageSize })]);
-    return { total, items, page: page.page, pageSize: page.pageSize };
+    return { total, items: items.map(item => ({ ...item, ...warehouseHours })), page: page.page, pageSize: page.pageSize };
   }
   async create(user: Principal, dto: CreateWarehouseDto, key?: string) {
     return this.commands.run(user, 'WAREHOUSE_CREATE', key, dto, async (_tx, current) => { assertPermission(current, 'warehouses.manage', dto.branchId); }, async (tx, commandId, current) => {
       const { branch, provinceCode } = await assertProvinceBranch(tx, dto.provinceCode, dto.branchId);
       if (dto.workStartTime === dto.workEndTime) throw new BadRequestException('Giờ mở và đóng kho phải khác nhau.');
       const { branchId, ...fields } = dto;
-      const location = await tx.location.create({ data: { ...fields, provinceCode, managingBranchId: branchId, type: 'CENTRAL_WAREHOUSE', timezone: branch.timezone } });
+      const location = await tx.location.create({ data: { ...fields, ...warehouseCalendar, provinceCode, managingBranchId: branchId, type: 'CENTRAL_WAREHOUSE', timezone: branch.timezone } });
       await tx.auditLog.create({ data: { entityType: 'Location', entityId: location.id, action: 'WAREHOUSE_CREATED', actorUserId: current.id, performedBy: current.id, changeSummary: { commandId, branchId } } });
       return hubJson(location);
     });
@@ -158,10 +162,10 @@ export class WarehousesService {
       async (_tx, current) => { assertCompanyPermission(current, 'warehouses.manage'); }, async (tx, commandId, current) => {
         const warehouse = await this.lockWarehouseForEdit(tx, current, id, expectedUpdatedAt);
         if (dto.workStartTime === dto.workEndTime) throw new BadRequestException('Giờ mở và đóng kho phải khác nhau.');
-        const profile = { ...dto, name: dto.name.trim(), address: dto.address.trim() };
+        const profile = { ...dto, ...warehouseHours, name: dto.name.trim(), address: dto.address.trim() };
         const fields = (Object.keys(profile) as Array<keyof typeof profile>).filter(field => profile[field] !== warehouse[field]);
-        if (!fields.length) return hubJson(warehouse);
-        const updated = await tx.location.update({ where: { id }, data: { ...profile, updatedAt: nextProfileTimestamp(warehouse.updatedAt) } });
+        if (!fields.length) return hubJson({ ...warehouse, ...warehouseCalendar });
+        const updated = await tx.location.update({ where: { id }, data: { ...profile, ...warehouseCalendar, updatedAt: nextProfileTimestamp(warehouse.updatedAt) } });
         await tx.auditLog.create({ data: { entityType: 'Location', entityId: id, action: 'WAREHOUSE_UPDATED',
           actorUserId: current.id, performedBy: current.id, changeSummary: { commandId, auditBranchIds: warehouse.managingBranchId ? [warehouse.managingBranchId] : [], fields } } });
         return hubJson(updated);

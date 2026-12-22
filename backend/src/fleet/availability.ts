@@ -3,10 +3,10 @@ import { Prisma } from '@prisma/client';
 import { isISO8601 } from 'class-validator';
 
 export type ResourceKind = 'vehicles' | 'drivers';
-export function zonedInterval(startsAt: unknown, endsAt: unknown) {
-  const isTimestamp = (value: unknown): value is string => typeof value === 'string'
+export const isZonedTimestamp = (value: unknown): value is string => typeof value === 'string'
     && isISO8601(value, { strict: true, strictSeparator: true }) && /T.+(?:Z|[+-]\d{2}:\d{2})$/i.test(value);
-  if (!isTimestamp(startsAt) || !isTimestamp(endsAt)) {
+export function zonedInterval(startsAt: unknown, endsAt: unknown) {
+  if (!isZonedTimestamp(startsAt) || !isZonedTimestamp(endsAt)) {
     throw new BadRequestException('Khung kế hoạch cần ngày, giờ và múi giờ hợp lệ.');
   }
   return interval(startsAt, endsAt);

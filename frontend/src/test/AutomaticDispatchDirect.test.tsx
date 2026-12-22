@@ -2,7 +2,7 @@ import { App } from 'antd';
 import { AxiosHeaders } from 'axios';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
-import { mapboxApi, ordersApi, tripsApi } from '../api/client';
+import { driversApi, mapboxApi, ordersApi, tripsApi, vehiclesApi } from '../api/client';
 import AutomaticDispatchPage from '../pages/AutomaticDispatchPage';
 import type { FleetOptimizationResultUI, OptimizationCandidateSummaryUI, OptimizedRouteUI } from '../types';
 
@@ -72,6 +72,9 @@ it('tải lại đơn đủ điều kiện khi quay lại tab điều phối', a
   const orders = vi.mocked(ordersApi.getAvailableForDispatch);
   orders.mockClear();
   await act(async () => { render(<App><AutomaticDispatchPage /></App>); });
+  const departure = vi.mocked(driversApi.getAvailable).mock.lastCall?.[2];
+  expect(departure).toMatch(/Z$/);
+  expect(vehiclesApi.getAvailable).toHaveBeenLastCalledWith(expect.any(String), 'HUB_TO_HUB', undefined, undefined, departure);
   const initial = orders.mock.calls.length;
   expect(initial).toBeGreaterThan(0);
   let resolveRefresh!: () => void;

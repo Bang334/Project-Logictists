@@ -29,6 +29,19 @@ export type OptimizationProposal = {
   result: FleetOptimizationResult;
 };
 
+export function optimizationProposalExpiry(
+  planningEpoch: Date,
+  routes: ReadonlyArray<{ start_time_sec: number }>,
+): string {
+  // A proposal that only updates trips already underway has no new departure.
+  if (!routes.length) return new Date(Date.now() + 30 * 60_000).toISOString();
+  const firstStart = routes.reduce(
+    (first, route) => Math.min(first, route.start_time_sec),
+    Infinity,
+  );
+  return new Date(planningEpoch.getTime() + firstStart * 1000).toISOString();
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

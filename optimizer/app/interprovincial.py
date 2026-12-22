@@ -350,7 +350,8 @@ def align_arrival_with_warehouse_hours(
         (int(getattr(w, "start_sec", 0)), int(getattr(w, "end_sec", 86400)))
         for w in operating_windows
     )
-    if not windows:
+    # A continuously staffed warehouse has no service cutoff at midnight.
+    if not windows or (0, 86400) in windows:
         return arrival_sec
     t = max(0.0, float(arrival_sec))
     svc = max(0, int(service_sec))

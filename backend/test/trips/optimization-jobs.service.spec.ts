@@ -86,7 +86,12 @@ describe('OptimizationJobsService', () => {
       status: 'SUCCEEDED', completedAt: new Date(now.getTime() + 60000),
       requestSnapshot: { transportMode: 'HUB_TO_HUB', planningEpochIso: epoch.toISOString(), scheduleDemoSeed: { request: {} } },
     }));
-    await expect(service.authorizeRollingScheduleDemo(user, 'job-1')).resolves.toMatchObject({
+    await expect(service.authorizeRollingScheduleDemo(user, 'job-1')).rejects.toMatchObject({ status: 403 });
+    const admin = {
+      ...user, role: Role.ADMIN, selectedBranchId: 'branch-1',
+      grants: [{ role: 'ADMIN', scopeType: 'COMPANY', branchId: null, permissions: ['trips.plan'] }],
+    } as Parameters<OptimizationJobsService['openRollingScheduleDemo']>[0];
+    await expect(service.authorizeRollingScheduleDemo(admin, 'job-1')).resolves.toMatchObject({
       liveScope: { createdAfter: now, branchId: 'branch-1', companyWide: false, planningEpoch: epoch },
     });
   });
@@ -379,6 +384,9 @@ describe('OptimizationJobsService', () => {
       'job-1',
     );
 
+    expect(prisma.optimizationJob.findUnique).toHaveBeenCalledWith({
+      where: { id: 'job-1' }, select: { branchId: true, parameters: true, status: true },
+    });
     expect(trips.applyAutomaticOptimization).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),

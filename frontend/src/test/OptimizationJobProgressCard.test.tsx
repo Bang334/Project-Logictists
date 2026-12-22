@@ -95,7 +95,9 @@ describe('OptimizationJobProgressCard', () => {
       vi.setSystemTime(new Date('2026-12-11T09:00:00.000Z'));
       const job = searching({ phase: 'P1_CONSTRUCT', stagnantSec: 40, patienceSec: 60, elapsedSec: 44 });
       const { rerender } = render(<OptimizationJobProgressCard job={job} />);
-      expect(screen.getByText('Chưa có phương án đã kiểm chứng')).toBeInTheDocument();
+      expect(screen.queryByText('Chưa có phương án đã kiểm chứng')).not.toBeInTheDocument();
+      expect(screen.queryByText('Phương án tốt nhất hiện tại')).not.toBeInTheDocument();
+      expect(screen.queryByText('Số chuyến')).not.toBeInTheDocument();
       expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
       expect(screen.queryByText('40 / 60 giây')).not.toBeInTheDocument();
       expect(screen.queryByText(/Đồng hồ dừng sớm/)).not.toBeInTheDocument();
@@ -163,6 +165,8 @@ describe('OptimizationJobProgressCard', () => {
       <OptimizationJobProgressCard job={searching({ phase: 'ALNS' })} onStopAndTakeBest={onStopAndTakeBest} />,
     );
     expect(screen.getByRole('button', { name: 'Dừng và lấy phương án' })).toBeDisabled();
+    expect(screen.queryByText('Phương án tốt nhất hiện tại')).not.toBeInTheDocument();
+    expect(screen.queryByText('Số chuyến')).not.toBeInTheDocument();
 
     const job = searching({
       phase: 'ALNS', servedCount: 228, orderCount: 240, activeRoutes: 29, hasVerifiedSolution: true,
@@ -172,6 +176,7 @@ describe('OptimizationJobProgressCard', () => {
     });
     rerender(<OptimizationJobProgressCard job={job} onStopAndTakeBest={onStopAndTakeBest} />);
     const bestPlan = screen.getByText('Phương án tốt nhất hiện tại');
+    expect(screen.getByText('Số chuyến')).toBeInTheDocument();
     expect(screen.getByText('29 chuyến')).toBeInTheDocument();
     expect(screen.getByText('Tổng chi phí toàn đội')).toBeInTheDocument();
     expect(bestPlan.nextElementSibling).toHaveTextContent('1.235.959.954 đ');

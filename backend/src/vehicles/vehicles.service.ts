@@ -10,10 +10,10 @@ import { VehicleStatus, LocationType, Prisma } from '@prisma/client';
 import { UpdateVehicleDto } from './dto/update-vehicle.dto';
 import { flattenVehicleType } from './vehicle-capabilities';
 import { assertProfileVersion, assertStatusChangeAllowed, lockResourceProfile, nextProfileTimestamp } from './resource-profile';
-import { hasHubDoorMeasurements, hubDepartureLocation, hubPlanningVehicleWhere, hubVehicleDeparture, hubVehiclePresenceSelect, matchingHubVehicleApproval, vehicleWithoutReleasedHubTrip } from '../hub/hub-planning';
+import { hasHubDoorMeasurements, hubDepartureLocation, hubPlanningVehicleWhere, hubReleaseHistory, canReuseHubVehicle, hubVehicleDeparture, hubVehiclePresenceSelect, matchingHubVehicleApproval, vehicleWithoutReleasedHubTrip } from '../hub/hub-planning';
 import { ApproveHubVehicleUseDto } from './dto/approve-hub-vehicle-use.dto';
 import { fleetCommand } from '../fleet/fleet-command';
-import { zonedInterval } from '../fleet/availability';
+import { isZonedTimestamp, zonedInterval } from '../fleet/availability';
 
 const HOME_DEPOT_SUMMARY_SELECT = {
   id: true,
@@ -64,13 +64,18 @@ export class VehiclesService {
     return flattenVehicleType(result);
   }
 
-  async getAvailable(user: Principal, branchId?: string, hubOnly = false, at?: string, until?: string) {
+  async getAvailable(user: Principal, branchId?: string, hubOnly = false, at?: string, until?: string, planningAt?: string) {
+    if (planningAt !== undefined && (!hubOnly || at !== undefined || until !== undefined ||
+        !isZonedTimestamp(planningAt) || !Number.isFinite(Date.parse(planningAt)))) {
+      throw new BadRequestException('Mốc lập kế hoạch xe không hợp lệ.');
+    }
     const scope = branchFilter(user, 'vehicles.read', branchId);
     const window = hubOnly && (at !== undefined || until !== undefined) ? zonedInterval(at, until) : null;
+    const departureAt = planningAt ? new Date(planningAt) : undefined;
     const overlaps = window && { startsAt: { lt: window.end }, endsAt: { gt: window.start } };
     const vehicles = await this.prisma.vehicle.findMany({
       where: hubOnly ? {
-        ...hubPlanningVehicleWhere(scope),
+        ...hubPlanningVehicleWhere(scope, departureAt),
         ...(window && overlaps ? {
           AND: [
             { reservations: { none: { ...overlaps, status: { in: ['HELD', 'ACTIVE'] } } } },
@@ -81,6 +86,7 @@ export class VehiclesService {
         } : {}),
       } : { status: VehicleStatus.AVAILABLE, homeBranchId: scope },
       include: {
+        trips: hubReleaseHistory,
         homeBranch: true,
         vehicleTypeRecord: true,
         homeDepotLocation: { select: { ...HOME_DEPOT_SUMMARY_SELECT, active: true, type: true, managingBranchId: true } },
@@ -89,7 +95,8 @@ export class VehiclesService {
       },
       ...(hubOnly ? { orderBy: [{ warehousePresenceLocation: { code: 'asc' } }, { warehousePresentSince: 'asc' }, { plateNumber: 'asc' }] } : {}),
     });
-    return vehicles.flatMap(({ hubUseApprovals, warehousePresenceLocation, ...profile }) => {
+    return vehicles.flatMap(({ hubUseApprovals, warehousePresenceLocation, trips, ...profile }) => {
+      if (departureAt && !canReuseHubVehicle(profile.warehousePresenceLocationId, trips ?? [], departureAt)) return [];
       if (!hubOnly) return [flattenVehicleType(profile)];
       const vehicle = { ...profile, warehousePresenceLocation };
       const departure = hubVehicleDeparture(vehicle);

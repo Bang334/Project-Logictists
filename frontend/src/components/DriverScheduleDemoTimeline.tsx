@@ -108,7 +108,7 @@ type HoverPreviewState =
     }
   | {
       kind: 'rest';
-      rest: DemoRestInterval;
+      rest: DemoRestInterval | DemoWaitInterval;
       shift: ScheduleDemoShift;
       versionLabel: string;
       left: number;
@@ -424,7 +424,7 @@ function RestHoverContent({
   shift,
   versionLabel,
 }: {
-  rest: DemoRestInterval;
+  rest: DemoRestInterval | DemoWaitInterval;
   shift: ScheduleDemoShift;
   versionLabel: string;
 }) {
@@ -432,7 +432,7 @@ function RestHoverContent({
   return (
     <div className="demo-tl-popover demo-tl-popover--single">
       <div className="demo-tl-popover__head">
-        <span className={`demo-tl-stop-pill ${isDaily ? 'is-daily-rest' : 'is-continuous-rest'}`}>
+        <span className={`demo-tl-stop-pill ${rest.kind === 'FREE' ? 'is-wait-item' : isDaily ? 'is-daily-rest' : 'is-continuous-rest'}`}>
           {rest.shortLabel}
         </span>
         <strong>{rest.title}</strong>
@@ -442,7 +442,7 @@ function RestHoverContent({
         <dd>{formatStopWindow(rest.startSec, rest.endSec)}</dd>
         <dt>Thời lượng</dt>
         <dd>{formatSharedDuration(rest.durationSec)}</dd>
-        <dt>Quy định</dt>
+        <dt>{rest.kind === 'FREE' ? 'Sử dụng' : 'Quy định'}</dt>
         <dd>{rest.notes}</dd>
         <dt>Chuyến</dt>
         <dd>{versionLabel} · {formatDayRange(shift.start_sec, shift.end_sec)}</dd>
@@ -476,8 +476,6 @@ function InterTripRestHoverContent({
             <dd>{formatSharedDuration(minInterTripRestSec)}</dd>
           </>
         )}
-        <dt>Chờ điều phối</dt>
-        <dd>{formatSharedDuration(interval.durationSec - minInterTripRestSec)}</dd>
         <dt>Phiên bản</dt>
         <dd>{versionLabel}</dd>
       </dl>
@@ -527,7 +525,7 @@ function ShiftHoverContent({
           </span>
         )}
         {restSummary.totalWaitSec >= 60 && (
-          <span>Chờ khung giờ: {formatDuration(restSummary.totalWaitSec)}</span>
+          <span>Giờ rảnh: {formatDuration(restSummary.totalWaitSec)}</span>
         )}
         {(handoffOuts > 0 || handoffIns > 0) && (
           <span className="demo-tl-popover__transfer">
@@ -585,7 +583,7 @@ function TimelineTrack({
   onSelectShift: (shift: ScheduleDemoShift, variant: 'single' | 'past' | 'before' | 'after') => void;
   onHoverBar: (event: MouseEvent<HTMLButtonElement>, shift: ScheduleDemoShift, versionLabel: string, diffBadge?: string) => void;
   onHoverStop: (event: MouseEvent<HTMLSpanElement>, stop: NormalizedStop, shift: ScheduleDemoShift, versionLabel: string, statusBadge?: string) => void;
-  onHoverRest: (event: MouseEvent<HTMLSpanElement>, rest: DemoRestInterval, shift: ScheduleDemoShift, versionLabel: string) => void;
+  onHoverRest: (event: MouseEvent<HTMLSpanElement>, rest: DemoRestInterval | DemoWaitInterval, shift: ScheduleDemoShift, versionLabel: string) => void;
   onHoverInterTripRest: (event: MouseEvent<HTMLSpanElement>, interval: DemoInterTripRestInterval, minInterTripRestSec: number, versionLabel: string) => void;
   onLeaveHover: () => void;
 }) {
@@ -617,13 +615,9 @@ function TimelineTrack({
 
   return (
     <div className={`demo-tl-track is-${variant}`}>
-      {interTripRests.flatMap(interval => {
-        const boundary = interval.startSec + minInterTripRestSec;
-        return [
-          { interval, start: interval.startSec, end: boundary, waiting: false },
-          { interval, start: boundary, end: interval.endSec, waiting: true },
-        ];
-      }).map(({ interval, start, end, waiting }) => {
+      {interTripRests.map(interval => {
+        const start = interval.startSec;
+        const end = Math.min(interval.endSec, start + minInterTripRestSec);
         const clippedStart = Math.max(axisStart, start);
         const clippedEnd = Math.min(axisEnd, end);
         const gapLeft = ((clippedStart - axisStart) / totalSpan) * 100;
@@ -631,17 +625,17 @@ function TimelineTrack({
         if (gapWidth <= 0) return null;
         return (
           <span
-            key={`${interval.id}-${waiting ? 'wait' : 'rest'}`}
-            className={`demo-tl-intertrip-rest${waiting ? ' is-dispatch-wait' : ''}`}
+            key={interval.id}
+            className="demo-tl-intertrip-rest"
             style={{ left: `${gapLeft}%`, width: `${gapWidth}%` }}
-            aria-label={`${waiting ? 'Chờ điều phối' : 'Nghỉ tối thiểu'} ${formatSharedDuration(end - start)}`}
+            aria-label={`Nghỉ tối thiểu ${formatSharedDuration(end - start)}`}
             onMouseEnter={event => {
               event.stopPropagation();
               onHoverInterTripRest(event, interval, minInterTripRestSec, versionLabel);
             }}
             onMouseLeave={onLeaveHover}
           >
-            {gapWidth >= 5 ? `${waiting ? 'Chờ' : 'Nghỉ'} ${formatDuration(end - start)}` : ''}
+            {gapWidth >= 5 ? `Nghỉ ${formatDuration(end - start)}` : ''}
           </span>
         );
       })}
@@ -754,6 +748,8 @@ function TimelineTrack({
                       left: `${((waitStart - clippedStart) / barDuration) * 100}%`,
                       width: `${((waitEnd - waitStart) / barDuration) * 100}%`,
                     }}
+                    onMouseEnter={event => onHoverRest(event, wait, shift, tripLabel)}
+                    onMouseLeave={onLeaveHover}
                     title={`${wait.title} · ${formatStopWindow(wait.startSec, wait.endSec)}`}
                   />
                 );
@@ -933,9 +929,6 @@ function DriverItineraryColumn({
                     <Tag color="geekblue" style={{ margin: 0 }}>
                       Nghỉ tối thiểu {formatSharedDuration(minInterTripRestSec)}
                     </Tag>
-                    {interTripGapSec > minInterTripRestSec && (
-                      <Tag color="gold">Chờ điều phối {formatSharedDuration(interTripGapSec - minInterTripRestSec)}</Tag>
-                    )}
                   </div>
                 )}
                 <div className="demo-tl-detail-shift">
@@ -1006,12 +999,12 @@ function DriverItineraryColumn({
                                   if (entry.kind === 'WAIT') {
                                     return (
                                       <li key={`${entry.wait.id}-${idx}`} className="is-wait-item">
-                                        <span className="demo-tl-stop-pill is-wait-item">Chờ</span>
+                                        <span className="demo-tl-stop-pill is-wait-item">Rảnh</span>
                                         <time>{clockTime(entry.startSec)}–{clockTime(entry.endSec)}</time>
                                         <div className="demo-tl-detail-stop__info">
                                           <strong>{entry.wait.title}</strong>
                                           <span className="demo-tl-detail-stop__loc">
-                                            Chờ đúng khung giờ nhận/giao quy định ({formatSharedDuration(entry.endSec - entry.startSec)})
+                                            {formatSharedDuration(entry.endSec - entry.startSec)} · {entry.wait.notes}
                                           </span>
                                         </div>
                                       </li>
@@ -1247,7 +1240,7 @@ function DriverScheduleDemoTimeline({
 
   const handleHoverRest = (
     event: MouseEvent<HTMLSpanElement>,
-    rest: DemoRestInterval,
+    rest: DemoRestInterval | DemoWaitInterval,
     shift: ScheduleDemoShift,
     versionLabel: string,
   ) => {
@@ -1625,14 +1618,11 @@ function DriverScheduleDemoTimeline({
         <li><span className="demo-tl-swatch is-route" />Chuyến di chuyển</li>
         <li><span className="demo-tl-swatch is-pickup" />Lấy hàng</li>
         <li><span className="demo-tl-swatch is-delivery" />Giao hàng</li>
-        <li><span className="demo-tl-swatch is-wait" />Chờ khung giờ</li>
+        <li><span className="demo-tl-swatch is-wait" />Giờ rảnh</li>
         <li><span className="demo-tl-swatch is-continuous-rest" />Nghỉ giữa chặng</li>
-        <li><span className="demo-tl-swatch is-daily-rest" />Nghỉ ngày / qua đêm</li>
+        <li><span className="demo-tl-swatch is-daily-rest" />Nghỉ đêm (22:00–06:00)</li>
         {activeMinInterTripRestSec > 0 && (
-          <>
-            <li><span className="demo-tl-swatch is-intertrip-rest" />Nghỉ tối thiểu giữa chuyến</li>
-            <li><span className="demo-tl-swatch is-dispatch-wait" />Chờ điều phối</li>
-          </>
+          <li><span className="demo-tl-swatch is-intertrip-rest" />Nghỉ tối thiểu giữa chuyến</li>
         )}
         {(activeHandoffs.length > 0 || (primaryPlan.handoffs?.length ?? 0) > 0) && (
           <>

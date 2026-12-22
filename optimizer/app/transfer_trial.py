@@ -183,7 +183,8 @@ def _ready_time(received: int, warehouse: TrialWarehouse) -> int:
 def _during_warehouse_hours(stop: ScheduledStop, warehouse: TrialWarehouse) -> bool:
     start = stop.arrival_time_sec % 86400
     end = start + stop.departure_time_sec - stop.arrival_time_sec
-    return any(window.start_sec <= start < window.end_sec and end <= window.end_sec
+    return any((window.start_sec == 0 and window.end_sec == 86400)
+               or (window.start_sec <= start < window.end_sec and end <= window.end_sec)
                for window in warehouse.location.operating_windows)
 
 

@@ -3,7 +3,7 @@
 import pytest
 
 from app.interprovincial import (
-    DriverRestState, align_service_after_night_rest, apply_driver_rest_credit,
+    DriverRestState, align_arrival_with_warehouse_hours, align_service_after_night_rest, apply_driver_rest_credit,
     extract_wait_daily_rest_breaks, schedule_route_timeline,
 )
 from app.main import ManualScheduleRequest, ManualScheduleStop, schedule_manual
@@ -50,6 +50,20 @@ def _schedule(start: int, earliest: int, service: int = 19 * 60, **order_updates
         stop_node_resolver=lambda stop: 1 if stop.stop_type == 'PICKUP' else 2,
         end_node_index=None, rest_policy=NIGHT, apply_jit_start=False,
     )
+
+
+def test_continuous_warehouse_does_not_interrupt_handling_at_midnight():
+    windows = [WarehouseOperatingWindow(start_sec=0, end_sec=DAY)]
+    assert align_arrival_with_warehouse_hours(DAY - 60, 1200, windows) == DAY - 60
+
+
+@pytest.mark.parametrize('start, expected', [(20 * HOUR, 20 * HOUR), (22 * HOUR, DAY + 6 * HOUR)])
+def test_continuous_warehouse_preserves_driver_night_rest(start, expected):
+    pickup = LocationPoint(id='p', name='Pickup', latitude=21, longitude=105,
+                           operating_windows=[WarehouseOperatingWindow(start_sec=0, end_sec=DAY)])
+    sim = _schedule(start, start, pickup_location=pickup)
+    assert sim.feasible, sim
+    assert sim.scheduled_stops[0].arrival_time_sec == expected
 
 
 @pytest.mark.parametrize('start, earliest, service, expected', [

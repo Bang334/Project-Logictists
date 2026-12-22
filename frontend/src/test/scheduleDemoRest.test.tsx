@@ -259,20 +259,23 @@ describe('Demo rest visibility end-to-end', () => {
     );
 
     expect(screen.getByText('Nghỉ giữa chặng')).toBeInTheDocument();
-    expect(screen.getByText('Nghỉ ngày / qua đêm')).toBeInTheDocument();
+    expect(screen.getByText('Nghỉ đêm (22:00–06:00)')).toBeInTheDocument();
     expect(screen.getByText('Nghỉ tối thiểu giữa chuyến')).toBeInTheDocument();
     expect(screen.getByText('Nghỉ đêm (1)')).toBeInTheDocument();
-    expect(screen.getByLabelText('Nghỉ tối thiểu 1 giờ')).toBeInTheDocument();
-    const wait = screen.getByLabelText('Chờ điều phối 1 giờ');
-    fireEvent.mouseEnter(wait);
+    const rest = screen.getByLabelText('Nghỉ tối thiểu 1 giờ');
+    expect(screen.queryByLabelText(/Chờ điều phối/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Chờ \d/)).not.toBeInTheDocument();
+    fireEvent.mouseEnter(rest);
+    expect(screen.queryByText(/Chờ điều phối/)).not.toBeInTheDocument();
     expect(screen.getByText('Tổng thời gian')).toBeInTheDocument();
     expect(screen.getByText('2 giờ')).toBeInTheDocument();
-    fireEvent.mouseLeave(wait);
+    fireEvent.mouseLeave(rest);
 
     fireEvent.click(screen.getByRole('button', { name: /Nguyễn Văn Nghỉ/ }));
 
     expect(screen.getByText('Giữa hai chuyến')).toBeInTheDocument();
-    expect(screen.getByText('Chờ điều phối 1 giờ')).toBeInTheDocument();
+    expect(screen.queryByText(/Chờ điều phối/)).not.toBeInTheDocument();
+    expect(screen.getByText('Nghỉ tối thiểu 1 giờ')).toBeInTheDocument();
     expect(screen.getAllByText('Nghỉ qua đêm bắt buộc').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('Nghỉ giữa chặng (lái liên tục)')).toBeInTheDocument();
     expect(screen.getByText(/Tiếp tục qua 00:00 sang Ngày 2/)).toBeInTheDocument();
@@ -303,7 +306,20 @@ describe('Demo rest visibility end-to-end', () => {
     expect(screen.getByText('Nghỉ giữa chặng (lái liên tục)')).toBeInTheDocument();
   });
 
-  it('shows an overnight wait on the driver timeline and in the selected trip', () => {
+  it('splits a daily break starting at 16:15 without counting free time as sleep', () => {
+    const shift = parseScheduleDemo(makeDemoWithRests()).plan.shifts[0];
+    const start = 16 * 3600 + 15 * 60;
+    const duration = DAY + 6 * 3600 - start;
+    shift.rest_breaks = shift.rest_breaks?.map(item => item.reason === 'DAILY_LIMIT'
+      ? { ...item, start_time_sec: start, duration_sec: duration } : item);
+    shift.mandatory_rest_sec = duration + 900;
+    const summary = summarizeShiftRest(shift);
+    expect(summary.totalWaitSec).toBe(20700);
+    expect(summary.totalRestSec).toBe(28800 + 900);
+    expect(summary.breaks[1]).toMatchObject({ startSec: 79200, endSec: DAY + 21600 });
+  });
+
+  it('splits overnight WAIT into free time and fixed sleep on the timeline and in trip details', () => {
     const fixture = makeDemoWithRests();
     const shift = fixture.plan.shifts[0];
     const waitStart = 17 * 3600 + 59 * 60 + 12;
@@ -332,14 +348,21 @@ describe('Demo rest visibility end-to-end', () => {
       />,
     );
 
-    const wait = screen.getByTitle('Chờ qua đêm · Ngày 1 · 17:59 → Ngày 2 · 07:00');
+    const wait = screen.getByTitle('Giờ rảnh · Ngày 1 · 17:59 – 22:00');
     const trip = wait.closest('button');
     if (!trip) throw new Error('Khoảng chờ phải nằm trên thanh chuyến.');
-    expect(container.querySelector('.demo-tl-rest-marker.is-daily-rest')).toBeNull();
+    fireEvent.mouseEnter(wait);
+    expect(screen.getByText(/Tài xế tự sử dụng/)).toBeInTheDocument();
+    fireEvent.mouseLeave(wait);
+    const night = container.querySelector('.demo-tl-rest-marker.is-daily-rest');
+    if (!night) throw new Error('Thiếu nghỉ đêm');
+    fireEvent.mouseEnter(night);
+    expect(screen.getByText('Ngày 1 · 22:00 → Ngày 2 · 06:00')).toBeInTheDocument();
+    fireEvent.mouseLeave(night);
     fireEvent.click(trip);
-    expect(screen.getByText('Chờ qua đêm')).toBeInTheDocument();
-    expect(screen.getByText('Ngày 1 · 17:59 → Ngày 2 · 07:00')).toBeInTheDocument();
-    expect(screen.getByText(/1 lần nghỉ \(15p\)/)).toBeInTheDocument();
+    expect(screen.getAllByText('Giờ rảnh').length).toBeGreaterThanOrEqual(3);
+    expect(screen.getByText('Ngày 2 · 06:00 – 07:00')).toBeInTheDocument();
+    expect(screen.getByText(/2 lần nghỉ \(8g 15p\)/)).toBeInTheDocument();
   });
 
   it.each([
