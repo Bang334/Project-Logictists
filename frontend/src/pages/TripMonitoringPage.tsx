@@ -3,7 +3,7 @@ import { Alert, Progress, Badge, Button, Card, Collapse, Empty, Input, Modal, Pa
 import type { TableColumnsType } from 'antd';
 import { ArrowLeftOutlined, CarOutlined, ClockCircleOutlined, FilterOutlined, ReloadOutlined, RightOutlined, UserOutlined } from '@ant-design/icons';
 import { useAuth } from '../context/AuthContext';
-import { canOpenTab, isCompanyAdmin } from '../utils/navigationAccess';
+import { isCompanyAdmin } from '../utils/navigationAccess';
 import { apiErrorMessage } from '../api/client';
 import { hubApi } from '../api/hub';
 import { useHubMutation } from '../utils/useHubResource';
@@ -350,6 +350,8 @@ export default function TripMonitoringPage() {
     && !detail.stops.some(stop => stop.tasks.some(task => (task.actualQuantity ?? 0) > 0));
   const rejectedDriver = detail?.assignments.find(assignment => assignment.role === 'PRIMARY' &&
     assignment.status === 'REJECTED' && assignment.rejectionReason);
+  const replaceableDriver = detail?.assignments.find(assignment => assignment.role === 'PRIMARY' && !assignment.actualEndTime &&
+    (assignment.status === 'ACCEPTED' || assignment.status === 'REJECTED') && !assignment._count?.executionSessions);
   const canReplace = canCancel && detail?.status === 'DISPATCHED' && !detail.actualStartTime &&
     !detail.stops.some(stop => stop.actualDepartureTime);
   const requestTripCancellation = () => {
@@ -530,13 +532,15 @@ export default function TripMonitoringPage() {
     { title: 'Xe / tài xế', key: 'resources', width: dispatcher ? '15%' : '17%', render: (_, row) => <div className="trip-monitor-cell">
       <strong>{row.vehicle.plateNumber}</strong>
       {row.assignments.length ? row.assignments.map(assignment => <div key={assignment.id} className="trip-monitor-secondary">
-        {assignment.driver.fullName}{' '}<span className="trip-monitor-assignment-state">· {status(assignment.status)}</span>
+        {assignment.driver.fullName}{' '}<span className="trip-monitor-assignment-state">· {assignment.status === 'ACCEPTED' && !assignment.respondedAt
+          ? assignment._count?.executionSessions ? 'Đã mở phiên' : 'Đã phân công' : status(assignment.status)}</span>
         {row.managingBranch && canRespond(row.managingBranch.id) &&
           row.executionSource === 'HUB_WAREHOUSE' && row.status === 'DISPATCHED' && !row.actualStartTime &&
-          assignment.role === 'PRIMARY' && assignment.status === 'REJECTED' && assignment.rejectionReason &&
+          assignment.role === 'PRIMARY' && !assignment.actualEndTime && !assignment._count?.executionSessions &&
+          (assignment.status === 'ACCEPTED' || assignment.status === 'REJECTED') &&
           <div style={{ marginTop: 6 }}>
             <TripDriverReplacement key={row.version} tripId={row.id} version={row.version}
-              rejectedDriverId={assignment.driver.id} onChange={refreshReports} onViewTrip={() => navigate('trip', row.id)}
+              currentDriverId={assignment.driver.id} onChange={refreshReports} onViewTrip={() => navigate('trip', row.id)}
               pastStart={!!data && Date.parse(row.plannedStartTime) <= Date.parse(data.fetchedAt)}
               context={{ tripNumber: row.tripNumber, driverName: assignment.driver.fullName, reason: assignment.rejectionReason }} />
           </div>}
@@ -663,12 +667,17 @@ export default function TripMonitoringPage() {
             {detail.assignments.map(a => <section className="trip-panel" key={a.id}>
               <div className="trip-crew-heading">
                 <h4><UserOutlined /> {a.driver.fullName}</h4>
-                <Tag color={a.status === 'ACCEPTED' ? 'green' : a.status === 'REJECTED' ? 'red' : 'blue'}>{status(a.status)}</Tag>
+                <Tag color={a.status === 'ACCEPTED' ? 'green' : a.status === 'REJECTED' ? 'red' : 'blue'}>
+                  {a.status === 'ACCEPTED' && !a.respondedAt ? 'Đã phân công' : status(a.status)}
+                </Tag>
               </div>
               <span className="trip-monitor-secondary">{driverRoles[a.role] ?? a.role}</span>
               <dl className="trip-driver-times">
                 <div><dt>Kế hoạch</dt><dd><TimeCell start={a.startTime} end={a.endTime} /></dd></div>
-                <div><dt>Phản hồi</dt><dd><TripStamp value={a.respondedAt} /></dd></div>
+                {a.respondedAt && <div><dt>Phản hồi</dt><dd><TripStamp value={a.respondedAt} /></dd></div>}
+                {a.status === 'ACCEPTED' && !a.respondedAt && a.offeredAt &&
+                  <div><dt>Phân công lúc</dt><dd><TripStamp value={a.offeredAt} /></dd></div>}
+                {!!a._count?.executionSessions && <div><dt>Thực hiện</dt><dd>Đã mở phiên</dd></div>}
                 <div><dt>Kết thúc thực tế</dt><dd><TripStamp value={a.actualEndTime} /></dd></div>
               </dl>
               {a.rejectionReason && <p>Lý do từ chối: {a.rejectionReason}</p>}
@@ -683,19 +692,22 @@ export default function TripMonitoringPage() {
           message="Cần phân công lại tài xế chính"
           description={rejectedDriver.rejectionReason}
           action={canReplace && <TripDriverReplacement key={`${detail.id}:${detail.version}:${rejectedDriver.id}`}
-            tripId={detail.id} version={detail.version} rejectedDriverId={rejectedDriver.driver.id}
+            tripId={detail.id} version={detail.version} currentDriverId={rejectedDriver.driver.id}
             pastStart={Date.parse(detail.plannedStartTime) <= Date.parse(detail.fetchedAt)}
             onChange={() => setRefresh(n => n + 1)} onCancelTrip={requestTripCancellation} />} />}
         {detail.status === 'PLANNED' && detail.assignments.some(a => a.role === 'FORMER_PRIMARY') &&
           <Alert type="info" showIcon style={{ marginTop: 12 }} message="Đã lưu tài xế thay thế"
-            description="Kiểm tra dự toán và duyệt phiên bản kế hoạch mới trước khi phát hành lại." />}
+            description="Phân công mới chưa có hiệu lực." />}
         {awaitingDriver && !rejectedDriver && <Alert type="warning" showIcon
-          message="Chờ tài xế chính nhận chuyến" />}
+          message="Phân công tài xế chưa có hiệu lực. Liên hệ quản lý chuyến." />}
+        {canReplace && replaceableDriver?.status === 'ACCEPTED' &&
+          <TripDriverReplacement key={`${detail.id}:${detail.version}:${replaceableDriver.id}`}
+            tripId={detail.id} version={detail.version} currentDriverId={replaceableDriver.driver.id}
+            pastStart={Date.parse(detail.plannedStartTime) <= Date.parse(detail.fetchedAt)}
+            onChange={() => setRefresh(n => n + 1)} onCancelTrip={requestTripCancellation} />}
         {canComplete && completion.error && <Alert type="error" showIcon message={completion.error}
           action={<Button onClick={() => { completion.clearError(); setRefresh(n => n + 1); }}>Tải lại chuyến</Button>} />}
         <div className="trip-controls">
-        {detail.status === 'PLANNED' && canOpenTab(user, 'dispatch-publish', can, branchId) &&
-          <Button type="primary" href={`/dispatch-publish?trip=${encodeURIComponent(detail.id)}`}>Duyệt và phát hành lại</Button>}
         {canCancel && <>
           <Button danger onClick={requestTripCancellation}>Hủy chuyến</Button>
           <Modal title={`Hủy chuyến ${detail.tripNumber}`} open={cancelReason !== undefined}

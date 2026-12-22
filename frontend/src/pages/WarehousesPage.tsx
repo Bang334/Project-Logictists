@@ -331,8 +331,7 @@ function WarehouseVisitStatus({ stops }: {
   if (stops.some(row => row.status !== 'COMPLETED')) return <Typography.Text type="secondary">Chờ hoàn tất bàn giao tại lượt ghé.</Typography.Text>;
   if (stops.some(row => row.stopType === 'DEPOT_END')) return <Typography.Text type="success">Đã hoàn tất tại kho · Chờ tài xế hoàn thành chuyến.</Typography.Text>;
   if (stop.trip.status === 'DISPATCHED' && stop.trip.departureDriverStatus !== 'ACCEPTED') {
-    let reason = 'Chưa có tài xế chính nhận chuyến. Liên hệ Điều phối viên.';
-    if (stop.trip.departureDriverStatus === 'ASSIGNED') reason = 'Chờ tài xế nhận chuyến trên ứng dụng.';
+    let reason = 'Phân công tài xế chính chưa có hiệu lực. Liên hệ Điều phối viên.';
     if (stop.trip.departureDriverStatus === 'REJECTED') reason = 'Tài xế đã từ chối. Chờ Điều phối viên đổi tài xế.';
     return <Typography.Text type="warning">{reason}</Typography.Text>;
   }

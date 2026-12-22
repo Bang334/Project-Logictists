@@ -5,7 +5,7 @@ import { canManageAccounts } from '../types/accounts';
 const adminPages = new Set([
   'dashboard', 'orders', 'hub-orders', 'trips', 'branches', 'branch-detail', 'warehouses',
   'fleet', 'customers', 'accounts', 'settings', 'audit-logs', 'driver-payroll', 'actual-costs',
-  'dispatch-auto', 'dispatch-publish', 'tracking-demo',
+  'dispatch-auto', 'tracking-demo',
 ]);
 
 export function isCompanyAdmin(user: User | null | undefined): boolean {
@@ -31,12 +31,11 @@ export function canOpenTab(user: User | null, tab: string, can: (permission: str
   if (tab === 'driver-payroll') return can('settings.manage');
   if (tab === 'dashboard') return ['orders.read', 'trips.read', 'vehicles.read', 'drivers.read'].some(can);
   if (tab === 'fleet') return can('vehicles.read') || can('drivers.read');
-  if (tab === 'dispatch-publish') return can('trips.read') && (can('trips.publish') || can('trips.approve'));
   const tms: Record<string, string> = { orders: 'orders.read', 'dispatch-auto': 'trips.plan', 'tracking-demo': 'trips.plan', settings: 'settings.read' };
   if (tms[tab]) return can(tms[tab]);
   return false;
 }
 export function defaultTab(user: User, can: (permission: string) => boolean, branchId?: string): string {
-  return ['dashboard', 'warehouses', 'hub-orders', 'dispatch-auto', 'dispatch-publish', 'fleet', 'orders', 'trips', 'actual-costs', 'driver-payroll', 'accounts', 'customers', 'settings', 'audit-logs', 'branches']
+  return ['dashboard', 'warehouses', 'hub-orders', 'dispatch-auto', 'fleet', 'orders', 'trips', 'actual-costs', 'driver-payroll', 'accounts', 'customers', 'settings', 'audit-logs', 'branches']
     .find(tab => canOpenTab(user, tab, can, branchId)) ?? '';
 }

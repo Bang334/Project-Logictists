@@ -31,7 +31,8 @@ function configure() {
   const target = new URL(launchDatabaseUrl || testUrl);
   const namedTarget = ['55432/tms_roles_test', '55433/tms_vehicle_use_test', '55433/tms_roles_handoff_test'].includes(target.port + target.pathname);
   const freshHandoffTarget = target.port === '55433' && /^\/tms_roles_handoff_[a-z0-9]+_test$/.test(target.pathname);
-  if (!['127.0.0.1', 'localhost'].includes(target.hostname) || (!namedTarget && !freshHandoffTarget)) throw new Error('Use an isolated roles-test PostgreSQL target.');
+  const directAssignmentTarget = target.port === '55448' && /^\/tms_direct_assignment(?:_[a-z0-9]+)?_test$/.test(target.pathname);
+  if (!['127.0.0.1', 'localhost'].includes(target.hostname) || (!namedTarget && !freshHandoffTarget && !directAssignmentTarget)) throw new Error('Use an isolated roles-test PostgreSQL target.');
   const redis = new URL(process.env.ROLES_TEST_REDIS_URL || 'redis://127.0.0.1:56379');
   if (redis.protocol !== 'redis:' || !['127.0.0.1', 'localhost'].includes(redis.hostname) || !['56379', '56380', '16389'].includes(redis.port)) throw new Error('Use an isolated local roles-test Redis port.');
   Object.assign(process.env, { DATABASE_URL: target.toString(), DIRECT_URL: target.toString(),

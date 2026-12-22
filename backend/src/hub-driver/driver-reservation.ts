@@ -1,7 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
-export async function releaseRejectedDriverReservation(tx: Prisma.TransactionClient, scope: {
+export async function releaseDriverReservation(tx: Prisma.TransactionClient, scope: {
   tripId: string; driverId: string; startTime: Date; endTime: Date;
 }) {
   const { tripId, driverId, startTime, endTime } = scope;

@@ -7,6 +7,8 @@ import { buildTripScheduleTimeline, type PublishedTripScheduleTimeline } from '.
 import { findTripCostDraft } from './trip-cost-estimate';
 import { assertPlanningCalendar, checkPublishedCalendars } from './planning-calendar';
 import { assertReplacementDriverSchedule, formerPrimaryRole, occupyingAssignment } from './replacement-driver-schedule';
+import { recordWarehouseDepartureReady } from '../hub/warehouse-departure';
+import { releaseDriverReservation } from '../hub-driver/driver-reservation';
 import { ReplaceTripDriverDto } from './dto/replace-trip-driver.dto';
 import { hubExecutionTripFilter } from '../hub/hub-access';
 import { driverArrivalEvidence, assertArrivalShift, assertDriverArrivalCurrent, parseDriverArrivalEvidence, requireHubDriverAccount } from './driver-readiness';
@@ -1684,14 +1686,15 @@ export class TripsService {
   }
 
   private async prepareDriverReplacement(
-    db: Prisma.TransactionClient, trip: Awaited<ReturnType<TripsService['driverReplacementTrip']>>,
+    db: Prisma.TransactionClient, trip: Awaited<ReturnType<TripsService['driverReplacementTrip']>>, user: Principal,
   ) {
-    const rejected = trip.assignments[0];
+    const primary = trip.assignments[0];
+    const previouslyRejected = primary?.status === 'REJECTED' && !!primary.rejectionReason?.trim() && !!primary.respondedAt;
     if (trip.status !== TripStatus.DISPATCHED || trip.actualStartTime || trip.actualEndTime ||
-        trip.approvedPlanVersion === null || trip.assignments.length !== 1 || rejected?.status !== 'REJECTED' ||
-        !rejected.rejectionReason?.trim() || !rejected.respondedAt || rejected.actualEndTime ||
+        trip.approvedPlanVersion === null || trip.assignments.length !== 1 || !primary || primary.actualEndTime ||
+        (primary.status !== 'ACCEPTED' && !previouslyRejected) ||
         trip.stops.some(stop => stop.actualDepartureTime)) {
-      throw new ConflictException('Chỉ đổi tài xế ở chuyến đã phát hành, chưa xuất phát và có lý do từ chối.');
+      throw new ConflictException('Chỉ đổi tài xế chính của chuyến đã phát hành và chưa xuất phát.');
     }
     const [handled, custody, session, pendingCancel, event] = await Promise.all([
       db.stopTask.count({ where: { tripStop: { tripId: trip.id }, actualQuantity: { gt: 0 } } }),
@@ -1704,11 +1707,9 @@ export class TripsService {
       throw new ConflictException('Chuyến có hoạt động giao nhận hoặc yêu cầu hủy đang xử lý. Cần đối soát hàng tại kho trước khi đổi tài xế.');
     }
     const snapshot = this.parsePlanningSnapshot(trip.planningSnapshot);
-    if (snapshot.companyWide) {
-      throw new ConflictException('Cần xử lý kế hoạch toàn công ty theo phạm vi đã được cấp.');
-    }
+    if (snapshot.companyWide) assertCompanyPermission(user, 'trips.publish');
     const depot = trip.stops.find(stop => stop.stopType === StopType.DEPOT_START);
-    if (!depot?.locationId || snapshot.vehicle.id !== trip.vehicleId || snapshot.driver.id !== rejected.driverId) {
+    if (!depot?.locationId || snapshot.vehicle.id !== trip.vehicleId || snapshot.driver.id !== primary.driverId) {
       throw new ConflictException('Dữ liệu xe, kho xuất phát hoặc tài xế không khớp kế hoạch đã duyệt.');
     }
     if (trip.vehicle.status !== VehicleStatus.AVAILABLE ||
@@ -1719,7 +1720,7 @@ export class TripsService {
     assertHubVehicleAtDepot(trip.vehicle, { ...depot, locationId: depot.locationId });
     await requireHubVehicleUse(db, trip.vehicle, trip.branch.id, trip.id);
     const loadPlan = await this.requireValidatedTripLoadPlan(db, trip.id, trip.approvedPlanVersion, trip.stops, true);
-    return { rejected, depot, loadPlan };
+    return { primary, previouslyRejected, depot, loadPlan };
   }
 
   private async verifyReplacementDriver(
@@ -1756,12 +1757,13 @@ export class TripsService {
 
   async replacementDriverCandidates(id: string, user: Principal) {
     const trip = await this.driverReplacementTrip(this.prisma, id, user);
-    const { rejected, depot } = await this.prepareDriverReplacement(this.prisma, trip);
-    const response = { version: trip.version, rejectedDriverId: rejected.driverId };
+    const { primary, depot } = await this.prepareDriverReplacement(this.prisma, trip, user);
+    const response = { version: trip.version, currentDriverId: primary.driverId,
+      ...(primary.status === 'REJECTED' ? { rejectedDriverId: primary.driverId } : {}) };
     if (trip.plannedStartTime.getTime() <= Date.now()) return { ...response, candidates: [] };
     const drivers = await this.prisma.driver.findMany({
       where: { ...driverWithHubAccount(trip.branch.id), status: DriverStatus.AVAILABLE,
-        id: { not: rejected.driverId }, licenseExpiry: { gt: trip.plannedEndTime } },
+        id: { not: primary.driverId }, licenseExpiry: { gt: trip.plannedEndTime } },
       orderBy: [{ fullName: 'asc' }, { id: 'asc' }],
     });
     const candidates: { id: string; fullName: string; licenseClass: string; travelSeconds: number }[] = [];
@@ -1779,40 +1781,48 @@ export class TripsService {
 
   async replaceTripDriver(id: string, dto: ReplaceTripDriverDto, user: Principal) {
     const initial = await this.driverReplacementTrip(this.prisma, id, user);
+    const reason = dto.reason?.trim();
+    if (dto.reason !== undefined && (!reason || reason.length > 1000)) throw new BadRequestException('Lý do đổi tài xế không hợp lệ.');
     const correlationId = `driver-replacement:${id}:${dto.expectedVersion}`;
+    if (this.parsePlanningSnapshot(initial.planningSnapshot).companyWide) assertCompanyPermission(user, 'trips.publish');
     const checkReplay = async (db: Prisma.TransactionClient) => {
       const entry = await db.auditLog.findFirst({
         where: { entityType: 'Trip', entityId: id, action: 'TRIP_DRIVER_REPLACED', correlationId, actorUserId: user.id,
           changeSummary: { path: ['driverId'], equals: dto.driverId } },
-        select: { id: true },
+        select: { changeSummary: true },
       });
-      return entry ? { tripId: id, version: dto.expectedVersion + 1 } : null;
+      const summary = entry?.changeSummary;
+      const priorReason = summary && typeof summary === 'object' && !Array.isArray(summary) ? summary.requestedReason : undefined;
+      return entry && (priorReason ?? undefined) === reason ? { tripId: id, version: dto.expectedVersion + 1 } : null;
     };
     if (initial.version !== dto.expectedVersion) {
       const replay = await checkReplay(this.prisma);
       if (replay) return replay;
       throw new ConflictException('Chuyến đã đổi phiên bản. Hãy tải lại để chọn tài xế.');
     }
-    const { rejected, depot } = await this.prepareDriverReplacement(this.prisma, initial);
+    const { primary: original, previouslyRejected, depot } = await this.prepareDriverReplacement(this.prisma, initial, user);
+    if (!previouslyRejected && !reason) throw new BadRequestException('Cần nhập lý do đổi tài xế.');
     const driver = await this.prisma.driver.findFirst({
-      where: { ...driverWithHubAccount(initial.branch.id), id: dto.driverId, NOT: { id: rejected.driverId } },
+      where: { ...driverWithHubAccount(initial.branch.id), id: dto.driverId, NOT: { id: original.driverId } },
     });
     if (!driver) throw new ConflictException('Tài xế thay thế không đủ điều kiện trong chi nhánh.');
     // Routing runs before the transaction. The shift proof is checked again under lock.
     const evidence = await this.verifyReplacementDriver(this.prisma, initial, driver, depot);
     return this.prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM trips WHERE id = ${id} FOR UPDATE`;
-      await this.acquireApplicationLocks(tx, [initial.vehicleId], [driver.id], []);
+      await this.acquireApplicationLocks(tx, [initial.vehicleId], [original.driverId, driver.id], []);
+      await tx.$queryRaw`SELECT id FROM driver_assignments WHERE "tripId"=${id} ORDER BY id FOR UPDATE`;
       const trip = await this.driverReplacementTrip(tx, id, user);
       if (trip.version !== dto.expectedVersion) {
         const replay = await checkReplay(tx);
         if (replay) return replay;
         throw new ConflictException('Chuyến đã đổi phiên bản. Hãy tải lại để chọn tài xế.');
       }
-      const { rejected, depot: lockedDepot, loadPlan } = await this.prepareDriverReplacement(tx, trip);
+      const { primary, previouslyRejected: legacyRejection, depot: lockedDepot, loadPlan } = await this.prepareDriverReplacement(tx, trip, user);
+      if (primary.id !== original.id || primary.version !== original.version) throw new ConflictException('Phân công đã thay đổi. Hãy tải lại chuyến.');
       await tx.$queryRaw`SELECT id FROM driver_shifts WHERE id = ${evidence.shiftId} FOR SHARE`;
       const current = await tx.driver.findFirst({ where: {
-        id: driver.id, NOT: { id: rejected.driverId }, ...driverWithHubAccount(trip.branch.id),
+        id: driver.id, NOT: { id: primary.driverId }, ...driverWithHubAccount(trip.branch.id),
       } });
       if (!current || lockedDepot.latitude !== evidence.depotLatitude || lockedDepot.longitude !== evidence.depotLongitude) {
         throw new ConflictException('Hồ sơ tài xế hoặc kho xuất phát đã thay đổi.');
@@ -1822,12 +1832,14 @@ export class TripsService {
       const reservations = await tx.resourceReservation.findMany({ where: {
         tripId: id, status: { in: ['HELD', 'ACTIVE', 'COMMITTED'] },
       } });
-      const [vehicleBooking] = reservations;
-      if (reservations.length !== 1 || vehicleBooking.vehicleId !== trip.vehicleId || vehicleBooking.driverId ||
+      const vehicleBooking = reservations.find(booking => booking.vehicleId === trip.vehicleId && !booking.driverId);
+      if (!vehicleBooking || reservations.length !== (legacyRejection ? 1 : 2) ||
           vehicleBooking.startsAt.getTime() !== trip.plannedStartTime.getTime() ||
           vehicleBooking.endsAt.getTime() !== trip.plannedEndTime.getTime()) {
-        throw new ConflictException('Chưa đối soát được giữ chỗ xe và tài xế đã từ chối.');
+        throw new ConflictException('Chưa đối soát được giữ chỗ xe và tài xế hiện tại.');
       }
+      if (!legacyRejection) await releaseDriverReservation(tx, { tripId: id, driverId: primary.driverId,
+        startTime: primary.startTime, endTime: primary.endTime });
       const version = trip.version + 1;
       const snapshot = trip.planningSnapshot;
       if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
@@ -1838,11 +1850,12 @@ export class TripsService {
         planningSnapshot: { ...snapshot, driver: { id: current.id, updatedAt: current.updatedAt.toISOString() },
           driverArrival: evidence, replacementDriverAssignment: true },
       } });
-      // Retain the original offer and refusal as history. Only the new PRIMARY can respond on the app.
-      await tx.driverAssignment.update({ where: { id: rejected.id }, data: { role: formerPrimaryRole } });
+      // Keep the former assignment and any historical response for audit.
+      await tx.driverAssignment.update({ where: { id: primary.id }, data: { role: formerPrimaryRole,
+        status: legacyRejection ? 'REJECTED' : 'CANCELLED', version: { increment: 1 } } });
       const assignment = await tx.driverAssignment.create({ data: {
-        tripId: id, driverId: current.id, startTime: rejected.startTime, endTime: rejected.endTime,
-        startStopId: rejected.startStopId, endStopId: rejected.endStopId, role: 'PRIMARY', status: 'ASSIGNED',
+        tripId: id, driverId: current.id, startTime: primary.startTime, endTime: primary.endTime,
+        startStopId: primary.startStopId, endStopId: primary.endStopId, role: 'PRIMARY', status: 'ASSIGNED',
       } });
       await tx.resourceReservation.update({ where: { id: vehicleBooking.id }, data: { status: ReservationStatus.HELD } });
       await tx.resourceReservation.create({ data: {
@@ -1867,11 +1880,13 @@ export class TripsService {
       } });
       await tx.auditLog.create({ data: {
         entityType: 'Trip', entityId: id, action: 'TRIP_DRIVER_REPLACED', performedBy: user.id, actorUserId: user.id, correlationId,
-        changeSummary: { version, previousVersion: dto.expectedVersion, rejectedDriverId: rejected.driverId, rejectionReason: rejected.rejectionReason,
-          rejectedAssignmentId: rejected.id, assignmentId: assignment.id, driverId: current.id, loadPlanId: plan.id },
+        changeSummary: { version, previousVersion: dto.expectedVersion, formerDriverId: primary.driverId, formerAssignmentId: primary.id,
+          formerStatus: primary.status, rejectionReason: primary.rejectionReason, requestedReason: reason ?? null,
+          assignmentId: assignment.id, driverId: current.id, loadPlanId: plan.id },
       } });
       await this.outbox.enqueue({ aggregateType: 'Trip', aggregateId: id, aggregateVersion: version,
         eventType: 'TRIP_PLAN_UPDATED', payload: { tripId: id, branchId: trip.branch.id, loadPlanId: plan.id } }, tx);
+      await this.outbox.enqueue(this.warehouseTripUpdate(id, version, trip.stops), tx);
       return { tripId: id, version };
     }, { timeout: 20_000 });
   }
@@ -2013,6 +2028,28 @@ export class TripsService {
     this.assertTripAccess(trip, user);
     assertPermission(user, TRIP_SCHEDULE_PUBLISH, trip.managingBranchId ?? trip.vehicle.homeBranchId);
     if (this.parsePlanningSnapshot(trip.planningSnapshot).companyWide) assertCompanyPermission(user, TRIP_SCHEDULE_PUBLISH);
+  }
+
+  private async activatePrimaryAssignments(tx: Prisma.TransactionClient,
+    assignments: { id: string; tripId: string; version: number }[], publishedAt: Date, actor: Principal) {
+    const activated = await tx.driverAssignment.updateMany({
+      where: { OR: assignments.map(({ id, tripId, version }) => ({ id, tripId, version })),
+        role: 'PRIMARY', status: 'ASSIGNED', respondedAt: null, rejectionReason: null, actualEndTime: null },
+      data: { status: 'ACCEPTED', offeredAt: publishedAt, version: { increment: 1 } },
+    });
+    if (activated.count !== assignments.length) {
+      throw new ConflictException({ code: 'TRIP_PRIMARY_ASSIGNMENT_CHANGED', message: 'Phân công tài xế đã thay đổi. Hãy tải lại chuyến.' });
+    }
+    await tx.auditLog.createMany({ data: assignments.map(assignment => ({
+      entityType: 'DriverAssignment', entityId: assignment.id, action: 'DRIVER_ASSIGNMENT_ACTIVATED',
+      performedBy: actor.id, actorUserId: actor.id,
+      changeSummary: { tripId: assignment.tripId, effectiveAt: publishedAt.toISOString(), version: assignment.version + 1 },
+    })) });
+  }
+
+  private warehouseTripUpdate(tripId: string, version: number, stops: { locationId?: string | null }[]): EnqueueOutboxEventParams {
+    return { aggregateType: 'Trip', aggregateId: tripId, aggregateVersion: version, eventType: 'WAREHOUSE_UPDATED',
+      payload: { locationIds: [...new Set(stops.flatMap(stop => stop.locationId ? [stop.locationId] : []))] } };
   }
 
   async publish(
@@ -2232,7 +2269,9 @@ export class TripsService {
         );
       }
       const publishedAt = new Date();
-      await tx.driverAssignment.update({ where: { id: primaryAssignment.id }, data: { offeredAt: publishedAt } });
+      const hubTrip = currentOrders.some(isHubOrder);
+      if (hubTrip) await this.activatePrimaryAssignments(tx, [primaryAssignment], publishedAt, user);
+      else await tx.driverAssignment.update({ where: { id: primaryAssignment.id }, data: { offeredAt: publishedAt } });
       const activatedReservations = await tx.resourceReservation.updateMany({
         where: {
           tripId: id,
@@ -2245,6 +2284,7 @@ export class TripsService {
           'Không thể kích hoạt đầy đủ reservation xe và tài xế',
         );
       }
+      if (hubTrip) await recordWarehouseDepartureReady(tx, id, randomUUID(), user.id, publishedAt);
       await this.outbox.enqueue(
         {
           aggregateType: 'Trip',
@@ -2263,10 +2303,13 @@ export class TripsService {
         tx,
         { createdAt: publishedAt },
       );
+      if (hubTrip) await this.outbox.enqueue(this.warehouseTripUpdate(id, dto.expectedVersion + 1, trip.stops), tx);
       return {
         ...trip,
-        assignments: trip.assignments.map(assignment => assignment.id === primaryAssignment.id
-          ? { ...assignment, offeredAt: publishedAt } : assignment),
+        assignments: hubTrip
+          ? await tx.driverAssignment.findMany({ where: { tripId: id }, include: { driver: true } })
+          : trip.assignments.map(assignment => assignment.id === primaryAssignment.id
+            ? { ...assignment, offeredAt: publishedAt } : assignment),
         status: TripStatus.DISPATCHED,
         version: dto.expectedVersion + 1,
         publishedAt,
@@ -5637,7 +5680,7 @@ export class TripsService {
       select: {
         id: true, managingBranchId: true, vehicleId: true, plannedStartTime: true, plannedEndTime: true,
         planningSnapshot: true, routeGeometry: true,
-        assignments: { where: { role: 'PRIMARY' }, select: { driverId: true } },
+        assignments: { where: { role: 'PRIMARY' }, select: { id: true, tripId: true, version: true, driverId: true } },
         stops: { orderBy: { sequence: 'asc' }, select: {
           stopType: true, plannedArrivalTime: true, plannedDepartureTime: true,
           tasks: { where: { cancelledAt: null }, select: { id: true, action: true } },
@@ -5688,14 +5731,11 @@ export class TripsService {
     const publishedAt = new Date();
     const published = await tx.trip.updateMany({ where: { ...where, approvedPlanVersion: 1 },
       data: { status: TripStatus.DISPATCHED, version: { increment: 1 } } });
-    const offered = await tx.driverAssignment.updateMany({
-      where: { tripId: { in: ids }, role: 'PRIMARY' }, data: { offeredAt: publishedAt },
-    });
+    await this.activatePrimaryAssignments(tx, trips.flatMap(trip => trip.assignments), publishedAt, user);
     const activated = await tx.resourceReservation.updateMany({
       where: { tripId: { in: ids }, status: ReservationStatus.HELD }, data: { status: ReservationStatus.ACTIVE },
     });
-    if (approved.count !== ids.length || published.count !== ids.length ||
-        offered.count !== ids.length || activated.count !== ids.length * 2) {
+    if (approved.count !== ids.length || published.count !== ids.length || activated.count !== ids.length * 2) {
       throw new ConflictException('Không thể phát hành đủ chuyến và giữ lịch tài nguyên.');
     }
     // As in findTripCostDraft, the source job is still APPLYING. New trips have no manual estimate.
@@ -5705,12 +5745,20 @@ export class TripsService {
     })) });
     await this.outbox.enqueueMany(batch.events, tx);
     const publications: EnqueueOutboxEventParams[] = [];
+    const stopsByTrip = new Map<string, typeof batch.stops>();
+    for (const stop of batch.stops) {
+      const stops = stopsByTrip.get(stop.tripId) ?? [];
+      stops.push(stop);
+      stopsByTrip.set(stop.tripId, stops);
+    }
     for (const trip of trips) {
       publications.push({ aggregateType: 'Trip', aggregateId: trip.id, aggregateVersion: 2, eventType: 'TRIP_PUBLISHED',
         payload: { tripId: trip.id, branchId: trip.managingBranchId, publishedBy: user.id,
           publishedAt: publishedAt.toISOString(), loadPlanId: trip.LoadPlan[0].id,
           routeGeometrySha256: trip.routeGeometry ? createHash('sha256').update(trip.routeGeometry).digest('hex') : null },
       });
+      // Newly inserted stops cannot have real arrival or handover evidence yet.
+      publications.push(this.warehouseTripUpdate(trip.id, 2, stopsByTrip.get(trip.id) ?? []));
     }
     await this.outbox.enqueueMany(publications, tx, publishedAt);
   }

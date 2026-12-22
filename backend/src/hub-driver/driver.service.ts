@@ -10,14 +10,12 @@ import { HubCommandService, hubJson } from '../hub/hub-command.service';
 import { publishHubTripUpdate } from '../hub/hub-trip-updates';
 import { HubExecutionService } from '../hub/hub-execution.service';
 import { checkTripFinish } from '../hub/trip-finish-readiness';
-import { gpsWarehouseDepartureEnabled, recordWarehouseDepartureReady } from '../hub/warehouse-departure';
+import { gpsWarehouseDepartureEnabled } from '../hub/warehouse-departure';
 import { PrismaService } from '../prisma/prisma.service';
 import { AssignmentResponseDto, ConfirmDriverPresenceDto, DriverPackageIncidentDto, DriverPackagePhotoDto, DriverPackageTargetDto, DriverPageDto, DriverPresenceQueryDto, DriverRestDto, DriverVersionDto, maxDriverPhotoBytes } from './driver.dto';
 import { assignmentSelect, projectStop, stopSelect, tripSelect } from './driver.projection';
 import { driverIdentity, hubTripWhere, primary, singleOwner } from './driver.scope';
 
-import { releaseRejectedDriverReservation } from './driver-reservation';
-import { assignmentResponseTime } from './assignment-expiry';
 import { driverGpsFreshnessMs, driverTimestampFutureToleranceMs, GpsBatchDto, GpsSample, normalizeGpsBatch } from './gps.boundary';
 import { incidentPage, IncidentPage, incidentTime, ReportTripIncident } from './trip-incidents';
 import { checkProofAction, proofPermissions } from './package-proof-policy';
@@ -202,45 +200,14 @@ export class HubDriverService {
   }
 
   async respond(actor: Principal, tripId: string, assignmentId: string, dto: AssignmentResponseDto, key?: string) {
-    const rejectionReason = validateAssignmentResponse(dto);
+    validateAssignmentResponse(dto);
     const payload = { ...dto, tripId, assignmentId };
     const result = await this.commands.run(actor, responseCommand, key, payload, async (tx, current) => {
       assertPermission(current, 'driver.assignments.respond');
       const data = await this.lockScope(tx, current, tripId);
       if (data.assignment.id !== assignmentId) throw new NotFoundException({ code: 'ASSIGNMENT_NOT_FOUND' });
-    }, async (tx, commandId, current) => {
-      const data = await this.scope(tx, current, tripId);
-      this.verifyVersions(data, assignmentId, dto);
-      if (data.assignment.status !== 'ASSIGNED' || data.assignment.respondedAt !== null ||
-          data.trip.status !== 'DISPATCHED' || data.trip.actualStartTime !== null) {
-        throw new ConflictException({ code: 'ASSIGNMENT_RESPONSE_NOT_ALLOWED' });
-      }
-      if (dto.decision === 'REJECT' && await tx.driverExecutionSession.count({ where: { assignmentId } })) {
-        throw new ConflictException({ code: 'ASSIGNMENT_ALREADY_STARTED' });
-      }
-      const accepted = dto.decision === 'ACCEPT';
-      const respondedAt = await assignmentResponseTime(tx, data.assignment.offeredAt);
-      const write = await tx.driverAssignment.updateMany({
-        where: { id: assignmentId, driverId: data.driver.id, role: 'PRIMARY', status: 'ASSIGNED', version: dto.expectedAssignmentVersion },
-        data: {
-          status: accepted ? 'ACCEPTED' : 'REJECTED',
-          respondedAt, rejectionReason, version: { increment: 1 },
-        },
-      });
-      if (write.count !== 1) throw new ConflictException({ code: 'VERSION_CONFLICT' });
-      if (!accepted) {
-        await releaseRejectedDriverReservation(tx, { tripId, driverId: data.driver.id,
-          startTime: data.assignment.startTime, endTime: data.assignment.endTime });
-      }
-      await tx.executionEvent.create({ data: {
-        tripId, eventType: accepted ? 'driver.assignment.accepted' : 'driver.assignment.rejected',
-        occurredAt: respondedAt, actorUserId: current.id, commandId,
-        payload: { assignmentId, version: data.trip.version },
-      } });
-      await publishHubTripUpdate(this.outbox, tx, data.trip, true);
-      if (accepted) await recordWarehouseDepartureReady(tx, tripId, commandId, current.id, respondedAt);
-      const assignment = await tx.driverAssignment.findUniqueOrThrow({ where: { id: assignmentId }, select: assignmentSelect });
-      return hubJson({ commandId, trip: data.trip, assignment });
+    }, async () => {
+      throw new ConflictException({ code: 'ASSIGNMENT_RESPONSE_DISABLED', message: 'Phân công có hiệu lực khi chuyến được phát hành.' });
     });
     return this.durableReceipt(actor, responseCommand, key, result);
   }

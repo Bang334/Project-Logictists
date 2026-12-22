@@ -1,4 +1,3 @@
-import { assignmentResponseTime } from '../hub-driver/assignment-expiry';
 import { isHubOrder } from '../orders/hub-order-mode';
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
@@ -80,34 +79,10 @@ export class HubExecutionService {
       return this.executionTrip(tx, current, tripId, 'driver');
     };
     return this.commands.run(user, 'HUB_DRIVER_ACCEPT', key, { tripId, version }, async (tx, current) => {
-      await authorize(tx, current);
-    }, async (tx, commandId, current) => {
       await tx.$queryRaw`SELECT id FROM trips WHERE id=${tripId} FOR UPDATE`;
-      const trip = await authorize(tx, current);
-      if (!['DISPATCHED', 'IN_PROGRESS'].includes(trip.status) || trip.version !== version) {
-        throw new ConflictException('Chuyến chưa phát hành, đã kết thúc hoặc đã thay đổi. Hãy tải lại chuyến.');
-      }
-      const assignment = await tx.driverAssignment.findFirst({
-        where: { tripId, ...currentPrimaryAssignment, driver: { userId: current.id } },
-      });
-      if (!assignment) throw new ConflictException('Phân công tài xế chính đã thay đổi.');
-      if (assignment.status === 'ACCEPTED') {
-        return hubJson({ id: tripId, version: trip.version, assignmentId: assignment.id, status: assignment.status, respondedAt: assignment.respondedAt });
-      }
-      const respondedAt = await assignmentResponseTime(tx, assignment.offeredAt);
-      const updatedAssignment = await tx.driverAssignment.updateMany({
-        where: { id: assignment.id, status: 'ASSIGNED', version: assignment.version },
-        data: { status: 'ACCEPTED', respondedAt, version: { increment: 1 } },
-      });
-      if (updatedAssignment.count !== 1) throw new ConflictException('Phân công tài xế chính đã thay đổi.');
-      const updatedTrip = await tx.trip.update({ where: { id: tripId }, data: { version: { increment: 1 } } });
-      await tx.executionEvent.create({ data: {
-        tripId, eventType: 'driver.assignment.accepted', occurredAt: respondedAt, actorUserId: current.id, commandId,
-        payload: { assignmentId: assignment.id, version: updatedTrip.version },
-      } });
-      await publishHubTripUpdate(this.outbox, tx, updatedTrip, true);
-      await recordWarehouseDepartureReady(tx, tripId, commandId, current.id, respondedAt);
-      return hubJson({ id: tripId, version: updatedTrip.version, assignmentId: assignment.id, status: 'ACCEPTED', respondedAt });
+      await authorize(tx, current);
+    }, async () => {
+      throw new ConflictException({ code: 'ASSIGNMENT_RESPONSE_DISABLED', message: 'Phân công có hiệu lực khi chuyến được phát hành.' });
     });
   }
 
@@ -243,7 +218,7 @@ export class HubExecutionService {
       try {
         if (!authority.allowed) throw new VisitBlocked('HUB_DRIVER_EXECUTION_FORBIDDEN', 'Tài khoản không có quyền thao tác chuyến.');
         if (!['DISPATCHED', 'IN_PROGRESS'].includes(trip.status)) throw new VisitBlocked('HUB_TRIP_NOT_EXECUTABLE', 'Chuyến không ở trạng thái thực hiện.');
-        if (!authority.acceptedPrimary) throw new VisitBlocked('HUB_PRIMARY_DRIVER_NOT_ACCEPTED', 'Tài xế chính cần nhận chuyến trước.');
+        if (!authority.acceptedPrimary) throw new VisitBlocked('HUB_PRIMARY_DRIVER_NOT_ACCEPTED', 'Phân công tài xế chính chưa có hiệu lực.');
         if (!visit || !stops) throw new VisitBlocked('HUB_NO_PENDING_VISIT', 'Không còn lượt ghé để ghi nhận.');
         await check(stops);
         return { reasonCode: null, message: null };
@@ -273,11 +248,16 @@ export class HubExecutionService {
     }
   }
 
-  private async acceptedDriver(tx: Prisma.TransactionClient, tripId: string, userId: string) {
+  private async acceptedDriver(tx: Prisma.TransactionClient, tripId: string, actor: Principal) {
     const assignments = await tx.driverAssignment.findMany({ where: { tripId, ...currentPrimaryAssignment }, include: { driver: { select: { userId: true } } }, take: 2 });
     const [assignment] = assignments;
-    if (assignments.length !== 1 || assignment.status !== 'ACCEPTED' || assignment.driver.userId !== userId) {
-      throw new VisitBlocked('HUB_PRIMARY_DRIVER_NOT_ACCEPTED', 'Tài xế chính cần nhận chuyến trước.');
+    if (assignments.length !== 1 || assignment.status !== 'ACCEPTED' || assignment.driver.userId !== actor.id) {
+      throw new VisitBlocked('HUB_PRIMARY_DRIVER_NOT_ACCEPTED', 'Phân công tài xế chính chưa có hiệu lực.');
+    }
+    if (assignment.respondedAt === null && !await tx.driverExecutionSession.findFirst({ where: {
+      tripId, assignmentId: assignment.id, authSessionId: actor.sessionId, revokedAt: null, expiresAt: { gt: new Date() },
+    }, select: { id: true } })) {
+      throw new VisitBlocked('HUB_EXECUTION_SESSION_REQUIRED', 'Tài xế cần mở phiên thực hiện trên ứng dụng.');
     }
     return assignment;
   }
@@ -309,7 +289,7 @@ export class HubExecutionService {
       await this.checkPriorStops(tx, tripId, stops[0]);
       const { pending, recorded } = checkArrival(stops);
       await this.checkStandaloneEndArrival(tx, tripId, stops);
-      const assignment = await this.acceptedDriver(tx, tripId, current.id);
+      const assignment = await this.acceptedDriver(tx, tripId, current);
       await lockResourceProfile(tx, 'vehicle', trip.vehicleId);
       await lockResourceProfile(tx, 'driver', assignment.driverId);
       await this.checkPriorResourceTrip(tx, trip, assignment.driverId);
@@ -344,7 +324,7 @@ export class HubExecutionService {
       if (!stop?.locationId || stop.status === 'SKIPPED' || !['DISPATCHED', 'IN_PROGRESS'].includes(trip.status)) throw new VisitBlocked('HUB_VISIT_UNAVAILABLE', 'Điểm dừng không thể xác nhận rời.');
       const stops = await this.warehouseVisit(tx, tripId, stopId, stop.locationId);
       if (stops[0].id !== stopId) throw new VisitBlocked('HUB_VISIT_TARGET_CHANGED', 'Hãy dùng điểm đầu của lượt ghé trong dữ liệu mới nhất.');
-      const assignment = await this.acceptedDriver(tx, tripId, current.id);
+      const assignment = await this.acceptedDriver(tx, tripId, current);
       await lockResourceProfile(tx, 'vehicle', trip.vehicleId);
       await lockResourceProfile(tx, 'driver', assignment.driverId);
       const now = new Date();
