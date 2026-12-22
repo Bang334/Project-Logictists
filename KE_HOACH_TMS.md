@@ -38,7 +38,7 @@
 
 > **Cập nhật phân quyền Backend:** Admin là vai trò quản lý duy nhất và tiếp nhận quyền điều phối, duyệt chi phí, xét ca, xử lý đơn, chuyến và sự cố. Ngừng cấp quyền Điều phối viên và Trưởng chi nhánh, thu hồi phiên liên quan, giữ hồ sơ và nhật ký. Nhân viên kho, tài xế và khách hàng tiếp tục nghiệp vụ theo quyền hiện có. Bỏ tạo và sửa kế hoạch chuyến thủ công qua API. Admin áp dụng job tối ưu để phát hành chuyến mới và có thể duyệt, phát hành lại chuyến sau khi thay tài xế.
 >
-> **Giao diện Admin:** Duyệt yêu cầu và báo giá đối soát tại Yêu cầu liên kho. Giám sát chuyến có thao tác GPS, sự cố, thay tài xế và xử lý chuyến theo quyền. Chi phí thực tế có màn xác nhận riêng. Xe và tài xế có mục Duyệt ca và xe theo chi nhánh. Chi tiết kho cho phép tra cứu giao nhận và đối soát vị trí xe. Chuyến mới phát hành khi áp dụng phương án tối ưu. Mục Phát hành lại chuyến xử lý các chuyến đang chờ duyệt hoặc chờ phát hành lại.
+> **Giao diện Admin:** Duyệt yêu cầu và báo giá đối soát tại Yêu cầu liên kho. Giám sát chuyến có thao tác GPS, sự cố, thay tài xế và xử lý chuyến theo quyền. Chi phí thực tế có màn xác nhận riêng. Xe và tài xế có mục Duyệt ca và xe theo chi nhánh. Chi tiết kho cho phép tra cứu giao nhận và đối soát vị trí xe. Chuyến mới phát hành khi áp dụng phương án tối ưu. Màn Phát hành lại chuyến đã được gỡ khỏi Web Admin.
 
 > **Chốt — thiếu kiện tại kho nguồn.** Kho ghi số kiện thực nhận và số kiện thiếu trên phiếu. Khách có thể hủy đơn gốc, làm thủ tục bàn giao lại kiện tại quầy và đặt đơn mới cho số kiện thực có, hoặc giữ đơn để bổ sung đủ kiện rồi gửi chung. Cả hai luồng chốt cước và xác nhận thanh toán theo đơn đủ điều kiện trước khi lập kế hoạch. Không xác nhận vận chuyển thiếu trên đơn gốc. Luồng đối soát kiện dư vẫn cho khách lựa chọn theo báo giá. [Hợp đồng bàn giao Mobile](docs/HUB_SOURCE_INTAKE_MOBILE_HANDOFF.md).
 
@@ -911,7 +911,13 @@ Bộ tối ưu hoặc Trưởng điều phối lập kế hoạch. Trưởng đi
 
 Migration thêm cột duyệt nullable và danh mục vai trò. Chuyến đã phát hành giữ lịch sử. Kế hoạch cũ còn chờ phát hành cần được duyệt theo luồng mới. Không tự gán quyền từ tài khoản cũ. Việc gán vai trò thu hồi phiên cũ để áp dụng quyền mới.
 
-### Thay tài xế khi từ chối chuyến đã phát hành (13/12/2026)
+### Phân công trực tiếp cho tài xế liên kho (22/12/2026)
+
+**Đã chốt với TV3.** Khi phát hành chuyến liên kho, tài xế chính có phân công hiệu lực ngay trong cùng giao dịch. `ACCEPTED` là mã trạng thái của phân công hiệu lực. Tài xế chủ động mở phiên; mốc đến/rời kho, GPS và hoàn tất tiếp tục ghi theo bằng chứng thực tế. Kế hoạch chưa phát hành giữ `ASSIGNED`. Hai API phản hồi chỉ phục vụ đọc lại kết quả lệnh cũ còn đúng quyền. Hủy bỏ hạn phản hồi 30 phút.
+
+Admin có thể đổi tài xế chính của chuyến đã phát hành trước khi tài xế mở phiên, xe xuất phát hoặc có giao nhận. Ghi lý do đổi, giữ lịch sử phân công cũ và chuyển giữ chỗ tài xế trong giao dịch. Kế hoạch cần duyệt và phát hành lại. Xem [hợp đồng và thứ tự chuyển đổi](docs/TV2-TV3-PHAN-CONG-TRUC-TIEP.md).
+
+### Lịch sử quy trình thay tài xế khi từ chối chuyến (13–19/12/2026)
 
 **Cập nhật 19/12/2026 — hạn nhận chuyến liên kho.** Tài xế chính có 30 phút kể từ `offeredAt` khi phát hành hoặc phân công lại. Từ đúng phút thứ 30, hai API nhận chuyến chặn phản hồi muộn bằng HTTP 409. Backend tự chuyển phân công chưa phản hồi sang `REJECTED`, ghi lý do quá hạn, giải phóng lịch tài xế và thông báo cho Web qua outbox. Chuyến vẫn ở `DISPATCHED`, giữ nguyên xe, đơn và quy trình thay tài xế. Không ghi nhận đây là hành động thủ công của tài xế.
 

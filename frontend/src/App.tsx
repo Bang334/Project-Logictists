@@ -21,7 +21,6 @@ const HubOrdersPage = lazy(() => import('./pages/HubOrdersPage'));
 const WarehousesPage = lazy(() => import('./pages/WarehousesPage'));
 const CustomersPage = lazy(() => import('./pages/CustomersPage'));
 const FleetPage = lazy(() => import('./pages/FleetPage'));
-const DispatchPage = lazy(() => import('./pages/DispatchPage'));
 const AutomaticDispatchPage = lazy(() => import('./pages/AutomaticDispatchPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const PublicOrderTrackingPage = lazy(() => import('./pages/PublicOrderTrackingPage'));
@@ -89,8 +88,6 @@ const MainLayout: React.FC = () => {
         return <CustomersPage />;
       case 'fleet':
         return <FleetPage />;
-      case 'dispatch-publish':
-        return <DispatchPage key="publishing" publishView />;
       case 'dispatch-auto':
       case 'tracking-demo':
         return <AutomaticDispatchPage onNavigate={setCurrentTab} />;

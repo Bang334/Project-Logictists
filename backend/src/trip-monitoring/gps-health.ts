@@ -7,7 +7,7 @@ import { executableHubStop } from '../hub/hub-order-cancellation';
 type Stop = { status: string; sequence: number; locationId: string | null; stopType: string;
   actualDepartureTime: Date | null; actualArrivalTime: Date | null };
 type Owner = { id: string; role: string; status: string; actualEndTime: Date | null;
-  respondedAt: Date | null; driver: { id: string } };
+  respondedAt: Date | null; offeredAt: Date; driver: { id: string } };
 type Trip = { id: string; status: string; assignments: Owner[]; vehicle: { id: string } };
 type Reading = { tripId: string; measuredAt: Date | null; receivedAt: Date | null;
   active: boolean | null; revoked: boolean | null; validSampleSession: boolean | null };
@@ -58,7 +58,7 @@ export async function gpsReadings(db: Prisma.TransactionClient, trips: Trip[]) {
   for (const t of moving) {
     const owner = activeOwner(t);
     if (!owner) { result.set(t.id, {level:'UNKNOWN',asOf:now}); continue; }
-    const start = legStart(stops.filter(s => s.tripId === t.id), owner.respondedAt, now);
+    const start = legStart(stops.filter(s => s.tripId === t.id), owner.respondedAt ?? owner.offeredAt, now);
     if (typeof start === 'string') { result.set(t.id, { level: start, asOf: now }); continue; }
     const rest = rests.find(e => e.tripId === t.id && e.payload && typeof e.payload === 'object' &&
       !Array.isArray(e.payload) && e.payload.assignmentId === owner.id);

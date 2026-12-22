@@ -10,7 +10,6 @@ import {
   InboxOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
-  SendOutlined,
   SettingOutlined,
   ThunderboltOutlined,
   UserOutlined,
@@ -43,7 +42,6 @@ const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab, mobileOpen, 
     { label: 'Vận hành', items: [
       { key: 'hub-orders', icon: <InboxOutlined />, label: 'Yêu cầu liên kho' },
       { key: 'dispatch-auto', icon: <ThunderboltOutlined />, label: 'Điều phối tự động' },
-      { key: 'dispatch-publish', icon: <SendOutlined />, label: 'Phát hành lại chuyến' },
     ] },
     { label: 'Danh mục & mạng lưới', items: [
       { key: 'branches', icon: <BankOutlined />, label: 'Quản lý chi nhánh' },

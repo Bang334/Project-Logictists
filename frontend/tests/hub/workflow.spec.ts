@@ -1000,41 +1000,14 @@ test('automatic dispatch counts drivers at the start time selected on screen', a
   expect(starts).toContain('2026-12-13T03:00:00.000Z');
 });
 
-test('Admin approves a new version and rechecks a lost publication response with the same command key', async ({ page }) => {
+test('Admin keeps automatic dispatch and cannot open the retired publishing page', async ({ page }) => {
   await fixture(page, false);
-  const tripId = 'qa-publish-retry';
-  const trip = { id: tripId, tripNumber: 'HUB-PUBLISH-QA', status: 'PLANNED', version: 2, approvedPlanVersion: 1,
-    vehicle: { plateNumber: '51C-012.34', model: 'Xe tải' }, assignments: [], stops: [],
-    totalDistanceKm: 12, totalDurationMinutes: 40 };
-  const requests: Array<{ key: string; version: number }> = [];
-  await page.route(url => url.pathname === '/trips', route => route.fulfill({ json: [trip] }));
-  await page.route(url => url.pathname === `/trips/${tripId}/load-profile`, route => route.fulfill({ json: null }));
-  await page.route(url => url.pathname === `/trips/${tripId}/costs`, route => route.fulfill({ json: {
-    planVersion: 2, page: 1, count: 0, entries: [], approved: [], differenceVnd: null, selectionReason: null,
-    estimate: { planVersion: 2, revision: 'estimate-2', amountVnd: '120000', approvedAt: null,
-      source: 'MANUAL', sourceReference: 'Dự toán kiểm thử', breakdown: null },
-  } }));
-  await page.route(url => url.pathname === `/trips/${tripId}/approve`, route => {
-    expect(route.request().postDataJSON()).toEqual({ expectedVersion: 2, expectedCostRevision: 'estimate-2' });
-    trip.approvedPlanVersion = 2;
-    return route.fulfill({ json: trip });
-  });
-  await page.route(url => url.pathname === `/trips/${tripId}/publish`, route => {
-    requests.push({ key: route.request().headers()['idempotency-key'], version: route.request().postDataJSON().expectedVersion });
-    if (requests.length === 1) return route.abort('failed');
-    return route.fulfill({ json: { id: tripId, tripNumber: trip.tripNumber, status: 'DISPATCHED', version: 3,
-      publishedAt: '2026-12-13T06:00:00.000Z' } });
-  });
-  await page.goto('/dispatch-publish');
-  const publish = page.getByRole('button', { name: 'Phát hành lại chuyến', exact: true });
-  await expect(publish).toBeDisabled();
-  await page.getByRole('button', { name: 'Duyệt kế hoạch', exact: true }).click();
-  await expect(publish).toBeEnabled();
-  await publish.click();
-  await expect(page.getByText('Chưa nhận được xác nhận phát hành chuyến HUB-PUBLISH-QA.')).toBeVisible();
-  await page.getByRole('button', { name: 'Kiểm tra lại phát hành' }).click();
-  await expect(page.getByText('Đã phát hành chuyến HUB-PUBLISH-QA')).toBeVisible();
-  expect(requests).toEqual([{ key: expect.stringMatching(/^[a-f0-9-]{36}$/), version: 2 }, requests[0]]);
+  await page.goto('/dispatch-publish?trip=qa-planned-trip');
+  await expect(page.getByText('Không có quyền truy cập trong phạm vi đang chọn', { exact: true })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Phát hành lại chuyến', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Phát hành lại chuyến', exact: true })).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'Điều phối tự động', exact: true }).click();
+  await expect(page).toHaveURL(/\/dispatch-auto$/);
 });
 
 test('Admin cannot open manual planning or fetch its inputs', async ({ page }) => {

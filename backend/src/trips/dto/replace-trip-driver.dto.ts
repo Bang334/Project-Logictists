@@ -1,4 +1,4 @@
-import { IsInt, IsUUID, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, IsUUID, Matches, MaxLength, Min } from 'class-validator';
 
 export class ReplaceTripDriverDto {
   @IsInt()
@@ -7,4 +7,10 @@ export class ReplaceTripDriverDto {
 
   @IsUUID()
   driverId: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/\S/)
+  @MaxLength(1000)
+  reason?: string;
 }

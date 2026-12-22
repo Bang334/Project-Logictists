@@ -21,7 +21,8 @@ const headerSelect = {
   vehicle: { select: { id: true, plateNumber: true } },
   assignments: { orderBy: { id: 'asc' }, select: {
     id: true, status: true, role: true, startTime: true, endTime: true, actualEndTime: true,
-    respondedAt: true, rejectionReason: true, startStopId: true, endStopId: true,
+    offeredAt: true, respondedAt: true, rejectionReason: true, startStopId: true, endStopId: true,
+    _count: { select: { executionSessions: true } },
     driver: { select: { id: true, fullName: true } },
   } },
 } satisfies Prisma.TripSelect;

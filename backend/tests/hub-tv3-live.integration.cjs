@@ -7,12 +7,13 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { start, fixtures, configure, executeSql, roleMigration, password, PrismaClient } = require('./three-roles-app.cjs');
 const { expireDriverGps, cleanOrphanDriverPhotos } = require('../scripts/hub-driver-data-maintenance.cjs');
+const { stableJson } = require('../dist/src/hub/hub-command.service');
 
 test('TV3 Driver authority, GPS, private PHOTO and package incident on shared PostgreSQL', { timeout: 90_000 }, async () => {
   configure();
   // The fixture controls scan timing explicitly, independent of the local demo worker.
   process.env.TMS_GPS_ALERT_WORKER = 'false';
-  process.env.TMS_ASSIGNMENT_EXPIRY_WORKER = 'false';
+  process.env.TMS_ASSIGNMENT_EXPIRY_WORKER = 'true';
   process.env.DRIVER_PROOF_SUPABASE_URL = '';
   process.env.DRIVER_PROOF_SUPABASE_KEY = '';
   process.env.DRIVER_PROOF_STORAGE_ROOT = await mkdtemp(join(tmpdir(), 'tv3-proof-qa-'));
@@ -48,7 +49,9 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
       const form = payload instanceof FormData;
       const response = await fetch(runtime.base + route, { method: payload === undefined ? 'GET' : 'POST',
         headers: { ...(!form && payload !== undefined ? { 'Content-Type': 'application/json' } : {}),
-          ...(token ? { Authorization: 'Bearer ' + token } : {}), 'Idempotency-Key': key },
+          ...(typeof token === 'string' ? { Authorization: 'Bearer ' + token } : token ? {
+            Authorization: 'Bearer ' + token.accessToken, 'X-Branch-Id': token.branchId,
+          } : {}), 'Idempotency-Key': key },
         body: form ? payload : payload === undefined ? undefined : JSON.stringify(payload), signal: AbortSignal.timeout(12_000),
       });
       const result = response.headers.get('content-type')?.includes('application/json') ? await response.json() : Buffer.from(await response.arrayBuffer());
@@ -56,8 +59,8 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
       return result;
     }
     const owner = await driver(), other = await driver();
-    const { accessToken: dispatcher } = await request('/auth/login', 200, undefined, { username: seed.users.transport.username, password });
-    const { accessToken: otherBranch } = await request('/auth/login', 200, undefined, { username: seed.users.other.username, password });
+    const { accessToken: dispatcher } = await request('/auth/login', 200, undefined, { username: seed.users.admin.username, password });
+    const otherBranch = { accessToken: dispatcher, branchId: seed.branches[1].id };
     const driverId = owner.user.driver.id;
     const presencePath = '/hub/driver/presence';
     const fleetPresence = '/fleet/drivers/' + driverId + '/presence';
@@ -111,8 +114,40 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
     const version = { expectedTripVersion: trip.version, expectedAssignmentVersion: assignment.version };
     await request(route, 404, other.token);
     await request(startRoute, 409, owner.token, version);
-    const accepted = await request(response, 201, owner.token, { ...version, decision: 'ACCEPT' });
-    const acceptedVersion = { ...version, expectedAssignmentVersion: accepted.assignment.version };
+    const offeredAt = new Date(Date.now() - 31 * 60 * 1000);
+    const direct = await db.driverAssignment.update({ where: { id: assignment.id }, data: {
+      status: 'ACCEPTED', offeredAt, version: { increment: 1 },
+    } });
+    const acceptedVersion = { ...version, expectedAssignmentVersion: direct.version };
+    const publishedDetail = await request(route, 200, owner.token);
+    assert.equal(publishedDetail.assignment.respondedAt, null);
+    assert.equal(publishedDetail.assignment.offeredAt, offeredAt.toISOString());
+    assert.equal(publishedDetail.tracking.session, null);
+    const oldCommand = { ...version, decision: 'ACCEPT' };
+    const oldKey = randomUUID();
+    assert.equal((await request(response, 409, owner.token, oldCommand, oldKey)).code, 'ASSIGNMENT_RESPONSE_DISABLED');
+    assert.equal((await request('/hub/trips/'+trip.id+'/accept', 409, owner.token, { version: trip.version })).code, 'ASSIGNMENT_RESPONSE_DISABLED');
+    assert.equal(await db.processedCommand.count({ where: { idempotencyKey: oldKey } }), 0);
+    const replayFixtures = [
+      { path: response, commandType: 'HUB_DRIVER_ASSIGNMENT_RESPONSE', body: oldCommand,
+        payload: { ...oldCommand, tripId: trip.id, assignmentId: assignment.id },
+        result: { commandId: randomUUID(), assignment: { id: assignment.id, status: 'ACCEPTED', respondedAt: offeredAt.toISOString() } } },
+      { path: '/hub/trips/' + trip.id + '/accept', commandType: 'HUB_DRIVER_ACCEPT', body: { version: trip.version },
+        payload: { tripId: trip.id, version: trip.version },
+        result: { id: trip.id, version: trip.version, assignmentId: assignment.id, status: 'ACCEPTED', respondedAt: offeredAt.toISOString() } },
+    ];
+    for (const fixture of replayFixtures) {
+      const idempotencyKey = randomUUID();
+      await db.processedCommand.create({ data: {
+        ...(fixture.result.commandId ? { id: fixture.result.commandId } : {}), actorUserId: owner.user.id,
+        commandType: fixture.commandType, idempotencyKey, status: 'COMPLETED',
+        requestHash: createHash('sha256').update(stableJson(fixture.payload)).digest('hex'), result: fixture.result,
+      } });
+      assert.deepEqual(await request(fixture.path, 201, owner.token, fixture.body, idempotencyKey), fixture.result);
+      const changed = 'version' in fixture.body ? { version: trip.version + 1 } : { ...oldCommand, expectedTripVersion: trip.version + 1 };
+      assert.equal((await request(fixture.path, 409, owner.token, changed, idempotencyKey)).code, 'IDEMPOTENCY_CONFLICT');
+      await request(fixture.path, 404, other.token, fixture.body, idempotencyKey);
+    }
     const startKey = randomUUID();
     const [first, replay] = await Promise.all(Array.from({ length: 2 }, () => request(startRoute, 201, owner.token, acceptedVersion, startKey)));
     assert.deepEqual(first, replay);
@@ -414,7 +449,7 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
       const second=(await request(reminder,200,owner.token)).alert;
       assert.equal(second.version,1);
       assert.equal(second.level,'HIGH');
-      const restEvent = {tripId:trip.id,actorUserId:owner.user.id,commandId:accepted.commandId,payload:{assignmentId:assignment.id}};
+      const restEvent = {tripId:trip.id,actorUserId:owner.user.id,commandId:first.commandId,payload:{assignmentId:assignment.id}};
       await db.executionEvent.create({data:{...restEvent,eventSequence:901,eventType:'DRIVER_REST_STARTED',occurredAt:new Date(Date.now()-1000)}});
       assert.deepEqual(await healthLevels(), ['INACTIVE','INACTIVE','INACTIVE']);
       await scanGpsAlerts(db);
@@ -480,16 +515,19 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
     assert.notEqual(next.execution.id, execution.id);
     assert.ok((await db.driverExecutionSession.findUniqueOrThrow({ where: { id: execution.id } })).revokedAt);
     assert.equal(await db.gpsEvent.count({ where: { executionSessionId: next.execution.id } }), 0);
-    await db.trip.update({where:{id:trip.id},data:{status:'COMPLETED',actualStartTime:from,actualEndTime:new Date()}});
+    await db.$transaction(async tx => {
+      const completedAt = new Date();
+      await tx.trip.update({ where: { id: trip.id }, data: { status: 'COMPLETED', actualStartTime: from, actualEndTime: completedAt } });
+      const completion = await tx.executionEvent.create({ data: { tripId: trip.id, actorUserId: owner.user.id,
+        eventType: 'TRIP_COMPLETED', occurredAt: completedAt, commandId: first.commandId, eventSequence: 990,
+        payload: { assignmentId: assignment.id } } });
+      await tx.driverAssignment.update({ where: { id: assignment.id }, data: { actualEndTime: completedAt, completionEventId: completion.id } });
+    });
     assert.equal((await request(route+'/proof-history',200,fresh)).total,5);
     await request(route+'/proof-history',404,other.token);
     assert.deepEqual(await request(route+'/proof-history/'+evidence.evidenceId+'/content',200,fresh),pixels);
     await request(route+'/proof-history/'+evidence.evidenceId+'/content',404,other.token);
     await request(startRoute,409,fresh,acceptedVersion);
-    const { AssignmentExpiry, responseExpired } = require('../dist/src/hub-driver/assignment-expiry');
-    const expiry = app.get(AssignmentExpiry);
-    assert.equal(responseExpired(from, new Date(+from + 1799999)), false);
-    assert.equal(responseExpired(from, new Date(+from + 1800000)), true);
     const offer = await db.trip.create({data:{
       tripNumber:'TV3-EXP-'+randomUUID(), managingBranchId:branch.id, vehicleId:vehicle.id,
       status:'DISPATCHED', plannedStartTime:from, plannedEndTime:to,
@@ -502,28 +540,21 @@ test('TV3 Driver authority, GPS, private PHOTO and package incident on shared Po
     const reservation = {tripId:offer.id, startsAt:from, endsAt:to, status:'ACTIVE'};
     const held = await db.resourceReservation.create({data:{...reservation,driverId}});
     const truck = await db.resourceReservation.create({data:{...reservation,vehicleId:vehicle.id}});
-    assert.equal(await expiry.scan(),0);
     await db.driverAssignment.update({where:{id:pending.id},data:{offeredAt:new Date(Date.now()-1801000)}});
     const late = await request('/hub/driver/assignments/'+offer.id+'/'+pending.id+'/response',409,fresh,{
       decision:'ACCEPT',expectedTripVersion:offer.version,expectedAssignmentVersion:pending.version,
     });
-    assert.equal(late.code,'ASSIGNMENT_RESPONSE_NOT_ALLOWED');
-    await request('/hub/trips/'+offer.id+'/accept',409,fresh,{version:offer.version});
-    await db.$transaction(async tx=>{
-      await tx.$queryRaw`SELECT id FROM trips WHERE id=${offer.id} FOR UPDATE`;
-      assert.equal(await expiry.scan(),0);
-    });
-    assert.deepEqual((await Promise.all([expiry.scan(),expiry.scan()])).sort(),[0,1]);
-    const expired = await db.driverAssignment.findUniqueOrThrow({where:{id:pending.id}});
-    assert.equal(expired.status,'REJECTED');
-    assert.equal(expired.version,pending.version+1);
-    assert.match(expired.rejectionReason,/30 phút/);
-    assert.ok(expired.respondedAt);
-    assert.equal((await db.resourceReservation.findUniqueOrThrow({where:{id:held.id}})).status,'RELEASED');
+    assert.equal(late.code,'ASSIGNMENT_RESPONSE_DISABLED');
+    assert.equal((await request('/hub/trips/'+offer.id+'/accept',409,fresh,{version:offer.version})).code,'ASSIGNMENT_RESPONSE_DISABLED');
+    const unchanged = await db.driverAssignment.findUniqueOrThrow({where:{id:pending.id}});
+    assert.equal(unchanged.status,'ASSIGNED');
+    assert.equal(unchanged.version,pending.version);
+    assert.equal(unchanged.respondedAt,null);
+    assert.equal((await db.resourceReservation.findUniqueOrThrow({where:{id:held.id}})).status,'ACTIVE');
     assert.equal((await db.resourceReservation.findUniqueOrThrow({where:{id:truck.id}})).status,'ACTIVE');
     assert.equal((await db.trip.findUniqueOrThrow({where:{id:offer.id}})).status,'DISPATCHED');
-    assert.equal(await db.auditLog.count({where:{entityId:pending.id,action:'DRIVER_ASSIGNMENT_EXPIRED'}}),1);
-    assert.equal(await db.outboxEvent.count({where:{aggregateId:offer.id,eventType:'HUB_TRIP_UPDATED'}}),1);
+    assert.equal(await db.auditLog.count({where:{entityId:pending.id,action:'DRIVER_ASSIGNMENT_EXPIRED'}}),0);
+    assert.equal(await db.outboxEvent.count({where:{aggregateId:offer.id,eventType:'HUB_TRIP_UPDATED'}}),0);
   } finally {
     if (app) await app.close();
     await db.$disconnect();

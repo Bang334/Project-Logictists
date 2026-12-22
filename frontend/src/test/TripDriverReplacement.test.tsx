@@ -5,7 +5,7 @@ import TripDriverReplacement from '../components/TripDriverReplacement';
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('../api/client', () => ({ apiClient: api, apiErrorMessage: (error: Error) => error.message }));
 
-const props = { tripId: 'trip-one', version: 4, rejectedDriverId: 'driver-a' };
+const props = { tripId: 'trip-one', version: 4, currentDriverId: 'driver-a' };
 const response = { version: 4, rejectedDriverId: 'driver-a' };
 const getComputedStyle = window.getComputedStyle.bind(window);
 
@@ -73,8 +73,10 @@ it('saves the selected driver with the displayed version and reloads the trip', 
   const select = await screen.findByRole('combobox', { name: 'Tài xế thay thế' });
   fireEvent.mouseDown(select);
   fireEvent.click(await screen.findByText('Tài xế B · Hạng C · 6 phút đến kho'));
+  expect(screen.getByRole('button', { name: 'Lưu và chờ duyệt' })).toBeDisabled();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Lý do đổi tài xế' }), { target: { value: '  Tài xế báo bận  ' } });
   fireEvent.click(screen.getByRole('button', { name: 'Lưu và chờ duyệt' }));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith('/trips/trip-one/driver-replacement',
-    { expectedVersion: 4, driverId: 'driver-b' }, { timeout: 30000 }));
+    { expectedVersion: 4, driverId: 'driver-b', reason: 'Tài xế báo bận' }, { timeout: 30000 }));
   expect(onChange).toHaveBeenCalledTimes(1);
 });

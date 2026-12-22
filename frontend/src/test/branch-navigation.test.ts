@@ -43,11 +43,8 @@ describe('role-based navigation', () => {
       expect(canOpenTab(admin, tab, can, 'a')).toBe(true);
       expect(canOpenTab(admin, tab, permission => permission !== 'trips.plan' && can(permission), 'a')).toBe(false);
     }
-    expect(canOpenTab(admin, 'dispatch-publish', can)).toBe(true);
-    expect(canOpenTab(admin, 'dispatch-publish', can, 'a')).toBe(true);
-    expect(canOpenTab(admin, 'dispatch-publish', permission => permission !== 'trips.publish' && permission !== 'trips.approve' && can(permission), 'a')).toBe(false);
     expect(canOpenTab(admin, 'actual-costs', permission => permission !== 'trips.approve' && can(permission), 'a')).toBe(false);
-    for (const tab of ['dispatch', 'dispatch-manual', 'demo-lich-tai-xe']) {
+    for (const tab of ['dispatch', 'dispatch-manual', 'dispatch-publish', 'demo-lich-tai-xe']) {
       expect(canOpenTab(admin, tab, can)).toBe(false);
       expect(canOpenTab(admin, tab, can, 'a')).toBe(false);
     }

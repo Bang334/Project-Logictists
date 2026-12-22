@@ -65,7 +65,9 @@ const header = {
   id: str, tripNumber: str, status: str, version: num, updatedAt: str,
   plannedStartTime: str, plannedEndTime: str, actualStartTime: nullable(str), actualEndTime: nullable(str),
   managingBranch: nullable(named), vehicle: object({ id: str, plateNumber: str }),
-  assignments: array(object({ id: str, status: str, role: str, startTime: str, endTime: str, actualEndTime: nullable(str), respondedAt: nullable(str), rejectionReason: nullable(str), startStopId: nullable(str), endStopId: nullable(str), driver: object({ id: str, fullName: str }) })),
+  assignments: array(object({ id: str, status: str, role: str, startTime: str, endTime: str, actualEndTime: nullable(str),
+    offeredAt: optional(str), respondedAt: nullable(str), rejectionReason: nullable(str), startStopId: nullable(str), endStopId: nullable(str),
+    _count: optional(object({ executionSessions: num })), driver: object({ id: str, fullName: str }) })),
 };
 const row = object({ ...header, executionSource: optional(str), gpsHealth, gpsStatus, stopCount: num, completedStopCount: num, packageCount: num, deliveredCount: num, pendingDriverIncidentCount: optional(num), activeReportCount: optional(num), urgentReportCount: optional(num) });
 const page = object({ gpsHighTotal:optional(num), gpsWarningTotal:optional(num), activeReportTotal: optional(num), items: array(row), total: num, page: num, pageSize: num, fetchedAt: str });
@@ -160,7 +162,7 @@ export type MonitoringIncident = ReturnType<typeof incident>;
 export type IncidentAction = 'take' | 'update' | 'submit' | 'approve' | 'return' | 'withdraw' | 'resolve' | 'revoke_recovery';
 const incidentsPath = (tripId: string) => `/hub/trips/${encodeURIComponent(tripId)}/incidents`;
 const driverReplacementPath = (id: string) => `/trips/${encodeURIComponent(id)}/driver-replacement`;
-const replacementCandidates = object({ version: num, rejectedDriverId: str,
+const replacementCandidates = object({ version: num, currentDriverId: optional(str), rejectedDriverId: optional(str),
   candidates: array(object({ id: str, fullName: str, licenseClass: str, travelSeconds: num })) });
 export type ReplacementCandidates = ReturnType<typeof replacementCandidates>;
 
@@ -186,8 +188,8 @@ export const monitoringApi = {
       body,{headers:{'Idempotency-Key':key},timeout:25000})).data),
   replacementCandidates: async (id: string, signal: AbortSignal) => replacementCandidates(
     (await apiClient.get<unknown>(`${driverReplacementPath(id)}/candidates`, { signal, timeout: 45000 })).data),
-  replaceDriver: async (id: string, version: number, driverId: string) => {
-    await apiClient.post(driverReplacementPath(id), { expectedVersion: version, driverId }, { timeout: 30000 });
+  replaceDriver: async (id: string, version: number, driverId: string, reason: string) => {
+    await apiClient.post(driverReplacementPath(id), { expectedVersion: version, driverId, reason }, { timeout: 30000 });
   },
   gpsAction: async (trip:string, alert:string, action:'ACK'|'REMIND', version:number, key:string) => {
     const result = object({alertId:str,version:num,action:str,occurredAt:gpsTime})((await apiClient.post(

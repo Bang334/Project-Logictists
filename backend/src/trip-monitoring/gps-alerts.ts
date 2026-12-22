@@ -10,7 +10,7 @@ import { activeOwner, closeReason, gpsHealthFor, gpsReadings } from './gps-healt
 
 const select = {
   id:true,status:true,vehicle:{select:{id:true}},
-  assignments:{where:{role:'PRIMARY'},select:{id:true,status:true,role:true,actualEndTime:true,respondedAt:true,driver:{select:{id:true}}}},
+  assignments:{where:{role:'PRIMARY'},select:{id:true,status:true,role:true,actualEndTime:true,respondedAt:true,offeredAt:true,driver:{select:{id:true}}}},
 } satisfies Prisma.TripSelect;
 type Tx = Prisma.TransactionClient;
 type Action = 'ACK'|'REMIND'|'SEEN';
