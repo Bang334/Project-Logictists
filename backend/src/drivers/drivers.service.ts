@@ -12,7 +12,7 @@ import { isISO8601 } from 'class-validator';
 import { EventsGateway } from '../events/events.gateway';
 import { UpdateDriverDto } from './dto/update-driver.dto';
 import { interval, minimumLicenseDate, uncoveredIntervals, zonedInterval } from '../fleet/availability';
-import { hubDepartureLocation } from '../hub/hub-planning';
+import { hubDepartureLocation, planningDriverWhere, canPlanDriver, driverReturnDetails } from '../hub/hub-planning';
 import { MANUAL_PLANNING_RADIUS_KM, manualPlanningDistanceKm } from '../trips/manual-planning-radius';
 import { assertProfileVersion, assertStatusChangeAllowed, lockResourceProfile, nextProfileTimestamp } from '../vehicles/resource-profile';
 
@@ -151,7 +151,7 @@ export class DriversService {
     const branches = hubOnly ? await this.prisma.branch.findMany({ where: { id: scope, active: true }, select: { id: true } }) : [];
     const rows = await this.prisma.driver.findMany({
       where: {
-        status: DriverStatus.AVAILABLE,
+        AND: [planningDriverWhere(hubOnly && at ? instant : undefined)],
         licenseExpiry: { gte: minimumLicenseDate(hubOnly ? instant : new Date()) },
         homeBranchId: scope,
         ...(hubOnly ? {
@@ -163,9 +163,11 @@ export class DriversService {
       include: {
         homeBranch: true,
         homeLocation: { select: DRIVER_HOME_LOCATION_SELECT },
+        ...driverReturnDetails(instant),
       },
     });
-    return rows.map(listDriver);
+    return rows.filter(row => canPlanDriver(row, instant))
+      .map(({ assignments: _assignments, shifts: _shifts, ...profile }) => listDriver(profile));
   }
 
   async manualPlanning(user: Principal, branchId: string, warehouseId: string, at: string, until: string) {

@@ -10,7 +10,7 @@ import { VehicleStatus, LocationType, Prisma } from '@prisma/client';
 import { UpdateVehicleDto } from './dto/update-vehicle.dto';
 import { flattenVehicleType } from './vehicle-capabilities';
 import { assertProfileVersion, assertStatusChangeAllowed, lockResourceProfile, nextProfileTimestamp } from './resource-profile';
-import { hasHubDoorMeasurements, hubDepartureLocation, hubPlanningVehicleWhere, hubReleaseHistory, canReuseHubVehicle, hubVehicleDeparture, hubVehiclePresenceSelect, matchingHubVehicleApproval, vehicleWithoutReleasedHubTrip } from '../hub/hub-planning';
+import { hasHubDoorMeasurements, hubDepartureLocation, hubPlanningVehicleWhere, planningHistory, planningDeparture, hubVehicleDeparture, hubVehiclePresenceSelect, matchingHubVehicleApproval, vehicleWithoutReleasedHubTrip } from '../hub/hub-planning';
 import { ApproveHubVehicleUseDto } from './dto/approve-hub-vehicle-use.dto';
 import { fleetCommand } from '../fleet/fleet-command';
 import { isZonedTimestamp, zonedInterval } from '../fleet/availability';
@@ -86,7 +86,7 @@ export class VehiclesService {
         } : {}),
       } : { status: VehicleStatus.AVAILABLE, homeBranchId: scope },
       include: {
-        trips: hubReleaseHistory,
+        trips: planningHistory,
         homeBranch: true,
         vehicleTypeRecord: true,
         homeDepotLocation: { select: { ...HOME_DEPOT_SUMMARY_SELECT, active: true, type: true, managingBranchId: true } },
@@ -96,10 +96,9 @@ export class VehiclesService {
       ...(hubOnly ? { orderBy: [{ warehousePresenceLocation: { code: 'asc' } }, { warehousePresentSince: 'asc' }, { plateNumber: 'asc' }] } : {}),
     });
     return vehicles.flatMap(({ hubUseApprovals, warehousePresenceLocation, trips, ...profile }) => {
-      if (departureAt && !canReuseHubVehicle(profile.warehousePresenceLocationId, trips ?? [], departureAt)) return [];
       if (!hubOnly) return [flattenVehicleType(profile)];
       const vehicle = { ...profile, warehousePresenceLocation };
-      const departure = hubVehicleDeparture(vehicle);
+      const departure = planningDeparture(vehicle, trips ?? [], departureAt);
       if (!departure || !hasHubDoorMeasurements(vehicle.vehicleTypeRecord) ||
         (departure.branchId !== vehicle.homeBranchId && !matchingHubVehicleApproval(vehicle, hubUseApprovals))) return [];
       const { managingBranch: _branch, ...planningDepotLocation } = departure.location;
