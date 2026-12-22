@@ -25,6 +25,7 @@ import {
 } from '../utils/scheduleDemoMap';
 import MapboxMap, { MAP_ROUTE_COLORS, type MapMarker } from './MapboxMap';
 import { ShiftPlaybackPair } from './ShiftPlaybackPair';
+import RouteOrderSearch from './RouteOrderSearch';
 import './ScheduleDemoSimulationPanel.css';
 
 const { Text } = Typography;
@@ -153,6 +154,8 @@ export function ScheduleDemoSimulationPanel({
   );
 
   const activeRoute = activeShiftIndex >= 0 ? adaptedRoutes[activeShiftIndex] : undefined;
+  const routeOrderCodes = useMemo(() => new Map([...orders].map(([id, order]) => [id, order.code])), [orders]);
+  const [searchSequence, setSearchSequence] = useState(0);
 
   const overviewMarkers = useMemo(() => {
     if (activeShift) return [];
@@ -328,9 +331,19 @@ export function ScheduleDemoSimulationPanel({
         </div>
       </div>
 
+      <RouteOrderSearch
+        key={displayedResult.snapshot_id}
+        routes={adaptedRoutes}
+        codes={routeOrderCodes}
+        pending={displayedResult.pending_order_ids?.map(id => orders.get(id)?.code ?? id)}
+        onSelect={(id, step) => {
+          setSearchSequence(value => value + 1);
+          selectShift(id, step);
+        }}
+      />
       {activeShift ? (
         <ShiftPlaybackPair
-          key={`${displayedResult.snapshot_id}:${activeShift.id}:${initialFocusStep ?? 'none'}`}
+          key={`${displayedResult.snapshot_id}:${activeShift.id}:${initialFocusStep ?? 'none'}:${searchSequence}`}
           shift={activeShift}
           driverName={driverNames.get(activeShift.driver_id) ?? activeShift.driver_id}
           orders={orders}

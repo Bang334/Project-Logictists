@@ -405,6 +405,23 @@ describe('ScheduleDemoSimulationPanel', () => {
     expect(screen.getByRole('button', { name: 'Thu nhỏ bản đồ' })).toBeInTheDocument();
   });
 
+  it('opens the exact order on another vehicle and jumps to delivery', async () => {
+    vi.mocked(mapboxApi.getDrivingRouteThrough).mockResolvedValue({
+      coordinates: [[105.8542, 21.0285], [105.89, 21.045], [106.6881, 20.8449]],
+      distanceMeters: 120_000, durationSeconds: 7200,
+    });
+    const result = makeSpatialResult();
+    render(<ScheduleDemoSimulationPanel activeResult={result} drivers={result.drivers}
+      orders={new Map(result.orders.map(order => [order.id, order]))} />);
+    expect(screen.getByText('3D xe 29H-111.11 bước 0')).toBeInTheDocument();
+    const search = screen.getByLabelText('Tìm mã đơn trong phương án');
+    fireEvent.change(search, { target: { value: 'dh-002' } });
+    fireEvent.keyDown(search, { key: 'Enter', keyCode: 13 });
+    expect(await screen.findByText('3D xe 51D-222.22 bước 1')).toBeInTheDocument();
+    fireEvent.click(screen.getByText(/Giao · Điểm 2/));
+    expect(screen.getByText('3D xe 51D-222.22 bước 2')).toBeInTheDocument();
+  });
+
   it('auto-opens 2-column vehicle playback and 3D inside DriverScheduleCompareModal when autoOpenPlayback is enabled', async () => {
     vi.mocked(mapboxApi.getDrivingRouteThrough).mockResolvedValue({
       coordinates: [

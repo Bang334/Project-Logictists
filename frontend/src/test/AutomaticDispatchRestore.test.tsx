@@ -477,6 +477,34 @@ describe('AutomaticDispatchPage reload restore', () => {
     expect(screen.getByRole('button', { name: /Áp dụng$/ })).toBeDisabled();
   }, 30_000);
 
+  it('opens the exact order in vehicle playback and preserves the step on a miss', async () => {
+    const job = makeJob();
+    job.result!.routes[0].stops = (['PICKUP', 'DELIVERY'] as const).map((stop_type, index) => ({
+      sequence: index + 1, order_id: 'order-1', stop_type, location_id: String(index),
+      location_name: 'Kho ' + index, latitude: 16.05 + index * 0.01, longitude: 108.2 + index * 0.01,
+      arrival_time_sec: 29000 + index * 600, departure_time_sec: 29100 + index * 600,
+      items_loaded: [], items_unloaded: [], current_weight_kg: 0,
+    }));
+    vi.mocked(ordersApi.getAvailableForDispatch).mockResolvedValueOnce(axiosResponse([{
+      id: 'order-1', orderNumber: 'LK200-001', branchId: 'branch-dad',
+      totalWeightKg: 1, totalVolumeM3: 0.001, totalPackages: 1, stops: [], packages: [],
+    }]));
+    vi.mocked(tripsApi.getLatestAutomaticOptimizationJob).mockResolvedValue(axiosResponse(job));
+    render(<App><AutomaticDispatchPage /></App>);
+    const input = await screen.findByLabelText('Tìm mã đơn trong phương án');
+    fireEvent.change(input, { target: { value: ' lk200-001 ' } });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 });
+    fireEvent.keyUp(input, { key: 'Enter', keyCode: 13 });
+    expect(await screen.findByLabelText('Bước xếp dỡ')).toHaveTextContent('1');
+    fireEvent.click(screen.getByText(/Giao · Điểm 2/));
+    expect(screen.getByLabelText('Bước xếp dỡ')).toHaveTextContent('2');
+    fireEvent.change(input, { target: { value: 'LK200-00' } });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 });
+    fireEvent.keyUp(input, { key: 'Enter', keyCode: 13 });
+    expect(await screen.findByText(/Không tìm thấy mã đơn/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Bước xếp dỡ')).toHaveTextContent('2');
+  }, 30000);
+
   it('matches delivery numbers to pickups without changing the simulated stop sequence', async () => {
     const job = makeJob();
     const route = job.result!.routes[0];
