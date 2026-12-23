@@ -65,7 +65,7 @@ function counterSummary(order: Prisma.OrderGetPayload<{ select: typeof counterOr
     protectionFeeVnd: Number(order.charges[0]?.amount ?? 0), status: order.status, stage, reviewNote: order.reviewNote, createdUsername };
 }
 
-function customerCanCancel(order: HubOrderRecord) {
+function customerCanCancel(order: Pick<HubOrderRecord, 'status' | 'hubPaidAt' | 'hubCancelReason' | 'orderedAt' | '_count'>) {
   return ['DRAFT', 'CONFIRMED'].includes(order.status) && !order.hubPaidAt && !order.hubCancelReason
     && order._count.packages === 0 && Date.now() - order.orderedAt.getTime() <= 24 * 60 * 60 * 1000;
 }
@@ -671,13 +671,28 @@ export class HubOrdersService {
       serviceConfirmedAt: new Date(), version: { increment: 1 } } });
   }
   async tracking(user: Principal, id: string) {
-    const read = () => this.prisma.$transaction(async tx => {
+    const read = (forPrediction: boolean) => this.prisma.$transaction(async tx => {
       const asOf = new Date();
       if (user.role === 'CUSTOMER' && !await tx.authSession.findFirst({ where: {
         id: user.sessionId, userId: user.id, revokedAt: null, expiresAt: { gt: asOf },
         user: { active: true, role: 'CUSTOMER' },
       }, select: { id: true } })) throw new UnauthorizedException();
-      const current = await this.detail(tx, user, id);
+      // Keep the same authorization boundary on both sides of routing I/O.
+      const where = { id, ...this.filter(user, 'orders.read') };
+      const current = await tx.order.findFirst({ where, select: {
+        id: true, status: true, hubPaidAt: true, orderedAt: true, hubCancelReason: true,
+        hubEstimatedAmountVnd: true, hubFinalAmountVnd: true, hubPaidAmountVnd: true,
+        _count: hubOrderInclude._count,
+      } });
+      if (!current) throw new NotFoundException({ code: 'HUB_ORDER_NOT_FOUND', message: 'Không tìm thấy yêu cầu liên kho trong phạm vi.' });
+      const trips = user.role === 'CUSTOMER' ? await readShopLiveTrips(tx, id, asOf) : [];
+      // Receipt history is needed only in the snapshot returned to the customer.
+      if (forPrediction && trips.some(trip => trip.arrivals.some(arrival => arrival.legs))) {
+        return { detail: null, trips, asOf };
+      }
+      const intake = current.status === 'CANCELLED'
+        ? hubIntakeState(await this.detail(tx, user, id))
+        : { hubCustomerCanCancel: customerCanCancel(current), hubWarehouseReturn: null };
       const order = await tx.order.findUniqueOrThrow({ where: { id }, select: { id: true, status: true, reviewStatus: true,
         packages: { select: { id: true, packageCode: true, status: true, currentLocation: { select: { id: true, name: true } },
           currentTrip: { select: { id: true, tripNumber: true } },
@@ -704,7 +719,7 @@ export class HubOrdersService {
         tripIds.add(link.tripId);
         tripsByPackage.set(link.packageId, tripIds);
       }
-      const detail = { ...order, ...hubIntakeState(current), hubEstimatedAmountVnd: current.hubEstimatedAmountVnd,
+      const detail = { ...order, ...intake, hubEstimatedAmountVnd: current.hubEstimatedAmountVnd,
         hubFinalAmountVnd: current.hubFinalAmountVnd, hubPaidAt: current.hubPaidAt, hubPaidAmountVnd: current.hubPaidAmountVnd,
         itinerary, itineraryLimit: 100, eventLimitPerStream: 100, events: order.events.reverse(),
         packages: order.packages.map(pkg => {
@@ -723,16 +738,16 @@ export class HubOrdersService {
           });
           return { ...pkg, tripIds, events };
         }) };
-      const trips = user.role === 'CUSTOMER' ? await readShopLiveTrips(tx, id, asOf) : [];
       return { detail, trips, asOf };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
-    const snapshot = await read();
-    if (!snapshot.trips.some(trip => trip.arrivals.some(arrival => arrival.legs))) {
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 10_000 });
+    const snapshot = await read(true);
+    if (snapshot.detail) {
       return { ...snapshot.detail, liveTracking: presentShopLiveTrips(snapshot.trips, snapshot.asOf) };
     }
     const predictions = await predictShopArrivals(snapshot.trips, snapshot.asOf);
     // Reauthorize after I/O and compare against the current custody, GPS sample and plan revision.
-    const latest = await read();
+    const latest = await read(false);
+    if (!latest.detail) throw new ServiceUnavailableException();
     return { ...latest.detail, liveTracking: presentShopLiveTrips(latest.trips, latest.asOf, predictions) };
   }
   async cancel(user: Principal, id: string, input: HubCancelDto, key?: string) {

@@ -29,7 +29,9 @@ import { driverRestEventTypes } from '../trips/trip-timeline';
 const responseCommand = 'HUB_DRIVER_ASSIGNMENT_RESPONSE';
 const startCommand = 'HUB_DRIVER_EXPLICIT_START';
 const leaseMs = 300_000;
-const snapshot = { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead } as const;
+// Keep the transaction bounded below the Driver HTTP deadline on remote databases.
+const executionTimeout = { timeout: 10_000 } as const;
+const snapshot = { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, ...executionTimeout } as const;
 
 function executionView(row: DriverExecutionSession) {
   return { id: row.id, tripId: row.tripId, assignmentId: row.assignmentId, tripVersion: row.tripVersion,
@@ -297,7 +299,7 @@ export class HubDriverService {
       return executionView(await tx.driverExecutionSession.update({ where: { id: executionId }, data: {
         expiresAt: new Date(Math.min(now.getTime() + leaseMs, auth.expiresAt.getTime())),
       } }));
-    });
+    }, executionTimeout);
   }
 
   async recordRest(actor: Principal, tripId: string, executionId: string, dto: DriverRestDto, key?: string) {
@@ -379,7 +381,7 @@ export class HubDriverService {
       }, data: { currentLatitude: newest.latitude, currentLongitude: newest.longitude, lastLocationAt: newest.measuredAt } });
       return { executionId, samples: samples.map(sample => ({ sequence: sample.sequence.toString(),
         outcome: bySequence.has(sample.sequence) ? 'DUPLICATE' : 'STORED', receivedAt: bySequence.get(sample.sequence)?.receivedAt ?? now })) };
-    });
+    }, executionTimeout);
     // Notify only after commit. Clients also refresh the scoped snapshot across servers.
     if (result.samples.some(sample => sample.outcome === 'STORED')) {
       void this.events?.emitTripUpdate({ id: tripId }, 'trip:gps')
